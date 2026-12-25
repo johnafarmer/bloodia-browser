@@ -1,0 +1,29 @@
+namespace mac
+
+/// AppKit sends the unshifted character and uses private Unicode values for
+/// arrows and function keys. Keep the modifiers separate from the key name.
+priv fn shortcut(code: u32, bits: u32) -> app.Chord {
+    let mods = ui.engine.mac_mods(bits)
+    app.Chord { key: key_name(code), ctrl: mods.ctrl, alt: mods.opt, shift: mods.shift, cmd: mods.cmd }
+}
+
+priv fn key_name(code: u32) -> str {
+    if code >= 0xF704 && code <= 0xF71B { return "F${code - 0xF704 + 1}" }
+    match code {
+        8 | 127 => "Backspace"
+        9 | 25 => "Tab"
+        3 | 13 => "Enter"
+        27 => "Escape"
+        32 => "Space"
+        0xF700 => "Up"
+        0xF701 => "Down"
+        0xF702 => "Left"
+        0xF703 => "Right"
+        0xF728 => "Delete"
+        0xF729 => "Home"
+        0xF72B => "End"
+        0xF72C => "PageUp"
+        0xF72D => "PageDown"
+        _ => std.text.from_scalar(code)
+    }
+}

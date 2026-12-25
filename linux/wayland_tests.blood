@@ -1,0 +1,168 @@
+/// The Wayland half over the fake engine, with no compositor: windows here have no surface of their own.
+namespace linux
+
+test "a page's surface has a name before the page counts as open" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let address = engine.fake.Fake.reset(2, 104, engine.SURFACE_WAYLAND, c"{\"tab\":1}")
+        engine.fake.Fake.share_display(71)
+        engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"4294967300\"}")
+        let handle = desk(address, "https://1.test/")?
+        let one = key_at(handle, 0)
+        assert asked()[0..4] == ["events on", "tab.create $one", "tab.op nativeView $one", "keyboard.native"]
+        assert std.hot.with_box<App, u64>(handle) { a => a.pages[0].view } == 4294967300
+        engine.fake.Fake.answer_with(c"nativeView", c"null")
+        tell(handle, .Do { command: .NewTab })
+        tell(handle, .Go { address: "https://2.test/" })
+        assert row(handle, 1).failed
+        close_app(handle)
+    } }
+}
+
+test "an answer that names no surface is none" { assert view_id("null") == 0 && view_id("{\"handle\":\"oops\"}") == 0 }
+
+test "Wayland repeats a claimed tab step, leaves page-first moves to Chromium and never repeats opening a tab" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let address = engine.fake.Fake.reset(2, 104, engine.SURFACE_WAYLAND, c"{\"tab\":1}")
+        engine.fake.Fake.share_display(71)
+        engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"73\"}")
+        let handle = desk(address, "https://1.test/")?
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.reading = a.windows[0].id }
+        assert wayland_key(handle, 1, 109, 3, "Next") == 0
+        assert !engine.fake.Fake.log().to_str()?.contains("keyboard.claim")
+        for key in ["Next", "Prior", "Tab"] {
+            assert wayland_key(handle, 2, 109, 1, key) == 2
+        }
+        assert wayland_key(handle, 3, 20, 1, "t") == 0
+        assert rows(handle) == 2
+        assert wayland_key(handle, 4, 20, 1, "t") == 3
+        assert wayland_key(handle, 5, 109, 3, "Next") == 1
+        assert wayland_key(handle, 6, 104, 3, "Prior") == 1
+        assert wayland_key(handle, 7, 30, 0, "a") == 1
+        close_app(handle)
+    } }
+}
+
+test "Wayland takes a page shortcut and its batch, then returns typing on a focus notice for the shown page" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let address = engine.fake.Fake.reset(2, 104, engine.SURFACE_WAYLAND, c"{\"tab\":1}")
+        engine.fake.Fake.share_display(71)
+        engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"73\"}")
+        let handle = desk(address, "https://1.test/")?
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.reading = a.windows[0].id }
+        for key in ["a", "c", "v", "z"] { assert wayland_key(handle, 1, 30, 1, key) == 0 }
+        assert !engine.fake.Fake.log().to_str()?.contains("keyboard.claim")
+        assert wayland_key(handle, 2, 38, 1, "l") == 0
+        assert wayland_key(handle, 3, 30, 0, "a") == 1
+        assert engine.fake.Fake.log().to_str()?.ends_with("keyboard.claim {\"time\":2,\"key\":38} 0\nkeyboard.claim {\"time\":3,\"key\":30} 0\n")
+        engine.fake.Fake.clear()
+        dispatch_wayland(handle)
+        assert !engine.fake.Fake.log().to_str()?.contains("\"view\":null")
+        dispatch_wayland(handle)
+        assert engine.fake.Fake.log().to_str()?.ends_with("keyboard.native {\"view\":null} 42\n")
+        page_notice(handle, "{\"page\":\"74\",\"event\":\"focused\"}")
+        assert wayland_key(handle, 4, 30, 0, "a") == 1
+        assert !engine.fake.Fake.log().to_str()?.contains("\"time\":4")
+        page_notice(handle, "{\"page\":\"73\",\"event\":\"focused\"}")
+        assert wayland_key(handle, 5, 30, 0, "a") == 0
+        assert engine.fake.Fake.log().to_str()?.contains("keyboard.native {\"view\":\"73\"} 42\n")
+        close_app(handle)
+    } }
+}
+
+test "on Wayland the old page is hidden once the new one has drawn, and a closed one is closed then" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let address = engine.fake.Fake.reset(2, 104, engine.SURFACE_WAYLAND, c"{\"tab\":1}")
+        engine.fake.Fake.share_display(71)
+        engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"73\"}")
+        let handle = desk(address, "https://1.test/")?
+        tell(handle, .Do { command: .NewTab })
+        let _ = engine.fake.Fake.turn()
+        engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"74\"}")
+        tell(handle, .Go { address: "https://2.test/" })
+        let (one, two) = (key_at(handle, 0), key_at(handle, 1))
+        tell(handle, .Do { command: .SelectTab { index: 0 } })
+        let _ = asked()
+        page_notice(handle, "{\"page\":\"74\",\"event\":\"committed\",\"seq\":\"1\"}")
+        assert asked() == []
+        page_notice(handle, "{\"page\":\"73\",\"event\":\"committed\",\"seq\":\"2\"}")
+        assert asked() == ["tab.show off $two", "page.attached"]
+        close_app(handle)
+        assert !one.is_empty()
+    } }
+}
+
+test "keys read together with a switch between pages do not reach the page that was left" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let address = engine.fake.Fake.reset(2, 104, engine.SURFACE_WAYLAND, c"{\"tab\":1}")
+        engine.fake.Fake.share_display(71)
+        engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"73\"}")
+        let handle = desk(address, "https://1.test/")?
+        engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"74\"}")
+        tell(handle, .Do { command: .NewTab })
+        tell(handle, .Go { address: "https://2.test/" })
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.reading = a.windows[0].id }
+        assert wayland_key(handle, 1, 2, 1, "1") == 0
+        engine.fake.Fake.clear()
+        assert wayland_key(handle, 2, 30, 0, "a") == 0
+        assert engine.fake.Fake.log().to_str()? == "keyboard.claim {\"time\":2,\"key\":30} 0\n"
+        dispatch_wayland(handle)
+        engine.fake.Fake.clear()
+        assert wayland_key(handle, 3, 30, 0, "a") == 0
+        assert engine.fake.Fake.log().to_str()? == ""
+        close_app(handle)
+    } }
+}
+
+test "switching faster than old pages are hidden lets the oldest go first, so the page asked for has a place" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let address = engine.fake.Fake.reset(2, 104, engine.SURFACE_WAYLAND, c"{\"tab\":1}")
+        engine.fake.Fake.share_display(71)
+        engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"73\"}")
+        let handle = desk(address, "https://1.test/")?
+        for n in 2u64..11 {
+            tell(handle, .Do { command: .NewTab })
+            tell(handle, .Go { address: "https://$n.test/" })
+        }
+        let waiting = std.hot.with_box<App, Vec<str>>(handle) { a => [page_key(r.page) for r in a.windows[0].retiring] }
+        assert waiting == [key_at(handle, at) for at in 3u64..9]
+        assert [l.clone() for l in asked() if l.starts_with("tab.show off")] == ["tab.show off ${key_at(handle, at)}" for at in 0u64..3]
+        close_app(handle)
+    } }
+}
+
+test "Wayland holds typing read with Escape until the keyboard returns from the bar to the page" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let address = engine.fake.Fake.reset(2, 104, engine.SURFACE_WAYLAND, c"{\"tab\":1}")
+        engine.fake.Fake.share_display(71)
+        engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"73\"}")
+        let handle = desk(address, "https://1.test/")?
+        let window = first_window(handle)
+        let key = key_at(handle, 0)
+        emit_tab(key, "navigation", "{\"committedUrl\":\"https://1.test/\",\"isLoading\":false}")
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.reading = window }
+        assert wayland_key(handle, 1, 38, 1, "l") == 0
+        dispatch_wayland(handle)
+        dispatch_wayland(handle)
+        assert engine.fake.Fake.log().to_str()?.contains("keyboard.native {\"view\":null}")
+        set_inside(handle, true)
+        tell(handle, .Did { act: .CloseCommand })
+        engine.fake.Fake.clear()
+        // Ctrl+A has a name even in the headless window, where there is no layout for printable keys.
+        assert wayland_key(handle, 2, 30, 1, "a") == 0
+        assert engine.fake.Fake.log().to_str()? == "keyboard.claim {\"time\":2,\"key\":30} 0\n"
+        // The next shortcut opens another field in this same dispatch.
+        assert wayland_key(handle, 3, 38, 1, "l") == 0
+        assert wayland_key(handle, 4, 30, 0, "a") == 1
+        dispatch_wayland(handle)
+        set_inside(handle, false)
+        finish_wait(handle, window, false)
+        let sent = [line.clone() for line in asked() if line.starts_with("tab.op Input.dispatchKeyEvent")]
+        let press = "tab.op Input.dispatchKeyEvent $key"
+        assert sent == [press.clone(), press.clone()]
+        tell(handle, .Did { act: .CloseCommand })
+        engine.fake.Fake.clear()
+        assert wayland_key(handle, 5, 30, 1, "a") == 0
+        assert engine.fake.Fake.log().to_str()? == ""
+        close_app(handle)
+    } }
+}

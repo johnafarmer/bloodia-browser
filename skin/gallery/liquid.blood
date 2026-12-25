@@ -1,0 +1,100 @@
+/// Still samples in points of the moving blood. Each side is one 280-point sidebar.
+namespace skin.gallery
+
+fn liquid(mut v: ui.View<skin.Act>, art: skin.Art) {
+    v.row("liquid", ui.Box { h: .Fill }) { mut v =>
+        for i in 0..2 {
+            let light = i.to_f32()
+            let p = skin.palette(light)
+            let style = v.style(ui.Style { bg: .Some(p.chrome), clip_children: true })
+            v.stack("side-$i", ui.Box { w: .Fixed(280.0), h: .Fill, style }) { mut v =>
+                drops(mut v, light)
+                for j in 0..4 {
+                    let row = ui.Rect.new(12.0, 40.0 + j.to_f32() * 37.0, 256.0, 34.0)
+                    spot(mut v, "row-$j", row, .None) { mut v =>
+                        v.liquid("film", ui.Size { w: row.w, h: row.h }, film(j, light))
+                        let title = v.style(ui.Style { font: ui.Font.sized(14.5, skin.FACE), color: .Some(p.bright) })
+                        spot(mut v, "label", ui.Rect.new(34.0, 5.0, 190.0, 24.0), .None) { mut v =>
+                            v.text_box("title", "New tab", .Fill, .Fill, title)
+                        }
+                    }
+                }
+                spot(mut v, "steps", ui.Rect.new(0.0, 216.0, 280.0, 110.0), .None) { mut v =>
+                    let plate = if i == 0 { art.dark } else { art.light }
+                    let at = skin.plate(1440.0, 960.0, 280.0).at.offset(0.0, -850.0)
+                    spot(mut v, "stone", at, .None) { mut v => v.image("engraving", ui.Size { w: at.w, h: at.h }, plate) }
+                    v.liquid("trickle", ui.Size { w: 280.0, h: 110.0 }, ui.canvas.Liquid {
+                        light, plate, plate_at: at, stone: 1.0, melt: 2.2, strokes: trickle()
+                    })
+                }
+            }
+        }
+    }
+}
+
+priv fn stroke(x: f32, y: f32, ra: f32, end: f32, bottom: f32, rb: f32, melt: f32) -> ui.canvas.LiquidStroke {
+    ui.canvas.LiquidStroke { a: ui.canvas.Pt.new(x, y), b: ui.canvas.Pt.new(end, bottom), ra, rb, melt }
+}
+
+/// The hanging drop at 5, 5.6, 6.1 and 6.5 seconds, a falling drop and a bead leaving a row.
+priv fn drops(mut v: ui.View<skin.Act>, light: f32) {
+    let size = ui.Size { w: 280.0, h: 216.0 }
+    let shapes: Vec<(f32, f32, f32, f32)> = [
+        (3.979, 3.507, 2.348, 1.157), (6.256, 5.028, 3.202, 1.659)
+        (7.091, 5.510, 3.438, 1.818), (10.102, 6.880, 3.918, 2.270)
+        (6.560, 3.690, 1.919, 0.959)
+    ]
+    for i in 0..shapes.len() {
+        let (len, r, neck, foot) = shapes[i]
+        let at = ui.canvas.Pt.new(32.5 + 54.0 * i.to_f32(), 12.0)
+        v.liquid("drop-$i", size, ui.canvas.Liquid { light, drop: ui.canvas.LiquidDrop { at, len, r, neck, foot } })
+    }
+    v.liquid("bead", size, ui.canvas.Liquid {
+        light, rim: 3.974, alpha: 0.949, melt: 4.0, strokes: [stroke(8.912, 200.0, 4.1, 35.833, 200.0, 1.1, 1.0)]
+    })
+}
+
+/// The front at 1.8, 1.9, 2.1 and 2.3 seconds as blood spreads along a row.
+priv fn film(i: u64, light: f32) -> ui.canvas.Liquid {
+    let (r, x, small, top, bottom, amount) = [
+        (10.459f32, 38.204f32, 0.0f32, 0.0f32, 0.0f32, 0.02f32)
+        (22.109, 103.003, 5.739, 114.852, 117.989, 0.348)
+        (22.440, 181.399, 5.780, 196.053, 199.908, 0.820)
+        (22.440, 212.773, 5.780, 228.545, 232.719, 0.820)
+    ][i]
+    let strokes: Vec<ui.canvas.LiquidStroke> = [stroke(-r, 17.0, r, x, 17.0, r, 1.0)]
+    if small > 0.0 {
+        strokes.push(stroke(-6.0, 6.8, small, top, 6.8, small, 1.0))
+        strokes.push(stroke(-6.0, 26.86, small, bottom, 26.86, small, 1.0))
+    }
+    ui.canvas.Liquid {
+        light, strokes: move strokes, rim: 3.4, melt: 9.0, ebb: (x + r - 120.0, x + r - 6.0, amount)
+        alpha: if i == 3 { 0.91 } else { 1.0 }, wet: if i == 3 { 0.98 } else { 1.0 }
+    }
+}
+
+/// Blood running down the first three steps of the engraving, 7.3 seconds in.
+priv fn trickle() -> Vec<ui.canvas.LiquidStroke> {
+    [
+        stroke(280.979, 28.189, 0.297, 244.662, 28.709, 0.58, 1.0)
+        stroke(244.662, 28.709, 0.58, 225.778, 28.989, 0.91, 0.3)
+        stroke(225.778, 28.989, 1.011, 221.174, 29.389, 0.236, 1.0)
+        stroke(225.778, 28.989, 0.876, 232.181, 28.889, 0.337, 1.0)
+        stroke(225.778, 28.989, 0.83, 223.93, 34.463, 0.317, 1.0)
+        stroke(223.93, 34.463, 0.317, 222.178, 39.789, 0.543, 0.4)
+        stroke(223.378, 40.389, 0.377, 201.641, 41.066, 0.632, 1.0)
+        stroke(201.641, 41.066, 0.632, 185.777, 41.589, 1.126, 0.3)
+        stroke(185.777, 41.589, 1.251, 182.207, 41.989, 0.292, 1.0)
+        stroke(185.777, 41.589, 1.084, 191.147, 41.489, 0.417, 1.0)
+        stroke(185.777, 41.589, 1.006, 184.221, 48.567, 0.384, 1.0)
+        stroke(184.221, 48.567, 0.384, 182.177, 52.589, 0.658, 0.4)
+        stroke(184.221, 49.567, 0.868, 184.221, 46.967, 0.32, 1.0)
+        stroke(183.377, 53.189, 0.457, 171.13, 53.683, 0.668, 1.0)
+        stroke(171.13, 53.683, 0.668, 159.777, 54.189, 1.342, 0.3)
+        stroke(159.777, 54.189, 1.491, 157.059, 54.589, 0.348, 1.0)
+        stroke(159.777, 54.189, 1.292, 164.295, 54.089, 0.497, 1.0)
+        stroke(159.777, 54.189, 1.1, 160.301, 54.615, 0.42, 1.0)
+        stroke(160.301, 54.615, 0.42, 159.544, 54.286, 0.72, 0.4)
+        stroke(159.544, 54.886, 2.0, 160.944, 53.286, 1.0, 1.0)
+    ]
+}

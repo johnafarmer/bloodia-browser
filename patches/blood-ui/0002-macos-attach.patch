@@ -1,0 +1,52 @@
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index 42c9c2e..dae872a 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -221,4 +221,5 @@ static void sync_close_menu_item(bool tabbed);
+ static void sync_close_menu_for_key_window(NSWindow *ignoring);
+ static bool            g_app_inited = false;
++static void          (*g_host_step)(void);
+ static int32_t         g_launch_prev_pid = 0;
+ static UiShellWake     g_wake_pending = UI_SHELL_WAKE_INIT;
+@@ -694,4 +695,8 @@ static void post_wakeup_event(void) {
+     dispatch_async(dispatch_get_main_queue(), ^{
+         ui_shell_wake_clear(&g_wake_pending);
++        if (g_host_step) {
++            g_host_step();
++            return;
++        }
+         if (!NSApp) return;
+         NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+@@ -2201,6 +2206,10 @@ static bool menu_bar_perform_key(NSEvent *e, bool skip_close_key) {
+ }
+
++void blood_mac_attach(void (*step)(void)) {
++    g_host_step = step;
++}
++
+ static void ensure_app_initialized(NSString *title) {
+-    if (g_app_inited) return;
++    if (g_app_inited || g_host_step) return;
+     [NSApplication sharedApplication];
+     NSWindow.allowsAutomaticWindowTabbing = NO;
+@@ -2898,5 +2907,6 @@ static uint64_t blood_ui_poll_impl(
+     };
+
+-    @autoreleasepool {
++    // A host loop already dispatches AppKit events. Just drain the inbox.
++    if (!g_host_step) @autoreleasepool {
+         NSDate *until = (has_pending || wait_ms == 0uLL)
+             ? [NSDate distantPast]
+diff --git a/pkg/ui/mac/ui_abi.h b/pkg/ui/mac/ui_abi.h
+index 0f3227b..82de2de 100644
+--- a/pkg/ui/mac/ui_abi.h
++++ b/pkg/ui/mac/ui_abi.h
+@@ -8,4 +8,8 @@ extern "C" {
+ #endif
+
++// Attach on the main thread before opening a window. The host owns NSApp
++// and drains ui events in step().
++void blood_mac_attach(void (*step)(void));
++
+ // Capability mask returned by macOS blood_ui_capabilities() (all 15 UI_CAP_* bits).
+ #define UI_CAP_MAC_ALL           0x7FFFuLL

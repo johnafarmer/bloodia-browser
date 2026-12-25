@@ -1,0 +1,15 @@
+namespace app
+
+/// What Bloodia is asked to do in a window. The shown tab is the one the window shows.
+pub enum Msg {
+    /// The person did this to a control.
+    Did { act: skin.Act }
+    /// What a key or a menu asks for.
+    Do { command: Command }
+    SelectTab { tab: TabId }
+    CloseTab { tab: TabId }
+    MuteTab { tab: TabId, muted: bool }
+    ShowProfile { profile: ProfileId }
+    /// Loads this address in the shown tab.
+    Go { address: str }
+}

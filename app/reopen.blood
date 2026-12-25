@@ -1,0 +1,122 @@
+/// Bringing back what was closed last.
+namespace app
+
+/// Reopens what was closed last in the profile `window` shows, or anywhere without a window, and selects it. It goes back
+/// to its old window, place and group where those are still there.
+pub fn Model.reopen(mut m: Model, window: Option<WindowId>, now: u64) -> Vec<PageOp> {
+    let i = m.closed.len()
+    while i > 0 {
+        i -= 1
+        if !m.is_listed(m.closed[i], window) { continue }
+        let .Some(entry) = m.closed.try_remove(i) else { return [] }
+        match move entry {
+            .Tab { tab, group, window: from, profile, at } => m.reopen_tab(move tab, group, m.landing(from, window, profile), from, at, now)
+            .Group { group, tabs, window: from, profile, at } => m.reopen_group(group, move tabs, m.landing(from, window, profile), from, at, now)
+            .Window { window: old } => m.reopen_window(move old, now)
+        }
+        return m.finish()
+    }
+    []
+}
+
+fn Model.is_listed(m: Model, entry: Closed, window: Option<WindowId>) -> bool {
+    let .Some(id) = window else { return true }
+    let .Some(w) = m.window(id) else { return true }
+    match entry {
+        .Tab { window: from, profile, .. } | .Group { window: from, profile, .. } =>
+            profile == w.shows || (from == id && w.emptied.contains(profile))
+        .Window { window: old } => old.shows == w.shows
+    }
+}
+
+/// The list to reopen into: in the old window, else the window asked for, else any, else a new one.
+fn Model.landing(mut m: Model, from: WindowId, wanted: Option<WindowId>, profile: ProfileId) -> (u64, u64) {
+    if m.windows.is_empty() { let _ = m.push_window(profile) }
+    let w = m.window_index(from) ?? m.window_index(wanted ?? from) ?? 0
+    let l = m.list_for(w, profile)
+    m.adopt_pins(w, l)
+    (w, l)
+}
+
+fn Model.reopen_tab(mut m: Model, move tab: Tab, group: Option<Group>, to: (u64, u64), from: WindowId, at: u64, now: u64) {
+    let (w, l) = to
+    let profile = m.windows[w].lists[l].profile
+    m.windows[w].emptied.retain { p => p != profile }
+    if tab.pinned {
+        // The pin may have moved to another window since.
+        if m.spot(tab.id) is .Some(s) {
+            if m.at(s).is_closed_pin() {
+                m.windows[s.w].lists[s.l].tabs[s.t].aim(tab.address())
+                m.windows[s.w].lists[s.l].tabs[s.t].title = tab.title.clone()
+                m.windows[s.w].lists[s.l].tabs[s.t].icon = tab.icon.clone()
+            }
+            m.activate(s, now)
+            return
+        }
+        tab.unpin()
+    }
+    let id = TabId { n: m.mint() }
+    tab.id = id
+    tab.opener = .None
+    tab.group = .None
+    if group is .Some(g) {
+        tab.group = .Some(g.id)
+        // The group may have ended with this tab, or live on in another window.
+        if (m.windows[w].lists[l].groups.find_index { x => x.id == g.id }).is_none() {
+            let id = if m.group_spot(g.id) == .None { g.id } else { GroupId { n: m.mint() } }
+            tab.group = .Some(id)
+            m.windows[w].lists[l].groups.push(Group { id, name: g.name.clone() })
+        }
+    }
+    let place = if m.windows[w].id == from { at } else { m.windows[w].lists[l].tabs.len() }
+    m.windows[w].lists[l].put(place, [move tab])
+    m.windows[w].lists[l].tidy()
+    if m.spot(id) is .Some(s) { m.activate(s, now) }
+}
+
+fn Model.reopen_group(mut m: Model, old: Group, move tabs: Vec<Tab>, to: (u64, u64), from: WindowId, at: u64, now: u64) {
+    let (w, l) = to
+    let profile = m.windows[w].lists[l].profile
+    m.windows[w].emptied.retain { p => p != profile }
+    // What stayed of the group, or was reopened of it before, takes these back in.
+    let here = if m.group_spot(old.id) is .Some(s) { s.w == w && s.l == l } else { true }
+    let group = if here { old.id } else { GroupId { n: m.mint() } }
+    let first: Option<TabId> = .None
+    for tab in mut tabs {
+        tab.id = TabId { n: m.mint() }
+        tab.opener = .None
+        tab.group = .Some(group)
+        if first == .None { first = .Some(tab.id) }
+    }
+    if (m.windows[w].lists[l].groups.find_index { g => g.id == group }).is_none() { m.windows[w].lists[l].groups.push(Group { id: group, name: old.name.clone() }) }
+    let place = if m.windows[w].id == from { at } else { m.windows[w].lists[l].tabs.len() }
+    m.windows[w].lists[l].put(place, move tabs)
+    m.windows[w].lists[l].tidy()
+    if m.windows[w].lists[l].index_of(first) is .Some(t) { m.activate(Spot { w, l, t }, now) }
+}
+
+/// Opens the window again with new ids for all it holds, so nothing in it can be taken for a tab that is open.
+fn Model.reopen_window(mut m: Model, move old: Window, now: u64) {
+    let w = m.push_window(old.shows)
+    m.windows[w].place = old.place
+    for list in move old.lists {
+        let l = m.list_for(w, list.profile)
+        let groups: Vec<Group> = []
+        for tab in mut list.tabs {
+            let was = tab.id
+            tab.id = TabId { n: m.mint() }
+            tab.opener = .None
+            if list.selected == .Some(was) { list.selected = .Some(tab.id) }
+        }
+        for g in list.groups {
+            let id = GroupId { n: m.mint() }
+            for tab in mut list.tabs { if tab.group == .Some(g.id) { tab.group = .Some(id) } }
+            groups.push(Group { id, name: g.name.clone(), folded: g.folded })
+        }
+        m.windows[w].lists[l].selected = list.selected
+        m.windows[w].lists[l].groups = move groups
+        m.windows[w].lists[l].tabs = std.mem.take(mut list.tabs)
+        m.windows[w].lists[l].tidy()
+    }
+    m.enter(w, m.windows[w].shows, now)
+}

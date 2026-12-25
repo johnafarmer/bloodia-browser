@@ -1,0 +1,42 @@
+/// The outside of every file Bloodia keeps:
+///
+///     bloodia <BLAKE3 of all that follows, 64 hex digits>
+///     <kind> <version>
+///     <body>
+///
+/// The sum covers the version too, so a damaged version is damage, and only a file that is whole can claim to be newer.
+/// This outside never changes. It guards against accidents. A person who can write the file can also make the sum fit, so
+/// what the body says is checked again where it is used.
+namespace store
+
+pub const VERSION: u64 = 1
+
+@derive(Eq, Show)
+pub enum Opened {
+    Whole { body: str }
+    Damaged
+    /// Written by a version of Bloodia this one does not know. Not to be touched.
+    Newer
+}
+
+pub fn seal(kind: str, body: str) -> Vec<u8> {
+    let inner = "$kind $VERSION\n"
+    inner.push(body)
+    let out = std.bytes.of_str("bloodia ${sum(std.bytes.of_str(inner))}\n")
+    out.push_bytes(std.bytes.of_str(inner))
+    out
+}
+
+pub fn unseal(kind: str, bytes: [u8]) -> Opened {
+    let start: u64 = 8 + 64 + 1
+    if bytes.len() < start { return .Damaged }
+    let inner = bytes[start..bytes.len()]
+    let head = std.text.from_utf8_slice(bytes[0..start]) catch { std.Malformed { .. } => return .Damaged }
+    if head != "bloodia ${sum(inner)}\n" { return .Damaged }
+    let text = std.text.from_utf8_slice(inner) catch { std.Malformed { .. } => return .Damaged }
+    let line = text.find("\n") catch { std.NotFound => return .Damaged }
+    if text[0..line] == "$kind $VERSION" { return .Whole { body: text[line + 1..text.len()].clone() } }
+    if text.starts_with("$kind ") { .Newer } else { .Damaged }
+}
+
+fn sum(bytes: [u8]) -> str { std.text.to_hex(std.hash.blake3(bytes).to_vec()) }

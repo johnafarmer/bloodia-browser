@@ -1,0 +1,123 @@
+/// Every function the engine calls, all on its UI thread: the four it looks up by name, then the ones the app hands it.
+/// The contract is Ardia's spec/engine/api.md at v0.2.53.
+namespace linux
+
+/// The revision of the engine's C table this app reads.
+@export("ArdiaAppAbiVersion")
+pub fn abi_version() -> u32 { 2 }
+
+/// Starts the app over the engine's table and returns at once. Nonzero refuses, with the reason in `start_failure_text`.
+@export("ArdiaAppStart")
+pub fn start(table: u64) -> i32 {
+    provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop, State, std.sys.SystemEnv, std.sys.Random.Live } {
+        try {
+            State.set_app(open_app(table)?)
+            0
+        } catch {
+            e => {
+                State.set_refusal(e.code())
+                e.code().to_i32()
+            }
+        }
+    } }
+}
+
+@export("ArdiaAppStartFailureText")
+pub fn start_failure_text() -> std.ffi.CStr {
+    provide { State } {
+        match State.refusal() {
+            1 => c"Bloodia needs Ardia's engine 0.2.53 or a later one with the same calls."
+            2 => c"Bloodia needs X11 or the engine's shared Wayland display."
+            3 => c"Bloodia could not open its window. It needs a display and a Vulkan driver."
+            4 => c"The engine would not take Bloodia's window."
+            _ => c"Bloodia could not start."
+        }
+    }
+}
+
+/// Called once, after a start that returned 0. The engine makes no call into the app after it.
+@export("ArdiaAppStop")
+pub fn stop() {
+    provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop, State } {
+        let handle = State.app()
+        if handle == 0 { return }
+        State.set_app(0)
+        close_app(handle)
+    } }
+}
+
+/// Claims must reach Chromium before this returns.
+@c_fn("bloodia_on_dispatch")
+fn on_dispatch(handle: u64) {
+    provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } {
+        set_inside(handle, true)
+        dispatch_wayland(handle)
+        set_inside(handle, false)
+        // Drawing and Vulkan resize wait for a posted task.
+        let _ = table_of(handle).post_task(0, Callbacks.ready(), handle)
+    } }
+}
+
+@c_fn("bloodia_on_key")
+fn on_key(handle: u64, time: u32, key: u32, mods: u32, name: std.ffi.CStr) -> i32 {
+    provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { wayland_key(handle, time, key, mods, name.to_str() ?? "") } }
+}
+
+@c_fn("bloodia_on_child_press")
+fn on_child_press(handle: u64) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { child_pressed(handle) } } }
+
+@c_fn("bloodia_watch_pages")
+fn on_watch_pages(handle: u64) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { watch_pages(handle) } } }
+
+/// Some of the session is due to be saved.
+@c_fn("bloodia_on_save")
+fn on_save(handle: u64) {
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.save_at = .None }
+    provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { save_due(handle) } }
+}
+
+/// The only call that is not on the engine's UI thread: it runs on the writer's own.
+@c_fn("bloodia_on_write")
+fn on_write(write: u64) -> i32 { provide { std.sys.SystemStdio, std.sys.SystemFs } { write_down(write) } }
+
+/// The new page has had its time to draw.
+@c_fn("bloodia_on_retire")
+fn on_retire(handle: u64) {
+    provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { for window in window_ids(handle) { retire(handle, window, true) } } }
+}
+
+/// The first task after start, and each Wayland wake.
+@c_fn("bloodia_on_ready")
+fn on_ready(handle: u64) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { ready(handle) } } }
+
+/// A window's X11 connection has something to read.
+@c_fn("bloodia_on_readable")
+fn on_readable(handle: u64, _fd: i32, _ready: u32) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { turn(handle) } } }
+
+/// The desktop's settings have something to read.
+@c_fn("bloodia_on_look")
+fn on_look(handle: u64, _fd: i32, _ready: u32) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { read_look(handle) } } }
+
+/// A turn the app asked for itself.
+@c_fn("bloodia_on_turn")
+fn on_turn(handle: u64) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { turn(handle) } } }
+
+@c_fn("bloodia_on_ask")
+fn on_ask(handle: u64, json: Option<std.ffi.CStr>, reply: u64, context: u64) {
+    let .Some(q) = json else { return }
+    provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { asked_about_key(handle, q.to_str() ?? "", reply, context) } }
+}
+
+@c_fn("bloodia_on_event")
+fn on_event(handle: u64, topic: Option<std.ffi.CStr>, json: Option<std.ffi.CStr>) {
+    let (.Some(t), .Some(j)) = (topic, json) else { return }
+    provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { hear(handle, t.to_str() ?? "", j.to_str() ?? "") } }
+}
+
+/// The engine answers each request once, so its context is freed here.
+@c_fn("bloodia_on_reply")
+fn on_reply(context: u64, json: Option<std.ffi.CStr>) {
+    let r = std.hot.box_into_inner<Request>(context)
+    let text = match json { .Some(j) => j.to_str() ?? "", .None => "" }
+    provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { answered(move r, text) } }
+}

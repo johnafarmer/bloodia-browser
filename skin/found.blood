@@ -1,0 +1,103 @@
+/// The rows of the command bar. Every row keeps its right end free for "Switch to tab", and hosts have a color no title
+/// has, so a page cannot name itself into either.
+namespace skin
+
+const FOUND_TEXT: f32 = 15.5
+/// A list narrower than this says "Tab".
+const LABEL_LEAST: f32 = 340.0
+
+fn found(mut v: ui.View<Act>, c: CommandView, i: u64, at: ui.Rect, look: Look) {
+    let p = look.p
+    let f = c.rows[i]
+    let selected = i == c.selected
+    let on = !c.closing
+    let key = "found-$i"
+    let over = on && !selected && v.hover_within(v.scope_id().child(key).child("in"))
+    let plain = if over { p.hover } else { p.chrome }
+    let style = v.style(ui.Style { radius: 3.0, clip_children: true, bg: .Some(plain) })
+    place(mut v, key, at, style) { mut v =>
+        if selected { glow(mut v, at.w, at.h, look) }
+        if on { hit(mut v, said(f), at.w, at.h, look, false, .PickFound { row: i }) }
+        let second = if selected { p.second_lit } else { p.second }
+        let ink = Ink { size: FOUND_TEXT, color: if selected { p.bright } else { p.text }, under: plain, under_end: plain }
+        let quiet = Ink { color: second, ..ink }
+
+        let ground = Ground { w: at.w, selected, look: look.clone() }
+        let label = Ink { size: 14.5, ..quiet }
+        let sign = if at.w < LABEL_LEAST { "Tab" } else { "Switch to tab" }
+        let end = at.w - 13.0
+        let right = end - words_width(mut v, sign, label).ceil() - 17.0
+        let top = (at.h - 16.0) / 2.0
+        match f {
+            .Tab { title, host: name, icon: image } => {
+                site_icon(mut v, "icon", image, 13.0, top, look)
+                named(mut v, title, name, right, at.h, ink, quiet, ground)
+                let _ = words_before(mut v, "sign", sign, end, at.h, label)
+            }
+            .Page { title, host: name, icon: image } => {
+                site_icon(mut v, "icon", image, 13.0, top, look)
+                named(mut v, title, name, right, at.h, ink, quiet, ground)
+            }
+            .Search { text, engine } => {
+                icon(mut v, "icon", icons.SEARCH, ui.Rect.new(13.0, top, 16.0, 16.0), second)
+                named(mut v, text, "Search $engine", right, at.h, ink, quiet, ground)
+            }
+            .History { text, keys } => {
+                icon(mut v, "icon", icons.CLOCK, ui.Rect.new(13.0, top, 16.0, 16.0), second)
+                let free = keys_before(mut v, keys, end, at.h, look)
+                let whole = "Search history for \u{201c}${one_line(text)}\u{201d}"
+                let spot = ui.Rect.new(41.0, 0.0, free - 53.0, at.h)
+                words(mut v, "title", whole, spot, ground.under(spot, ink))
+            }
+        }
+    }
+}
+
+/// What lies under a row's words. The selected row's fade is another color at each end of a title.
+priv struct Ground { pub w: f32, pub selected: bool, pub look: Look }
+
+priv fn Ground.under(g: Ground, at: ui.Rect, ink: Ink) -> Ink {
+    if !g.selected { return ink }
+    let p = g.look.p
+    Ink { under: glow_at(p, at.x / g.w, g.look.focused), under_end: glow_at(p, at.right() / g.w, g.look.focused), ..ink }
+}
+
+/// What a screen reader says for a row.
+fn said(f: Found) -> str {
+    match f {
+        .Tab { title, host: name, .. } => "Switch to tab: ${one_line(title)}, $name"
+        .Page { title, host: name, .. } => if one_line(title).is_empty() { name.clone() } else { "${one_line(title)}, $name" }
+        .Search { text, engine } => "Search $engine for ${one_line(text)}"
+        .History { text, .. } => "Search history for ${one_line(text)}"
+    }
+}
+
+/// A title and the host after it, from the icon to `right`.
+priv fn named(mut v: ui.View<Act>, title: str, name: str, right: f32, h: f32, ink: Ink, quiet: Ink, ground: Ground) {
+    let wide = words_width(mut v, title, ink).ceil()
+    // Room for the last letter, and for the fade that begins after it.
+    let spot = found_words(right - 41.0, wide, words_width(mut v, name, quiet).ceil() + 17.0)
+    let shown = if spot.title >= wide { wide + 16.0 } else { spot.title }
+    let first = ui.Rect.new(41.0, 0.0, std.num.min(shown, right - 41.0), h)
+    let then = ui.Rect.new(41.0 + spot.host_x, 0.0, spot.host, h)
+    words(mut v, "title", title, first, ground.under(first, ink))
+    host(mut v, name, then, ground.under(then, quiet))
+}
+
+/// A shortcut, each key in a small box, ending at `right`. Answers where it starts.
+priv fn keys_before(mut v: ui.View<Act>, keys: Vec<str>, right: f32, h: f32, look: Look) -> f32 {
+    let p = look.p
+    let ink = Ink { size: 13.0, color: p.text, under: p.overlay, under_end: p.overlay }
+    let x = right
+    for back in 0..keys.len() {
+        let i = keys.len() - 1 - back
+        let letters = words_width(mut v, keys[i], ink).ceil()
+        let wide = std.num.max(letters + 14.0, 22.0)
+        let style = v.style(ui.Style { bg: .Some(p.overlay), border_w: 1.0, border: .Some(p.edge), radius: 2.0 })
+        place(mut v, "key-$i", ui.Rect.new(x - wide, (h - 22.0) / 2.0, wide, 22.0), style) { mut v =>
+            let _ = words_before(mut v, "letters", keys[i], (wide + letters) / 2.0 + 0.5, 22.0, ink)
+        }
+        x -= wide + 4.0
+    }
+    x
+}

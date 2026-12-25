@@ -1,0 +1,609 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index c2cb97f..7d501ad 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -563,6 +563,19 @@ pub extern service NativeWindowHost {
+     /// Resume X11 after applying focus changes. A return of 1 needs replay_child_key on the native loop.
+     fn resume_keyboard(host: u64) -> u64 = "blood_ui_resume_keyboard"
+     fn replay_child_key(host: u64) = "blood_ui_replay_child_key"
++    /// Set around Window.open for a Linux window that draws its own title bar. Its edges resize it, also over a native
++    /// child, and those presses never reach the scene.
++    fn stage_own_frame(on: u64) = "blood_ui_stage_own_frame"
++    /// Bits: 1 the desktop put its own title bar on the window anyway, 2 the window or a child of it is in use, 4 it is
++    /// maximized. Read it after each poll.
++    fn frame_state(host: u64) -> u64 = "blood_ui_frame_state"
++    /// If the press that has just come in turns into a drag, the desktop moves the window with the pointer.
++    fn move_window(host: u64) = "blood_ui_move_window"
++    fn minimize_window(host: u64) = "blood_ui_minimize_window"
++    /// Or puts it back.
++    fn maximize_window(host: u64) = "blood_ui_maximize_window"
++    /// Straight-alpha RGBA, at most 512 by 512, for X11's task lists. Wayland desktops look the icon up by app id.
++    fn window_icon(host: u64, rgba: [u8], w: u64, h: u64) = "blood_ui_window_icon"
+ }
+ 
+ /// Queries the linked platform host's capability bitmask without opening a window.
+diff --git a/pkg/ui/linux/frame_linux.c b/pkg/ui/linux/frame_linux.c
+new file mode 100644
+index 0000000..2a27797
+--- /dev/null
++++ b/pkg/ui/linux/frame_linux.c
+@@ -0,0 +1,225 @@
++// A window that draws its own title bar and borders: moving, resizing, maximizing and minimizing it, and whether the
++// desktop put a title bar of its own on it anyway. Included by shell_linux.c after the two backends.
++
++// How much of an edge counts as its corner, in points.
++#define FRAME_CORNER 16.0
++enum { EDGE_NONE = 0, EDGE_TOP = 1, EDGE_BOTTOM = 2, EDGE_LEFT = 4, EDGE_RIGHT = 8 };
++
++// The edges the point is on. The values are those of xdg_toplevel's resize_edge.
++UI_LINUX_INTERNAL uint32_t frame_edge(const LinuxShell *s, double x, double y) {
++    if (!s->own_frame || s->desktop_frame || s->maximized || s->fullscreen) return EDGE_NONE;
++    double w = s->w_pt, h = s->h_pt;
++    if (x < 0 || y < 0 || x > w || y > h) return EDGE_NONE;
++    bool side = x < FRAME_EDGE || x >= w - FRAME_EDGE, level = y < FRAME_EDGE || y >= h - FRAME_EDGE;
++    if (!side && !level) return EDGE_NONE;
++    uint32_t edge = EDGE_NONE;
++    if (y < (side ? FRAME_CORNER : FRAME_EDGE)) edge |= EDGE_TOP;
++    else if (y >= h - (side ? FRAME_CORNER : FRAME_EDGE)) edge |= EDGE_BOTTOM;
++    if (x < (level ? FRAME_CORNER : FRAME_EDGE)) edge |= EDGE_LEFT;
++    else if (x >= w - (level ? FRAME_CORNER : FRAME_EDGE)) edge |= EDGE_RIGHT;
++    return edge;
++}
++
++// The window manager takes the pointer over, so the release goes to it. The scene still needs one.
++static void frame_let_go(LinuxShell *s) {
++    s->ptr_down = false;
++    push_point(s, EV_UP, 0, s->ptr_x, s->ptr_y);
++}
++
++static void x11_frame_message(LinuxShell *s, xcb_atom_t type, const uint32_t data[5]) {
++    xcb_client_message_event_t cm = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = s->xwin, .type = type };
++    memcpy(cm.data.data32, data, sizeof cm.data.data32);
++    xcb_send_event(s->xcb, 0, s->xroot,
++                   XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY, (const char *)&cm);
++    xcb_flush(s->xcb);
++}
++
++// _NET_WM_MOVERESIZE: 0 to 7 are the edges clockwise from the top left, 8 moves.
++static void x11_frame_drag(LinuxShell *s, uint32_t direction) {
++    xcb_ungrab_pointer(s->xcb, XCB_CURRENT_TIME);
++    x11_frame_message(s, intern(s->xcb, "_NET_WM_MOVERESIZE"),
++                      (uint32_t[5]){ (uint32_t)s->press_x, (uint32_t)s->press_y, direction, 1, 1 });
++}
++
++static bool frame_resize(LinuxShell *s, uint32_t edge) {
++    if (s->kind == UI_SURFACE_WAYLAND) {
++        if (!s->xdg_top || !s->wl_seat) return false;
++        xdg_toplevel_resize(s->xdg_top, s->wl_seat, s->press_serial, edge);
++        (void)wl_display_flush(s->wl_dpy);
++        return true;
++    }
++    static const uint8_t directions[] = { [EDGE_TOP] = 1, [EDGE_BOTTOM] = 5, [EDGE_LEFT] = 7, [EDGE_RIGHT] = 3,
++        [EDGE_TOP | EDGE_LEFT] = 0, [EDGE_TOP | EDGE_RIGHT] = 2, [EDGE_BOTTOM | EDGE_RIGHT] = 4, [EDGE_BOTTOM | EDGE_LEFT] = 6 };
++    x11_frame_drag(s, directions[edge]);
++    return true;
++}
++
++// Two unpainted strips keep the right and lower edges ours where a native child reaches them.
++UI_LINUX_INTERNAL void x11_frame_strips(LinuxShell *s) {
++    if (!s->own_frame || !s->xwin) return;
++    float scale = effective_scale(s);
++    uint32_t w = (uint32_t)lroundf((float)s->w_pt * scale), h = (uint32_t)lroundf((float)s->h_pt * scale);
++    uint32_t thick = (uint32_t)lroundf((float)FRAME_EDGE * scale);
++    bool wanted = !s->desktop_frame && !s->maximized && !s->fullscreen && w > thick && h > thick;
++    for (int i = 0; i < 2; i++) {
++        uint32_t box[5] = { i ? 0 : w - thick, i ? h - thick : 0, i ? w : thick, i ? thick : h, XCB_STACK_MODE_ABOVE };
++        if (!s->x11_strip[i]) {
++            uint32_t events = XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION;
++            s->x11_strip[i] = xcb_generate_id(s->xcb);
++            xcb_create_window(s->xcb, 0, s->x11_strip[i], s->xwin, (int16_t)box[0], (int16_t)box[1], (uint16_t)box[2], (uint16_t)box[3], 0,
++                              XCB_WINDOW_CLASS_INPUT_ONLY, XCB_COPY_FROM_PARENT, XCB_CW_EVENT_MASK, &events);
++        }
++        xcb_configure_window(s->xcb, s->x11_strip[i], XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH
++                             | XCB_CONFIG_WINDOW_HEIGHT | XCB_CONFIG_WINDOW_STACK_MODE, box);
++        if (wanted) xcb_map_window(s->xcb, s->x11_strip[i]); else xcb_unmap_window(s->xcb, s->x11_strip[i]);
++    }
++    xcb_flush(s->xcb);
++}
++
++UI_LINUX_INTERNAL bool x11_is_strip(const LinuxShell *s, xcb_window_t w) { return w && (w == s->x11_strip[0] || w == s->x11_strip[1]); }
++
++// A point in a strip, as a point in the window. False for another native child's.
++UI_LINUX_INTERNAL bool x11_frame_point(const LinuxShell *s, xcb_window_t at, double *x, double *y) {
++    if (at == s->xwin) return true;
++    if (!x11_is_strip(s, at)) return false;
++    if (at == s->x11_strip[0]) *x += s->w_pt - FRAME_EDGE; else *y += s->h_pt - FRAME_EDGE;
++    return true;
++}
++
++UI_LINUX_INTERNAL void frame_cursor(LinuxShell *s, uint32_t edge) {
++    if (edge == s->edge) return;
++    s->edge = edge;
++    if (s->kind == UI_SURFACE_WAYLAND) {
++        static const uint8_t shapes[] = {
++            [EDGE_TOP] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_N_RESIZE, [EDGE_BOTTOM] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_S_RESIZE,
++            [EDGE_LEFT] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_W_RESIZE, [EDGE_RIGHT] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_E_RESIZE,
++            [EDGE_TOP | EDGE_LEFT] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NW_RESIZE, [EDGE_TOP | EDGE_RIGHT] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NE_RESIZE,
++            [EDGE_BOTTOM | EDGE_LEFT] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_SW_RESIZE, [EDGE_BOTTOM | EDGE_RIGHT] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_SE_RESIZE,
++        };
++        if (edge && s->cur_dev && s->ptr_inside) wp_cursor_shape_device_v1_set_shape(s->cur_dev, s->ptr_serial, shapes[edge]);
++        else if (!edge) (void)wayland_set_cursor(s, s->cur_kind);
++        return;
++    }
++    // Glyphs of the X server's own cursor font.
++    static const uint8_t glyphs[] = { [EDGE_TOP] = 138, [EDGE_BOTTOM] = 16, [EDGE_LEFT] = 70, [EDGE_RIGHT] = 96,
++        [EDGE_TOP | EDGE_LEFT] = 134, [EDGE_TOP | EDGE_RIGHT] = 136, [EDGE_BOTTOM | EDGE_LEFT] = 12, [EDGE_BOTTOM | EDGE_RIGHT] = 14 };
++    xcb_cursor_t cursor = XCB_NONE;
++    if (edge) {
++        xcb_font_t font = xcb_generate_id(s->xcb);
++        cursor = xcb_generate_id(s->xcb);
++        xcb_open_font(s->xcb, font, 6, "cursor");
++        xcb_create_glyph_cursor(s->xcb, cursor, font, font, glyphs[edge], (uint16_t)(glyphs[edge] + 1), 0, 0, 0, 0xffff, 0xffff, 0xffff);
++        xcb_close_font(s->xcb, font);
++    }
++    xcb_window_t targets[3] = { s->xwin, s->x11_strip[0], s->x11_strip[1] };
++    for (int i = 0; i < 3; i++) if (targets[i]) xcb_change_window_attributes(s->xcb, targets[i], XCB_CW_CURSOR, &cursor);
++    if (cursor) xcb_free_cursor(s->xcb, cursor);
++    xcb_flush(s->xcb);
++}
++
++// Takes a left press on an edge. The scene does not see it.
++UI_LINUX_INTERNAL bool frame_press(LinuxShell *s, double x, double y) {
++    uint32_t edge = frame_edge(s, x, y);
++    if (!edge || !frame_resize(s, edge)) return false;
++    s->ptr_down = false;
++    return true;
++}
++
++// The state the window manager says the window is in, and whether it added a title bar.
++UI_LINUX_INTERNAL void x11_frame_state(LinuxShell *s) {
++    bool tall = false, wide = false;
++    xcb_get_property_reply_t *r = xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 0, s->xwin, s->net_state, XCB_ATOM_ATOM, 0, 32), NULL);
++    xcb_atom_t vert = intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_VERT"), horz = intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_HORZ");
++    for (int i = 0; r && i < xcb_get_property_value_length(r) / 4; i++) {
++        xcb_atom_t a = ((xcb_atom_t *)xcb_get_property_value(r))[i];
++        tall |= a == vert;
++        wide |= a == horz;
++    }
++    free(r);
++    s->maximized = tall && wide;
++    r = xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 0, s->xwin, s->net_frame, XCB_ATOM_CARDINAL, 0, 4), NULL);
++    // Left, right, top, bottom. A thin border is no title bar.
++    s->desktop_frame = r && xcb_get_property_value_length(r) == 16 && ((uint32_t *)xcb_get_property_value(r))[2] > 12;
++    free(r);
++    x11_frame_strips(s);
++}
++
++// Before the window is mapped.
++UI_LINUX_INTERNAL void x11_frame_init(LinuxShell *s) {
++    if (!s->own_frame) return;
++    s->net_frame = intern(s->xcb, "_NET_FRAME_EXTENTS");
++    // Motif's hints: only the decorations field counts, and it says none.
++    uint32_t hints[5] = { 2, 0, 0, 0, 0 };
++    xcb_atom_t motif = intern(s->xcb, "_MOTIF_WM_HINTS");
++    xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, motif, motif, 32, 5, hints);
++    x11_frame_strips(s);
++}
++
++uint64_t blood_ui_frame_state(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead) return 0;
++    return (s->desktop_frame ? 1u : 0u) | (s->active ? 2u : 0u) | (s->maximized ? 4u : 0u);
++}
++
++// Only a press that turns into a drag moves the window. A window manager told to move it for a click that is over by then
++// would never hear the release.
++void blood_ui_move_window(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead) return;
++    s->move_armed = true;
++    s->move_x = s->ptr_x;
++    s->move_y = s->ptr_y;
++}
++
++UI_LINUX_INTERNAL bool frame_moves(LinuxShell *s, double x, double y) {
++    if (!s->move_armed || (fabs(x - s->move_x) < 3 && fabs(y - s->move_y) < 3)) return false;
++    s->move_armed = false;
++    if (s->kind == UI_SURFACE_XCB) x11_frame_drag(s, 8);
++    else if (s->kind == UI_SURFACE_WAYLAND && s->xdg_top && s->wl_seat) {
++        xdg_toplevel_move(s->xdg_top, s->wl_seat, s->press_serial);
++        (void)wl_display_flush(s->wl_dpy);
++    } else return false;
++    frame_let_go(s);
++    return true;
++}
++
++void blood_ui_minimize_window(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead) return;
++    // ICCCM's IconicState is 3.
++    if (s->kind == UI_SURFACE_XCB) x11_frame_message(s, intern(s->xcb, "WM_CHANGE_STATE"), (uint32_t[5]){ 3 });
++    else if (s->kind == UI_SURFACE_WAYLAND && s->xdg_top) {
++        xdg_toplevel_set_minimized(s->xdg_top);
++        (void)wl_display_flush(s->wl_dpy);
++    }
++}
++
++void blood_ui_maximize_window(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead) return;
++    if (s->kind == UI_SURFACE_XCB) {
++        x11_frame_message(s, s->net_state, (uint32_t[5]){ 2, intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_VERT"),
++                                                          intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_HORZ"), 1 });
++    } else if (s->kind == UI_SURFACE_WAYLAND && s->xdg_top) {
++        if (s->maximized) xdg_toplevel_unset_maximized(s->xdg_top); else xdg_toplevel_set_maximized(s->xdg_top);
++        (void)wl_display_flush(s->wl_dpy);
++    }
++}
++
++// X11 alone takes a picture. Wayland desktops look one up by the app id.
++void blood_ui_window_icon(uint64_t host, const uint8_t *rgba, uint64_t len, uint64_t w, uint64_t h) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->kind != UI_SURFACE_XCB || !rgba || !w || !h || w > 512 || h > 512 || len != w * h * 4) return;
++    uint32_t *data = malloc((size_t)(2 + w * h) * 4);
++    if (!data) return;
++    data[0] = (uint32_t)w;
++    data[1] = (uint32_t)h;
++    for (uint64_t i = 0; i < w * h; i++) {
++        const uint8_t *p = rgba + i * 4;
++        data[2 + i] = (uint32_t)p[3] << 24 | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
++    }
++    xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, intern(s->xcb, "_NET_WM_ICON"), XCB_ATOM_CARDINAL, 32,
++                        (uint32_t)(2 + w * h), data);
++    xcb_flush(s->xcb);
++    free(data);
++}
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 03a93f2..1d22612 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -52,6 +52,10 @@ void blood_ui_stage_wayland(uint64_t display) {
+     staged_display = (struct wl_display *)(uintptr_t)display;
+ }
+ 
++static _Thread_local bool staged_own_frame;
++
++void blood_ui_stage_own_frame(uint64_t on) { staged_own_frame = on != 0; }
++
+ #define BORROW_SHELL(var, host) UI_HOST_BORROW(LinuxShell, var, &g_shells, (host))
+ 
+ static _Thread_local bool tl_linux_in_live_cb = false;
+@@ -702,6 +706,7 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
+ #ifdef UI_LINUX_SHELL_UNITY
+ #include "wayland_linux.c"
+ #include "x11_linux.c"
++#include "frame_linux.c"
+ #endif
+ 
+ // --- Shared dispatch -------------------------------------------------------------------------
+@@ -806,6 +811,8 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
+     s->no_key = (kind & UI_WINDOW_NO_KEY) != 0 || s->is_overlay;
+     s->ignores_mouse = (kind & UI_WINDOW_IGNORES_MOUSE) != 0;
+     s->activating = (kind & UI_WINDOW_ACTIVATING) != 0 && !s->no_key;
++    s->own_frame = staged_own_frame && !s->is_panel;
++    s->active = true;
+     if ((kind & UI_WINDOW_HEADLESS_DAEMON) != 0) {
+         s->headless_daemon = true;
+         s->custom_headless = true;
+@@ -2345,7 +2352,7 @@ void blood_ui_replace_child(uint64_t host, int32_t parked) {
+     xcb_query_tree_reply_t *tree = xcb_query_tree_reply(s->xcb, xcb_query_tree(s->xcb, s->xwin), NULL);
+     for (int i = 0; tree && i < xcb_query_tree_children_length(tree); i++) {
+         xcb_window_t child = xcb_query_tree_children(tree)[i];
+-        if (child == s->x11_keyboard) continue;
++        if (child == s->x11_keyboard || x11_is_strip(s, child)) continue;
+         xcb_configure_window(s->xcb, child, XCB_CONFIG_WINDOW_STACK_MODE, &(uint32_t){ XCB_STACK_MODE_BELOW });
+         x11_keep_pixels(s, child);
+     }
+@@ -2371,7 +2378,7 @@ void blood_ui_order_child_keys(uint64_t host) {
+     if (!tree) return;
+     xcb_window_t *children = xcb_query_tree_children(tree);
+     for (int i = 0; i < xcb_query_tree_children_length(tree); i++) {
+-        if (children[i] != s->x11_keyboard)
++        if (children[i] != s->x11_keyboard && !x11_is_strip(s, children[i]))
+             xcb_grab_key(s->xcb, 0, children[i], XCB_MOD_MASK_ANY, XCB_GRAB_ANY,
+                          XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_SYNC);
+     }
+@@ -2770,6 +2777,14 @@ uint64_t blood_ui_leave_keyboard(uint64_t host) { (void)host; return 0u; }
+ uint64_t blood_ui_take_keyboard(uint64_t host) { (void)host; return 0u; }
+ uint64_t blood_ui_resume_keyboard(uint64_t host) { (void)host; return 0u; }
+ void blood_ui_replace_child(uint64_t host, int32_t parked) { (void)host; (void)parked; }
++void blood_ui_stage_own_frame(uint64_t on) { (void)on; }
++uint64_t blood_ui_frame_state(uint64_t host) { (void)host; return 0u; }
++void blood_ui_move_window(uint64_t host) { (void)host; }
++void blood_ui_minimize_window(uint64_t host) { (void)host; }
++void blood_ui_maximize_window(uint64_t host) { (void)host; }
++void blood_ui_window_icon(uint64_t host, const uint8_t *rgba, uint64_t len, uint64_t w, uint64_t h) {
++    (void)host; (void)rgba; (void)len; (void)w; (void)h;
++}
+ void blood_ui_order_child_keys(uint64_t host) { (void)host; }
+ void blood_ui_replay_child_key(uint64_t host) { (void)host; }
+ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 67b2a88..673a013 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -115,6 +115,13 @@ typedef struct LinuxShell {
+     bool          no_key;
+     bool          ignores_mouse;
+     bool          activating;
++    // frame_linux.c: the window draws its own title bar, the desktop drew one anyway, and what the desktop says of it.
++    bool          own_frame, desktop_frame, maximized, active;
++    uint32_t      edge;         // under the pointer, as xdg_toplevel numbers them
++    uint32_t      press_serial; // the last press, on Wayland
++    int32_t       press_x, press_y; // and where on the root window, on X11
++    bool          move_armed;   // the next drag from move_x, move_y moves the window
++    double        move_x, move_y;
+     uint64_t      next_tick_ns;
+     char          title[256];
+ 
+@@ -211,6 +218,8 @@ typedef struct LinuxShell {
+     xcb_connection_t *xcb;
+     xcb_window_t      xwin;
+     xcb_window_t      xroot;
++    xcb_window_t      x11_strip[2];
++    xcb_atom_t        net_frame;
+     bool              x11_positioned;
+     uint16_t          xscr_w, xscr_h;
+     xcb_atom_t        wm_protocols, wm_delete, net_state, net_full, net_above, net_workarea;
+@@ -335,6 +344,18 @@ UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
+ UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind);
++
++// How far inside a window that draws its own frame its edges can be dragged, in points.
++#define FRAME_EDGE 5.0
++UI_LINUX_INTERNAL uint32_t frame_edge(const LinuxShell *s, double x, double y);
++UI_LINUX_INTERNAL void     frame_cursor(LinuxShell *s, uint32_t edge);
++UI_LINUX_INTERNAL bool     frame_press(LinuxShell *s, double x, double y);
++UI_LINUX_INTERNAL bool     frame_moves(LinuxShell *s, double x, double y);
++UI_LINUX_INTERNAL void     x11_frame_init(LinuxShell *s);
++UI_LINUX_INTERNAL void     x11_frame_state(LinuxShell *s);
++UI_LINUX_INTERNAL void     x11_frame_strips(LinuxShell *s);
++UI_LINUX_INTERNAL bool     x11_is_strip(const LinuxShell *s, xcb_window_t w);
++UI_LINUX_INTERNAL bool     x11_frame_point(const LinuxShell *s, xcb_window_t at, double *x, double *y);
+ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);
+ #if UI_LINUX_HAS_TEXT_INPUT
+ UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor next);
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index b9bd501..23a2264 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -553,6 +553,7 @@ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
+     if (sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
+     s->ptr_serial = ser;
+     s->ptr_inside = true;
++    s->edge = 0;
+     (void)apply_cursor(s, s->cur_kind);
+     double us = (double)ui_scale_of(s);
+     s->ptr_x = wl_fixed_to_double(x) / us;
+@@ -584,6 +585,9 @@ static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x,
+     double us = (double)ui_scale_of(s);
+     s->ptr_x = wl_fixed_to_double(x) / us;
+     s->ptr_y = wl_fixed_to_double(y) / us;
++    if (!s->ptr_down) s->move_armed = false;
++    if (frame_moves(s, s->ptr_x, s->ptr_y)) return;
++    if (!s->ptr_down) frame_cursor(s, frame_edge(s, s->ptr_x, s->ptr_y));
+     push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+ }
+ // A press and a release carry the point they happened at, so the host can tell a click from a drag.
+@@ -595,7 +599,11 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+             s->wl_child_press(s->wl_key_context);
+         return;
+     }
+-    if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
++    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
++        wl_clip_set_serial(s, ser);
++        s->press_serial = ser;
++        if (button == 0x110u && frame_press(s, s->ptr_x, s->ptr_y)) return;
++    }
+     // The kernel's BTN_LEFT, BTN_RIGHT and BTN_MIDDLE.
+     if (button < 0x110u || button > 0x112u) return;
+     bool down = state == WL_POINTER_BUTTON_STATE_PRESSED;
+@@ -749,10 +757,12 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
+     LinuxShell *s = d;
+     s->pending_w = w;
+     s->pending_h = h;
+-    s->pending_full = false;
++    s->pending_full = s->maximized = s->active = false;
+     const uint32_t *st;
+     wl_array_for_each(st, states) {
+         if (*st == XDG_TOPLEVEL_STATE_FULLSCREEN) s->pending_full = true;
++        if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED) s->maximized = true;
++        if (*st == XDG_TOPLEVEL_STATE_ACTIVATED) s->active = true;
+     }
+ }
+ static void top_close(void *d, struct xdg_toplevel *t) {
+@@ -867,7 +877,11 @@ static const struct zwp_text_input_v3_listener ti_l = {
+ };
+ #endif
+ 
+-static void deco_configure(void *d, struct zxdg_toplevel_decoration_v1 *deco, uint32_t mode) { (void)d; (void)deco; (void)mode; }
++static void deco_configure(void *d, struct zxdg_toplevel_decoration_v1 *deco, uint32_t mode) {
++    (void)deco;
++    LinuxShell *s = d;
++    s->desktop_frame = s->own_frame && mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
++}
+ static const struct zxdg_toplevel_decoration_v1_listener deco_l = { .configure = deco_configure };
+ 
+ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *surface,
+@@ -1035,7 +1049,7 @@ static bool create_toplevel(LinuxShell *s, const char *app_id) {
+         s->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(s->deco_mgr, s->xdg_top);
+         if (s->deco) {
+             zxdg_toplevel_decoration_v1_add_listener(s->deco, &deco_l, s);
+-            uint32_t mode = s->is_panel
++            uint32_t mode = s->is_panel || s->own_frame
+                 ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+                 : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+             zxdg_toplevel_decoration_v1_set_mode(s->deco, mode);
+@@ -1345,6 +1359,12 @@ void blood_ui_wayland_region(uint64_t host, const int32_t *rects, uint64_t count
+         if (rects[i+2] > 0 && rects[i+3] > 0)
+             wl_region_add(region, rects[i], rects[i+1], rects[i+2], rects[i+3]);
+     }
++    // The edges stay ours to drag where the page reaches them.
++    if (s->own_frame && !s->desktop_frame && !s->maximized && !s->fullscreen) {
++        int32_t edge = (int32_t)FRAME_EDGE, w = (int32_t)s->w_pt, h = (int32_t)s->h_pt;
++        wl_region_add(region, w - edge, 0, edge, h);
++        wl_region_add(region, 0, h - edge, w, edge);
++    }
+     wl_surface_set_input_region(s->wl_surf, region);
+     wl_region_destroy(region);
+     if (!s->wl_scale_pending) wl_surface_commit(s->wl_surf);
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index fb2a62c..d8492f8 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -391,6 +391,12 @@ static void x11_set_identity(LinuxShell *s) {
+         const char *base = slash ? slash + 1 : exe_path;
+         if (base[0] != '\0') inst = base;
+     }
++    // A window with its own frame is an app inside another program, so it goes by its own name.
++    char app[256];
++    if (s->own_frame && s->title[0]) {
++        app_id_of(s->title, app, sizeof(app));
++        inst = app;
++    }
+     // ICCCM WM_CLASS: two consecutive NUL-terminated STRINGs (instance\0Class\0) derived from the
+     // executable name so multiple windows of the same app share a stable class.
+     char buf[512];
+@@ -1076,9 +1082,10 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+         x11_keymap_refresh_mods(s);
+     }
+     uint32_t ev_mask = XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_PROPERTY_CHANGE;
++    if (s->own_frame) ev_mask |= XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY;
+     if (!s->no_key) ev_mask |= XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_KEY_RELEASE | XCB_EVENT_MASK_FOCUS_CHANGE;
+     if (!s->ignores_mouse) {
+-        ev_mask |= XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION;
++        ev_mask |= XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_LEAVE_WINDOW;
+     }
+     bool override_redirect = s->no_key || s->is_overlay;
+     xcb_visualid_t argb = s->is_panel ? x11_argb_visual(scr) : XCB_NONE;
+@@ -1128,6 +1135,7 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+         }
+     }
+     x11_set_identity(s);
++    x11_frame_init(s);
+     if (ui_shell_core_is_visible(&s->core)) xcb_map_window(s->xcb, s->xwin);
+     xcb_flush(s->xcb);
+     UiSurface sd = { .kind = UI_SURFACE_XCB, .display = s->xcb, .xcb_window = s->xwin };
+@@ -1163,7 +1171,7 @@ static void x11_child_buttons(LinuxShell *s, bool take) {
+     if (!tree) return;
+     xcb_window_t *children = xcb_query_tree_children(tree);
+     for (int i = 0; i < xcb_query_tree_children_length(tree); i++) {
+-        if (children[i] == s->x11_keyboard) continue;
++        if (children[i] == s->x11_keyboard || x11_is_strip(s, children[i])) continue;
+         for (uint8_t button = 1; button <= 3; button++) {
+             if (take) xcb_grab_button(s->xcb, 0, children[i], XCB_EVENT_MASK_BUTTON_PRESS,
+                 XCB_GRAB_MODE_SYNC, XCB_GRAB_MODE_SYNC, XCB_NONE, XCB_NONE, button, XCB_MOD_MASK_ANY);
+@@ -1177,13 +1185,14 @@ static void x11_child_buttons(LinuxShell *s, bool take) {
+ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+     X11ClipState *cs = x11_clip_find(s);
+     xcb_generic_event_t *ev;
+-    bool exposed = false;
++    bool exposed = false, restrip = false, restate = false;
++drain:
+     while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
+         uint8_t type = ev->response_type & 0x7Fu;
+         bool synthetic = (ev->response_type & 0x80u) != 0u;
+         if (type == XCB_BUTTON_PRESS && s->x11_keyboard && !synthetic) {
+             const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
+-            if (bp->event != s->xwin) {
++            if (bp->event != s->xwin && !x11_is_strip(s, bp->event)) {
+                 // Return the keyboard before replaying the original press, including its timestamp.
+                 xcb_set_input_focus(s->xcb, XCB_INPUT_FOCUS_PARENT, bp->event, bp->time);
+                 xcb_allow_events(s->xcb, XCB_ALLOW_REPLAY_POINTER, bp->time);
+@@ -1203,6 +1212,13 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             }
+         } else if (type == XCB_CONFIGURE_NOTIFY) {
+             const xcb_configure_notify_event_t *cn = (const xcb_configure_notify_event_t *)ev;
++            // A native child that moved may lie over the edges now.
++            if (cn->window != s->xwin) {
++                restrip |= cn->window != s->x11_keyboard && !x11_is_strip(s, cn->window);
++                free(ev);
++                continue;
++            }
++            restrip = true;
+             uint32_t nw = 0u, nh = 0u;
+             // Keep WM_NORMAL_HINTS PMinSize advisory: ConfigureNotify carries the real X11 drawable
+             // size, so clamping up would diverge the wgpu swapchain on tiling WMs or small displays.
+@@ -1243,6 +1259,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             compose_reset(s);
+             // A keyboard grab (a menu, a WM drag) or the pointer's own focus moves no window focus.
+             const xcb_focus_in_event_t *fe = (const xcb_focus_in_event_t *)ev;
++            if (fe->event == s->xwin && fe->mode == XCB_NOTIFY_MODE_NORMAL && fe->detail != XCB_NOTIFY_DETAIL_INFERIOR
++                && fe->detail != XCB_NOTIFY_DETAIL_POINTER) s->active = type == XCB_FOCUS_IN;
+             if (!s->no_key && fe->mode == XCB_NOTIFY_MODE_NORMAL && fe->detail != XCB_NOTIFY_DETAIL_POINTER) {
+                 if (fe->event == s->x11_keyboard) {
+                     s->x11_controls = type == XCB_FOCUS_IN;
+@@ -1250,20 +1268,39 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 }
+                 set_focus(s, type == XCB_FOCUS_IN);
+             }
++        } else if (type == XCB_LEAVE_NOTIFY) {
++            // Out of the window, or into a native child.
++            const xcb_leave_notify_event_t *le = (const xcb_leave_notify_event_t *)ev;
++            if (!s->ignores_mouse && le->mode == XCB_NOTIFY_MODE_NORMAL && !(le->state & XCB_BUTTON_MASK_1))
++                push_point(s, EV_MOVE, x11_pointer_mods(s, le->state), -1.0, -1.0);
+         } else if (type == XCB_MOTION_NOTIFY) {
+             if (!s->ignores_mouse) {
+                 const xcb_motion_notify_event_t *mn = (const xcb_motion_notify_event_t *)ev;
+-                push_point(s, EV_MOVE, x11_pointer_mods(s, mn->state),
+-                           mn->event_x / effective_scale(s), mn->event_y / effective_scale(s));
++                double x = mn->event_x / effective_scale(s), y = mn->event_y / effective_scale(s);
++                if (!(mn->state & XCB_BUTTON_MASK_1)) s->move_armed = false;
++                if (x11_frame_point(s, mn->event, &x, &y) && !frame_moves(s, x, y)) {
++                    if (!(mn->state & XCB_BUTTON_MASK_1)) frame_cursor(s, frame_edge(s, x, y));
++                    push_point(s, EV_MOVE, x11_pointer_mods(s, mn->state), x, y);
++                }
+             }
+         } else if (type == XCB_BUTTON_PRESS || type == XCB_BUTTON_RELEASE) {
+             if (!s->ignores_mouse) {
+                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
+                 uint32_t mods = x11_pointer_mods(s, bp->state);
++                double x = bp->event_x / effective_scale(s), y = bp->event_y / effective_scale(s);
++                bool ours = x11_frame_point(s, bp->event, &x, &y);
++                if (type == XCB_BUTTON_RELEASE && bp->detail == 1) s->move_armed = false;
++                if (type == XCB_BUTTON_PRESS && bp->detail == 1) {
++                    s->press_x = bp->root_x;
++                    s->press_y = bp->root_y;
++                    s->ptr_x = x;
++                    s->ptr_y = y;
++                    if (ours && frame_press(s, x, y)) { free(ev); continue; }
++                }
+                 if (bp->detail >= 1 && bp->detail <= 3) {
+                     uint32_t button = bp->detail == 1 ? 0u : bp->detail == 2 ? UI_BUTTON_MIDDLE : UI_BUTTON_RIGHT;
+                     push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, mods | button,
+-                               bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
++                               x, y);
+                 } else if (type == XCB_BUTTON_PRESS && bp->detail >= 4 && bp->detail <= 7) {
+                     // 4 up, 5 down, 6 left, 7 right.
+                     int32_t notch = (bp->detail % 2 == 0 ? 24 : -24) * 16;
+@@ -1296,6 +1333,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             }
+         } else if (type == XCB_PROPERTY_NOTIFY) {
+             const xcb_property_notify_event_t *pn = (const xcb_property_notify_event_t *)ev;
++            if (s->own_frame && pn->window == s->xwin && (pn->atom == s->net_state || pn->atom == s->net_frame)) restate = true;
+             if (cs && cs->reading && cs->read_incr && pn->window == s->xwin && pn->atom == cs->atom_prop && pn->state == XCB_PROPERTY_NEW_VALUE) {
+                 x11_clip_read_prop(s, cs, cs->atom_prop);
+             } else if (!s->no_key && s->xkb_ctx && s->xkb_rules_names != XCB_ATOM_NONE
+@@ -1309,6 +1347,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+         } else if (type == XCB_MAP_NOTIFY) {
+             const xcb_map_notify_event_t *mn = (const xcb_map_notify_event_t *)ev;
+             if (mn->window == s->xwin) exposed = true;
++            else restrip |= mn->window != s->x11_keyboard && !x11_is_strip(s, mn->window);
+         } else if (s->x11_xkb_ev != 0u && type == s->x11_xkb_ev && !s->no_key) {
+             // XKB MapNotify/NewKeyboardNotify carry only the changed range, not the keysym payload
+             // at send time: refresh immediately so persistent remaps, layout switches, and delayed
+@@ -1358,6 +1397,13 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+         }
+         free(ev);
+     }
++    if (restate) {
++        // Events that arrive while it asks wake nobody, so look for them again.
++        x11_frame_state(s);
++        restate = restrip = false;
++        goto drain;
++    }
++    if (restrip) x11_frame_strips(s);
+     if (exposed) ui_linux_request_repaint(s);
+ }
+ 

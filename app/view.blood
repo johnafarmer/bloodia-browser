@@ -1,0 +1,160 @@
+/// What a window shows, made from the model as plain data for `skin`.
+namespace app
+
+/// All that `window` shows. Titles and hosts are passed on as they are: `skin` makes each safe before it draws it.
+pub fn Browser.view(b: Browser, window: WindowId) -> skin.WindowView {
+    let v = skin.WindowView {
+        frame: b.frame, tints_page: b.tints_page, light: b.is_light(), body: .Bare, title: "Bloodia", side: SIDEBAR
+        sidebar: b.sidebar(window), blood: b.blood
+    }
+    let .Some(s) = b.screen(window) else { return v }
+    let c: view Chrome = b.screens[s].chrome
+    v.focused = c.active
+    v.side_shown = c.side_shown
+    v.peek = c.peek
+    v.notice = c.notice.clone()
+    v.keys = b.keys_now(s)
+    if c.bar.open || c.bar.closing { v.command = .Some(b.bar_view(window, b.screens[s])) }
+    if c.menu is .Some(m) { v.menu = b.menu_view(window, m) }
+    let .Some(id) = b.model.selected(window) else { return v }
+    let .Some(t) = b.model.tab(id) else { return v }
+    if b.screens[s].shown.is_some() {
+        v.body = .Page
+        if b.shown_tab(window) is .Some(on) { if b.model.tab(on) is .Some(x) { v.title = x.label() } }
+        return v
+    }
+    v.title = t.label()
+    if t.is_new_tab_page() { v.body = .NewTab(skin.NewTabView { typed: c.home.typed.clone(), recent: b.recents(window, b.screens[s]) }) }
+    v
+}
+
+/// The sidebar, with a dragged tab where it would land. The address line and the buttons beside it belong to the page the
+/// window really shows, so a page on its way never puts its name on the one still there.
+fn Browser.sidebar(b: Browser, window: WindowId) -> skin.SidebarView {
+    let side = skin.SidebarView { profile: "", host: "", pins: [], rows: [] }
+    let (.Some(list), .Some(s)) = (b.model.shown_list(window), b.screen(window)) else { return side }
+    let c: view Chrome = b.screens[s].chrome
+    if b.model.profile(list.profile) is .Some(p) { side.profile = p.name.clone() }
+    side.scroll = c.scroll
+    if b.shown_tab(window) is .Some(on) { if b.model.tab(on) is .Some(t) {
+        side.header = skin.HeaderView { back: t.can_go_back, forward: t.can_go_forward, loading: t.loading }
+        side.host = host_of(t.url)
+        side.safety = safety_of(t.url, t.failed)
+    } }
+    if list.selected is .Some(id) && list.spare() == .Some(id) { side.on_new_tab = .Some(id.n) }
+    side.pins = list.pins(b.screens[s])
+    side.rows = list.tab_rows(b.screens[s])
+    let (.Some(d), .Some(to)) = (c.drag, b.landing_in(window)) else { return side }
+    let .Some(from) = list.index_of(.Some(d.tab)) else { return side }
+    let ahead = list.to_owned()
+    ahead.land(d.tab, to)
+    let was_pin = list.tabs[from].pinned
+    let to_pins = to is .Pins { .. }
+    // The dragged control has to stay in its own place among pins or rows, or the drag would end under the pointer.
+    if to_pins || !was_pin { side.pins = ahead.pins(b.screens[s]) }
+    if !to_pins || was_pin { side.rows = ahead.tab_rows(b.screens[s]) }
+    if !was_pin { side.held = .Some(skin.Held { id: d.tab.n, y: d.y }) }
+    side
+}
+
+/// Where the tab being dragged in this window would land.
+fn Browser.landing_in(b: Browser, window: WindowId) -> Option<Landing> {
+    let (.Some(list), .Some(s)) = (b.model.shown_list(window), b.screen(window)) else { return .None }
+    let c: view Chrome = b.screens[s].chrome
+    let .Some(d) = c.drag else { return .None }
+    let without = list.to_owned()
+    without.tabs.retain { t => t.id != d.tab }
+    let side = skin.SidebarView { profile: "", host: "", pins: without.pins(b.screens[s]), rows: without.tab_rows(b.screens[s]), scroll: c.scroll }
+    .Some(landing(b.frame, SIDEBAR, side, d))
+}
+
+priv fn TabList.pins(l: TabList, s: Screen) -> Vec<skin.Pin> {
+    [skin.Pin { id: t.id.n, title: t.label(), icon: s.image(t.icon), selected: l.selected == .Some(t.id) } for t in l.tabs if t.pinned]
+}
+
+priv fn TabList.tab_rows(l: TabList, s: Screen) -> Vec<skin.Row> {
+    let rows: Vec<skin.Row> = []
+    let open: Option<GroupId> = .None
+    let spare = l.spare()
+    for t in l.tabs {
+        let selected = l.selected == .Some(t.id)
+        if t.pinned || spare == .Some(t.id) { continue }
+        if t.group != open {
+            open = t.group
+            if l.groups.find_index({ g => open == .Some(g.id) }) is .Some(g) {
+                rows.push(.Group(skin.GroupRow { id: l.groups[g].id.n, title: group_title(l.groups[g].name), folded: l.groups[g].folded }))
+            }
+        }
+        rows.push(.Tab(skin.TabRow {
+            id: t.id.n, title: t.label(), icon: s.image(t.icon), selected, in_group: t.group.is_some()
+            state: if t.failed { .Failed } else if t.loading { .Loading } else { .Ready }
+            sound: if t.muted { .Muted } else if t.sounding { .Playing } else { .None }
+        }))
+    }
+    rows
+}
+
+/// The page's title, or its address while it has none.
+priv fn Tab.label(t: Tab) -> str {
+    if !skin.one_line(t.title).is_empty() { return t.title.clone() }
+    let address = t.address()
+    if address.is_empty() { "New tab" } else { clip(address, MAX_TITLE) }
+}
+
+/// The shortcuts the window listens to. Text being edited keeps the keys that move its cursor.
+priv fn Browser.keys_now(b: Browser, s: u64) -> Vec<skin.Hot> {
+    let typing = b.hold(s) is .Bar { .. } || b.hold(s) is .Home { .. }
+    let keys = [k for k in b.keys if !(typing && System.current() == .Mac && (k.key == .Left || k.key == .Right) && !k.mods.opt)]
+    for key in b.menu_keys(s) { keys.push(skin.Hot { key, mods: ui.Mods {} }) }
+    keys
+}
+
+priv const ENGINE: str = "Google"
+
+priv fn Browser.bar_view(b: Browser, window: WindowId, s: Screen) -> skin.CommandView {
+    let c: view Chrome = s.chrome
+    let hint = match c.bar.asks {
+        .Some(.NewProfile) | .Some(.Profile { .. }) => "Name this profile"
+        .Some(.Group { .. }) => "Name this group"
+        .None => "Search or enter address"
+    }
+    let rows: Vec<skin.Found> = []
+    for i in 0..s.chrome.bar.listed.rows.len() {
+        rows.push(match s.chrome.bar.listed.rows[i] {
+            .Tab { title, url, .. } => .Tab { title: title.clone(), host: host_of(url), icon: b.site_icon(window, s, url) }
+            .Page { title, url } => .Page { title: title.clone(), host: host_of(url), icon: b.site_icon(window, s, url) }
+            .Search { text, .. } => .Search { text: text.clone(), engine: ENGINE }
+        })
+    }
+    skin.CommandView { field: c.bar.field.clone(), rows, selected: c.bar.selected, closing: c.bar.closing, hint, naming: c.bar.asks.is_some() }
+}
+
+priv fn Browser.recents(b: Browser, window: WindowId, s: Screen) -> Vec<skin.Recent> {
+    let rows: Vec<skin.Recent> = []
+    for i in 0..s.chrome.home.rows.len() {
+        rows.push(match s.chrome.home.rows[i] {
+            .Tab { title, url, .. } | .Page { title, url } => {
+                let host = host_of(url)
+                let named = !skin.one_line(title).is_empty()
+                skin.Recent { id: i, title: if named { title.clone() } else { host.clone() }, host: if named { host.clone() } else { "" }, icon: b.site_icon(window, s, url) }
+            }
+            .Search { text, .. } => skin.Recent { id: i, title: text.clone(), host: "Search $ENGINE" }
+        })
+    }
+    rows
+}
+
+/// The icon of an open tab with this page, or else of the same site.
+priv fn Browser.site_icon(b: Browser, window: WindowId, s: Screen, url: str) -> ui.ImageId {
+    let .Some(list) = b.model.shown_list(window) else { return ui.ImageId.none() }
+    let site: view str = origin(url)
+    if site.is_empty() { return ui.ImageId.none() }
+    for t in list.tabs { if !t.icon.is_empty() && t.address() == url { return s.image(t.icon) } }
+    for t in list.tabs { if !t.icon.is_empty() && origin(t.address()) == site { return s.image(t.icon) } }
+    ui.ImageId.none()
+}
+
+/// Where macOS's window buttons go, or `None` while they are hidden with the sidebar.
+pub fn Browser.mac_buttons(b: Browser, window: WindowId) -> Option<ui.Rect> { skin.mac_buttons(b.view(window)) }
+
+priv fn Screen.image(s: Screen, address: str) -> ui.ImageId { s.picture(address) ?? ui.ImageId.none() }

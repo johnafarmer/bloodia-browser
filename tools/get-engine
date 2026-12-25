@@ -1,0 +1,34 @@
+#!/bin/sh
+# Fetches Ardia's engine at the version this repo is built for, checks it before unpacking, and prints its folder.
+set -eu
+cd "$(dirname "$0")/.."
+
+version=0.2.53
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64)
+    file="Ardia-$version.zip" want=b04b3613888ea6c954a0dbbb0da2d90a4a4491879ba2fd866eae4dcb2f5e6a7c
+    inside=Ardia.app/Contents/Frameworks ;;
+  Linux-x86_64)
+    file="Ardia-$version-linux-x64.tar.xz" want=d7de386dd2307b7b50ec9f72070c76d72b86705d5d9f0065143a89f1efb2ebd9
+    inside=ardia/lib/ardia ;;
+  *) echo "No engine pinned for $(uname -s) $(uname -m)" >&2; exit 1 ;;
+esac
+
+home=".deps/engine/$version"
+if [ ! -d "$home" ]; then
+  mkdir -p .deps/engine
+  tmp="$(mktemp -d "$PWD/.deps/tmp.XXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL --retry 3 "https://github.com/ardia-browser/ardia/releases/download/v$version/$file" -o "$tmp/$file"
+  mkdir "$tmp/out"
+  case "$file" in
+    *.zip)
+      echo "$want  $tmp/$file" | shasum -a 256 -c - >&2
+      unzip -q "$tmp/$file" "$inside/Chromium Framework.framework/*" -d "$tmp/out" ;;
+    *.tar.xz)
+      echo "$want  $tmp/$file" | sha256sum -c - >&2
+      tar -xJf "$tmp/$file" -C "$tmp/out" ;;
+  esac
+  mv "$tmp/out" "$home"
+fi
+echo "$PWD/$home/$inside"

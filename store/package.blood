@@ -1,0 +1,6 @@
+/// `store`: keeps the session and history on disk, so that they survive a quit, a kill and a damaged file.
+Package {
+    name: "store"
+    caps: [.Env, .Fs]
+    deps: [Dep { name: "app", allow_ffi: true }, Dep { name: "skin", allow_ffi: true }]
+}

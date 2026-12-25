@@ -1,0 +1,388 @@
+/// The app over the fake engine: what it asks for, in which order, and what it leaves behind.
+namespace linux
+
+/// An app with one window that is not a real one, known to the engine as 42.
+fn desk(address: u64, url: str) -> u64 needs { Live } fails { engine.Refused } {
+    let table = engine.Table.read(address)?
+    let browser = app.Browser.new(app.Model.new())
+    let ops = browser.start(url)
+    let _ = ops.try_remove(0)
+    let id = browser.model.windows[0].id
+    let window = Win { id, window: ui.Window.headless(.Dark), scene: ui.Scene.new<skin.Act>(800.0, 600.0), parent: 42 }
+    let display = if table.display_kind() == engine.SURFACE_X11 { 0u64 } else { 71 }
+    let handle = std.hot.box_new<App>(App { table, display, browser: move browser, ops: move ops, watching: true })
+    let a = std.hot.box_take<App>(handle)
+    a.windows.push(move window)
+    std.hot.box_put<App>(handle, move a)
+    table.set_event_sink(.Some(Callbacks.event()), handle)
+    if display == 0 { table.set_questions(.Some(Callbacks.ask()), handle) }
+    announce(handle, id)
+    handle
+}
+
+fn first_window(handle: u64) -> app.WindowId { window_ids(handle)[0] }
+
+fn tell(handle: u64, move msg: app.Msg) needs { Live } { handle_events(handle, [app.Event.Message { window: first_window(handle), msg: move msg }]) }
+
+/// The key of the page in the tab at `at`.
+fn key_at(handle: u64, at: u64) -> str {
+    std.hot.with_box<App, str>(handle) { a =>
+        if a.browser.model.windows[0].lists[0].tabs[at].page is .Some(p) { page_key(p) } else { "none" }
+    }
+}
+
+fn row(handle: u64, at: u64) -> app.Tab { std.hot.with_box<App, app.Tab>(handle) { a => a.browser.model.windows[0].lists[0].tabs[at].clone() } }
+
+fn rows(handle: u64) -> u64 { std.hot.with_box<App, u64>(handle) { a => a.browser.model.windows[0].lists[0].tabs.len() } }
+
+fn covers(handle: u64) -> Vec<app.PageFrame> { std.hot.with_box<App, Vec<app.PageFrame>>(handle) { a => a.windows[0].covers.clone() } }
+
+/// What the engine was asked since the last call: verb and what tells calls apart.
+fn asked() -> Vec<str> needs { engine.fake.Fake } {
+    let lines = (engine.fake.Fake.log().to_str() ?? "").lines()
+    engine.fake.Fake.clear()
+    [brief(l) for l in lines if !l.starts_with("ac_")]
+}
+
+fn brief(line: str) -> str {
+    let at = line.find(" {") ?? return line.clone()
+    let end = line.len()
+    while end > 0 && line.byte(end - 1) != '}' { end -= 1 }
+    let args = std.json.Cursor.new(line[at + 1..end])
+    try {
+        let word = args.str_or("method", args.str_or("op", "")?)?
+        let show = args.opt_bool("visible")?
+        let out = line[0..at].clone()
+        if !word.is_empty() { out.push(" $word") }
+        if show is .Some(on) { out.push(if on { " on" } else { " off" }) }
+        let key = args.str_or("key", "")?
+        if !key.is_empty() { out.push(" $key") }
+        out
+    } catch { std.json.Bad { .. } => line.clone() }
+}
+
+fn emit_tab(page: str, name: str, data: str) needs { engine.fake.Fake } {
+    provide { std.mem.Arena } {
+        let json = "{\"key\":\"$page\",\"name\":\"$name\",\"data\":$data}"
+        engine.fake.Fake.emit(c"tab", std.ffi.CStr.from_str(json) ?? c"")
+        let _ = engine.fake.Fake.turn()
+    }
+}
+
+test "an engine that is too old or lacks a shared Wayland display is refused before anything is asked of it" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.Random.Live, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let old = engine.fake.Fake.reset(1, 40, engine.SURFACE_X11, c"")
+        assert (try open_app(old)) is .Err(.Engine)
+        let wayland = engine.fake.Fake.reset(2, 104, engine.SURFACE_WAYLAND, c"")
+        assert (try open_app(wayland)) is .Err(.NoDisplay)
+        assert engine.fake.Fake.log().len() == 0
+    } }
+}
+
+@tag("x11")
+test "the app opens its page in a real window, asks to quit when closed and takes its windows back" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.Random.Live, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = open_app(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"))?
+        let xid = std.hot.with_box<App, u64>(handle) { a => a.windows[0].parent }
+        assert engine.fake.Fake.log().to_str()? == "attach 48 2 $xid\nevents on\nquestions on\n"
+
+        assert engine.fake.Fake.turn() == 1
+        let page = key_at(handle, 0)
+        let opened = engine.fake.Fake.log().to_str()?
+        assert opened.contains("tab.create {\"key\":\"$page\",\"url\":\"https://example.com/\",\"profile\":\"\"} $xid\n")
+        assert opened.contains("tab.show {\"key\":\"$page\",\"visible\":true,\"unit\":\"px\",\"x\":281.0,\"y\":36.0,")
+
+        tell(handle, .Do { command: .NewWindow })
+        assert window_ids(handle).len() == 2
+        let second = window_of(handle, window_ids(handle)[1]) ?? WinInfo { parent: 0, host: 0, announced: false, shown: .None }
+        assert engine.fake.Fake.log().to_str()?.contains("attach 48 2 ${second.parent}\n")
+        assert second.announced
+        let watches = std.hot.with_box<App, Vec<u64>>(handle) { a => [w.watch for w in a.windows] }
+        assert ui.WindowHost.post_event(second.host, ui.engine.EV_QUIT.to_u64(), 0, 0, 0) == 1
+        engine.fake.Fake.make_readable()
+        assert window_ids(handle).len() == 1
+        assert engine.fake.Fake.log().to_str()?.contains("unwatch ${watches[1]}\ndetach ${second.parent}\n")
+
+        let first = std.hot.with_box<App, u64>(handle) { a => a.windows[0].window.host_handle() }
+        assert ui.WindowHost.post_event(first, ui.engine.EV_QUIT.to_u64(), 0, 0, 0) == 1
+        engine.fake.Fake.make_readable()
+        // The window manager may hand over the keyboard in the same turn, which asks for the page's focus after the quit.
+        assert engine.fake.Fake.log().to_str()?.contains("app.quit {} 0\n")
+
+        close_app(handle)
+        assert engine.fake.Fake.log().to_str()?.ends_with("unwatch ${watches[0]}\ndetach $xid\n")
+    } }
+}
+
+test "on X11 a page is opened, shown and focused, and the next one is shown before the first is hidden" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let one = key_at(handle, 0)
+        assert asked() == ["events on", "questions on", "tab.create $one", "tab.show on $one", "tab.call focus $one"]
+        tell(handle, .Do { command: .NewTab })
+        // Nothing covers the page yet, so it goes only after the window was drawn without it.
+        assert asked() == []
+        assert engine.fake.Fake.turn() > 0
+        assert asked() == ["tab.show off $one"]
+        tell(handle, .Go { address: "https://2.test/" })
+        let two = key_at(handle, 1)
+        assert asked() == ["tab.create $two", "tab.show on $two", "tab.call focus $two"]
+        tell(handle, .Do { command: .SelectTab { index: 0 } })
+        assert asked() == ["tab.show on $one", "tab.call focus $one", "tab.show off $two"]
+        for (msg, method) in [(app.Command.Back, "goBack"), (app.Command.Forward, "goForward"), (app.Command.Stop, "stopLoading"), (app.Command.ForceReload, "forceReload")] {
+            tell(handle, .Do { command: msg })
+            assert asked() == ["tab.call $method $one"]
+        }
+        close_app(handle)
+    } }
+}
+
+test "the old page stays while the engine is slow to open the next one" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let one = key_at(handle, 0)
+        let _ = asked()
+        engine.fake.Fake.hold(c"tab.create")
+        provide { std.mem.Arena } { engine.fake.Fake.emit(c"tab.opened", std.ffi.CStr.from_str("{\"adopt\":\"offer:9\",\"url\":\"https://2.test/\",\"foreground\":true,\"opener\":\"$one\"}")?) }
+        let _ = engine.fake.Fake.turn()
+        let two = key_at(handle, 1)
+        assert engine.fake.Fake.log().to_str()?.contains("tab.create {\"key\":\"$two\",\"adopt\":\"offer:9\"} 42\n")
+        assert asked() == ["tab.create $two"]
+        let _ = engine.fake.Fake.turn()
+        assert asked() == []
+        assert engine.fake.Fake.release() == 1
+        assert asked() == ["tab.show on $two", "tab.call focus $two", "tab.show off $one"]
+        close_app(handle)
+    } }
+}
+
+test "what the engine reports inside a call waits for the next turn" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        tell(handle, .Do { command: .NewTab })
+        tell(handle, .Go { address: "https://2.test/" })
+        let (one, two) = (key_at(handle, 0), key_at(handle, 1))
+        let _ = asked()
+        engine.fake.Fake.answer_with(c"executeChromeCommand", c"true")
+        provide { std.mem.Arena } { engine.fake.Fake.emit_during(c"executeChromeCommand", c"tab", std.ffi.CStr.from_str("{\"key\":\"$two\",\"name\":\"windowClose\",\"data\":{}}")?) }
+        tell(handle, .Do { command: .CloseTab })
+        assert asked() == ["tab.op executeChromeCommand $two"]
+        let _ = engine.fake.Fake.turn()
+        assert asked() == ["tab.show on $one", "tab.call focus $one"]
+        assert rows(handle) == 1
+        close_app(handle)
+    } }
+}
+
+test "a page that stays keeps its tab, and one the engine can not ask is closed" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        tell(handle, .Do { command: .NewTab })
+        tell(handle, .Go { address: "https://2.test/" })
+        let two = key_at(handle, 1)
+        engine.fake.Fake.answer_with(c"executeChromeCommand", c"true")
+        tell(handle, .Do { command: .CloseTab })
+        assert rows(handle) == 2
+        let _ = asked()
+        engine.fake.Fake.answer_with(c"executeChromeCommand", c"false")
+        tell(handle, .Do { command: .CloseTab })
+        assert rows(handle) == 1
+        assert asked()[0..2] == ["tab.op executeChromeCommand $two", "tab.close $two"]
+        close_app(handle)
+    } }
+}
+
+test "news of a page reaches its own tab, a failed load is marked, and news of a closed page does nothing" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let one = key_at(handle, 0)
+        emit_tab(one, "navigation", "{\"title\":\"One \\u202e\",\"committedUrl\":\"https://1.test/a\",\"documentCount\":1,\"isLoading\":true,\"canGoBack\":true,\"canGoForward\":false}")
+        emit_tab(one, "favicon", "{\"url\":\"https://1.test/i.png\"}")
+        emit_tab(one, "media", "{\"audible\":true}")
+        let r = row(handle, 0)
+        assert r.title == "One \u{202e}"
+        assert r.loading
+        assert r.sounding
+        assert !r.failed
+        assert engine.fake.Fake.log().to_str()?.contains("ac_favicons_get {\"pages\":[],\"icons\":[\"https://1.test/i.png\"],\"size\":32} \n")
+        assert !engine.fake.Fake.log().to_str()?.contains("fetchIcon")
+        emit_tab(one, "loadError", "{\"url\":\"https://2.test/\",\"code\":-105,\"text\":\"ERR\"}")
+        emit_tab(one, "navigation", "{\"title\":\"2.test\",\"committedUrl\":\"https://2.test/\",\"documentCount\":1,\"isLoading\":false}")
+        assert row(handle, 0).failed
+        emit_tab(one, "navigation", "{\"title\":\"Two\",\"committedUrl\":\"https://2.test/\",\"documentCount\":2,\"isLoading\":false}")
+        assert !row(handle, 0).failed
+        emit_tab(one, "crashed", "{\"status\":\"crashed\",\"code\":11}")
+        assert row(handle, 0).failed
+        emit_tab("page-999", "navigation", "{\"title\":\"Other\",\"committedUrl\":\"https://3.test/\"}")
+        emit_tab("other", "windowClose", "{}")
+        emit_tab(one, "navigation", "[]")
+        engine.fake.Fake.emit(c"tab", c"not json")
+        let _ = engine.fake.Fake.turn()
+        assert rows(handle) == 1
+        assert row(handle, 0).title == "Two"
+        close_app(handle)
+    } }
+}
+
+test "a page the engine will not open leaves a failed tab and no page behind" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"error\":\"profile not loaded\"}"), "https://1.test/")?
+        assert row(handle, 0).failed
+        assert std.hot.with_box<App, u64>(handle) { a => a.pages.len() } == 0
+        close_app(handle)
+    } }
+}
+
+test "full screen, a download, an extension and an offer from nowhere are each refused" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let one = key_at(handle, 0)
+        assert engine.fake.Fake.log().to_str()?.contains("ac_downloads_list {} \n")
+        engine.fake.Fake.clear()
+        emit_tab(one, "fullscreen", "{\"fullscreen\":true}")
+        emit_tab(one, "fullscreen", "{\"fullscreen\":false}")
+        engine.fake.Fake.emit(c"engine", c"{\"topic\":\"downloads.changed\",\"payload\":{\"profile\":\"work\",\"download\":{\"id\":\"d1\",\"state\":\"downloading\"}}}")
+        engine.fake.Fake.emit(c"engine", c"{\"topic\":\"downloads.changed\",\"payload\":{\"profile\":\"work\",\"download\":{\"id\":\"d1\",\"state\":\"cancelled\"}}}")
+        engine.fake.Fake.emit(c"bridge", c"{\"event\":\"extensionInstallPrompt\",\"profile\":\"\",\"prompt\":{\"requestId\":\"install1\"}}")
+        engine.fake.Fake.emit(c"tab.opened", c"{\"adopt\":\"offer:3\",\"url\":\"https://2.test/\",\"foreground\":true,\"opener\":\"\"}")
+        assert !engine.fake.Fake.log().to_str()?.contains("tab.discard")
+        let _ = engine.fake.Fake.turn()
+        // The notice that tells the person covers a part of the page.
+        assert covers(handle).len() == 1
+        emit_tab(one, "downloadNavigation", "{\"url\":\"https://1.test/file.zip\"}")
+        assert std.hot.with_box<App, str>(handle) { a => a.browser.view(a.windows[0].id).notice } == "Bloodia can't download files yet"
+        let lines = [l.clone() for l in engine.fake.Fake.log().to_str()?.lines() if !l.starts_with("tab.show")]
+        assert lines == [
+            "tab.op {\"key\":\"$one\",\"op\":\"exitFullscreen\"} 42"
+            "ac_downloads_command {\"id\":\"d1\",\"command\":\"cancel\"} work"
+            "engine.op {\"op\":\"resolveExtensionInstall\",\"requestId\":\"install1\",\"accepted\":false} 0"
+            "tab.discard {\"adopt\":\"offer:3\"} 0"
+        ]
+        close_app(handle)
+    } }
+}
+
+test "pages that end with the app keep their tabs, and the person may stay" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let one = key_at(handle, 0)
+        let _ = asked()
+        engine.fake.Fake.emit_during(c"app.quit", c"bridge", c"{\"event\":\"willShutDown\"}")
+        handle_events(handle, [app.Event.WindowClosed { window: first_window(handle) }])
+        engine.fake.Fake.emit(c"bridge", c"{\"event\":\"quitCancelled\"}")
+        let _ = engine.fake.Fake.turn()
+        assert asked() == ["app.quit", "tab.call focus $one"]
+        engine.fake.Fake.emit(c"bridge", c"{\"event\":\"willShutDown\"}")
+        emit_tab(one, "windowClose", "{}")
+        assert rows(handle) == 1
+        assert asked() == []
+        close_app(handle)
+    } }
+}
+
+test "a page is asked for with its own profile's name" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let work = app.ProfileId { n: 255 }
+        assert std.hot.with_box_mut<App, bool>(handle) { mut a => a.browser.model.make_profile("Work", work.n) }
+        tell(handle, .ShowProfile { profile: work })
+        engine.fake.Fake.clear()
+        tell(handle, .Go { address: "https://2.test/" })
+        assert engine.fake.Fake.log().to_str()?.contains("\"url\":\"https://2.test/\",\"profile\":\"p00000000000000ff\"} 42\n")
+        assert engine.fake.Fake.log().to_str()?.contains("ac_downloads_list {} p00000000000000ff\n")
+        close_app(handle)
+    } }
+}
+
+test "the page keeps its editing keys, while a shortcut is answered before showing a cover and returning focus" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let one = app.PageId { n: std.num.parse_u64(key_at(handle, 0)[5..key_at(handle, 0).len()])? }
+        for code in [65u64, 67, 86, 90] {
+            let question = "{\"question\":\"preHandleKey\",\"window\":\"42\",\"event\":{\"kind\":\"down\",\"modifiers\":262144,\"keyCode\":$code}}"
+            provide { std.mem.Arena } { assert engine.fake.Fake.ask(std.ffi.CStr.from_str(question)?) == 0 }
+        }
+        engine.fake.Fake.clear()
+        let shortcut = c"{\"event\":{\"characters\":\"\\f\",\"keyCode\":76,\"kind\":\"down\",\"modifiers\":262144},\"question\":\"preHandleKey\",\"tab\":\"page\",\"window\":\"42\"}"
+        assert engine.fake.Fake.ask(shortcut) == 1
+        assert std.hot.with_box<App, bool>(handle) { a => a.windows[0].x11.controls }
+        let old = covers(handle)
+        handle_events(handle, [app.Event.WindowResized { window: first_window(handle), width: 700.0, height: 400.0 }])
+        let new = covers(handle)
+        handle_events(handle, [app.Event.PagePressed { window: first_window(handle) }])
+        assert !std.hot.with_box<App, bool>(handle) { a => a.windows[0].x11.controls }
+        let lines = engine.fake.Fake.log().to_str()?.lines()
+        let now = app.page_frame(700.0, 400.0)
+        assert lines == [
+            "answer true"
+            "tab.show ${show_args(one, app.page_frame(800.0, 600.0), old)} 42"
+            "tab.show ${show_args(one, now, old)} 42"
+            "tab.show ${show_args(one, now, new)} 42"
+            "tab.show ${show_args(one, now, [])} 42"
+            "tab.call {\"key\":\"${page_key(one)}\",\"method\":\"focus\"} 42"
+        ]
+        assert !lines[4].contains("holes")
+        assert engine.fake.Fake.ask(c"{\"question\":\"preHandleKey\",\"window\":\"43\",\"event\":{\"kind\":\"down\",\"modifiers\":262144,\"keyCode\":76}}") == 0
+        // Closing a tab inside the question would end the engine. It waits for the next turn.
+        engine.fake.Fake.answer_with(c"executeChromeCommand", c"true")
+        engine.fake.Fake.clear()
+        assert engine.fake.Fake.ask(c"{\"question\":\"preHandleKey\",\"window\":\"42\",\"event\":{\"kind\":\"down\",\"modifiers\":262144,\"keyCode\":87}}") == 1
+        assert asked() == ["answer true"]
+        let _ = engine.fake.Fake.turn()
+        assert asked() == ["tab.op executeChromeCommand ${page_key(one)}"]
+        close_app(handle)
+        assert engine.fake.Fake.ask(shortcut) == -1
+    } }
+}
+
+test "only press questions can take a shortcut and the modifiers remain distinct" {
+    assert (key_question("{}") ?? .None) is .None
+    assert key_question(r#"{"question":"dialogParent","event":{"kind":"down","keyCode":76,"modifiers":262144}}"#)? is .None
+    assert key_question(r#"{"question":"preHandleKey","event":{"kind":"up","keyCode":76,"modifiers":262144}}"#)? is .None
+    let chord = app.Chord { key: "F5", shift: true, alt: true, cmd: true }
+    assert key_question(r#"{"question":"handleKey","window":"7","event":{"kind":"down","keyCode":116,"modifiers":1703936}}"#)? == .Some(KeyQuestion { parent: 7, chord, leftover: true })
+}
+
+test "a page may use Reload's key first, and Bloodia reloads when it does not" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let one = key_at(handle, 0)
+        engine.fake.Fake.clear()
+        assert engine.fake.Fake.ask(c"{\"question\":\"preHandleKey\",\"window\":\"42\",\"event\":{\"kind\":\"down\",\"modifiers\":262144,\"keyCode\":82}}") == 0
+        assert engine.fake.Fake.ask(c"{\"question\":\"handleKey\",\"window\":\"42\",\"event\":{\"kind\":\"down\",\"modifiers\":262144,\"keyCode\":82}}") == 1
+        let _ = engine.fake.Fake.turn()
+        assert asked() == ["answer false", "answer true", "tab.call reload $one"]
+        close_app(handle)
+    } }
+}
+
+test "an icon's file is the one the engine has under that address, and anything else is none" {
+    let address = "https://1.test/i.png?a=\"b\""
+    assert icon_file("{\"pages\":{},\"icons\":{${quoted(address)}:{\"png\":\"AQID\"}}}", address) == [1, 2, 3]
+    for text in ["{\"pages\":{},\"icons\":{}}", "{\"icons\":{\"https://2.test/\":{\"png\":\"AQID\"}}}", "{\"error\":\"no favicons\"}", "no", ""] {
+        assert icon_file(text, address) == []
+    }
+}
+
+test "a turn with nothing to do asks for no other one" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        turn(handle)
+        turn(handle)
+        assert !std.hot.with_box<App, bool>(handle) { a => a.waking }
+        close_app(handle)
+    } }
+}
+
+test "a sidebar that slid out at the edge goes when the pointer jumps into the page" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        tell(handle, .Do { command: .ToggleSidebar })
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.browser.screens[0].chrome.peek = true }
+        let at = ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: 16, b: 1600, t_ns: 0 }
+        assert pointer_left(first_window(handle), at) is .None
+        if pointer_left(first_window(handle), ui.engine.HostEvent { a: -16, b: -16, ..at }) is .Some(gone) { handle_events(handle, [gone]) }
+        assert !std.hot.with_box<App, bool>(handle) { a => a.browser.screens[0].chrome.peek }
+        close_app(handle)
+    } }
+}

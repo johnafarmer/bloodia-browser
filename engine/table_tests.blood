@@ -1,0 +1,123 @@
+namespace engine
+
+extern service Callbacks {
+    @c_symbol("engine_test_reply") fn reply() -> std.ffi.CFn<fn(u64, Option<std.ffi.CStr>) -> ()>
+    @c_symbol("engine_test_task") fn task() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("engine_test_ready") fn ready() -> std.ffi.CFn<fn(u64, i32, u32) -> ()>
+    @c_symbol("engine_test_event") fn event() -> std.ffi.CFn<fn(u64, Option<std.ffi.CStr>, Option<std.ffi.CStr>) -> ()>
+    @c_symbol("engine_test_ask") fn ask() -> std.ffi.CFn<fn(u64, Option<std.ffi.CStr>, u64, u64) -> ()>
+}
+
+/// What the callbacks heard, kept in a box whose handle is their context.
+struct Heard { json: str = "", tasks: u64 = 0, fd: i32 = -1 }
+
+@c_fn("engine_test_reply")
+fn app_reply(context: u64, json: Option<std.ffi.CStr>) {
+    let text = match json { .Some(j) => j.to_str() ?? "not UTF-8", .None => "none" }
+    std.hot.with_box_mut<Heard, ()>(context) { mut h => h.json = text.clone() }
+}
+
+@c_fn("engine_test_event")
+fn app_event(context: u64, topic: Option<std.ffi.CStr>, json: Option<std.ffi.CStr>) {
+    let (.Some(t), .Some(j)) = (topic, json) else { return }
+    let text = "${t.to_str() ?? "?"} ${j.to_str() ?? "?"}"
+    std.hot.with_box_mut<Heard, ()>(context) { mut h => h.json.push("$text;") }
+}
+
+@c_fn("engine_test_task")
+fn app_task(context: u64) { std.hot.with_box_mut<Heard, ()>(context) { mut h => h.tasks += 1 } }
+
+@c_fn("engine_test_ready")
+fn app_ready(context: u64, fd: i32, _ready: u32) { std.hot.with_box_mut<Heard, ()>(context) { mut h => h.fd = fd } }
+
+@c_fn("engine_test_ask")
+fn app_ask(context: u64, json: Option<std.ffi.CStr>, reply: u64, ctx: u64) {
+    let .Some(q) = json else { return }
+    provide { std.Unsafe } { provide { Calls } { answer(reply, ctx, context == 42 && (q.to_str() ?? "") == "true") } }
+}
+
+test "questions are answered once before the callback returns and stop when it is cleared" {
+    provide { std.Unsafe } { provide { engine.fake.Fake, Callbacks, Calls } {
+        let t = Table.read(engine.fake.Fake.reset(2, 104, SURFACE_X11, c""))?
+        t.set_questions(.Some(Callbacks.ask()), 42)
+        assert engine.fake.Fake.ask(c"true") == 1
+        assert engine.fake.Fake.ask(c"false") == 0
+        t.set_questions(.None, 0)
+        assert engine.fake.Fake.ask(c"true") == -1
+    } }
+}
+
+test "every call reaches the engine with its arguments, and its callbacks come back with their context" {
+    provide { std.Unsafe } { provide { engine.fake.Fake, Callbacks, Calls } {
+        let t = Table.read(engine.fake.Fake.reset(2, 104, SURFACE_X11, c"{\"tab\":1}"))?
+        let heard = std.hot.box_new<Heard>(Heard {})
+        assert t.display_kind() == SURFACE_X11
+        assert t.attach_x11(42)
+        t.host_call("tab.create", "{\"key\":\"page\"}", 42, Callbacks.reply(), heard)?
+        assert t.post_task(0, Callbacks.task(), heard)
+        assert std.hot.with_box<Heard, u64>(heard) { h => h.tasks } == 0
+        assert engine.fake.Fake.turn() == 1
+        let watch = t.watch_readable(5, Callbacks.ready(), heard)
+        assert watch == 7
+        engine.fake.Fake.make_readable()
+        t.unwatch(watch)
+        t.detach(42)
+        let h = std.hot.box_into_inner<Heard>(heard)
+        assert h.json == "{\"tab\":1}"
+        assert h.tasks == 1
+        assert h.fd == 5
+        assert engine.fake.Fake.log().to_str()? == "attach 48 2 42\ntab.create {\"key\":\"page\"} 42\nunwatch 7\ndetach 42\n"
+    } }
+}
+
+test "events arrive with their topic until the sink is cleared, also inside a call, and answers can be held" {
+    provide { std.Unsafe } { provide { engine.fake.Fake, Callbacks, Calls } {
+        let t = Table.read(engine.fake.Fake.reset(2, 104, SURFACE_X11, c"{}"))?
+        let heard = std.hot.box_new<Heard>(Heard {})
+        engine.fake.Fake.emit(c"tab", c"{}")
+        t.set_event_sink(.Some(Callbacks.event()), heard)
+        engine.fake.Fake.emit(c"tab", c"{\"key\":\"a\"}")
+        engine.fake.Fake.emit_during(c"tab.close", c"tab", c"{\"key\":\"b\"}")
+        engine.fake.Fake.hold(c"tab.close")
+        t.host_call("tab.close", "{}", 42, Callbacks.reply(), heard)?
+        assert std.hot.with_box<Heard, str>(heard) { h => h.json.clone() } == "tab {\"key\":\"a\"};tab {\"key\":\"b\"};"
+        assert engine.fake.Fake.release() == 1
+        t.engine_call("ac_downloads_list", "work", "{}", Callbacks.reply(), heard)?
+        t.set_event_sink(.None, 0)
+        engine.fake.Fake.emit(c"tab", c"{}")
+        assert std.hot.box_into_inner<Heard>(heard).json == "{}"
+        assert engine.fake.Fake.log().to_str()? == "events on\ntab.close {} 42\nac_downloads_list {} work\nevents off\n"
+    } }
+}
+
+test "an older engine, a short table and a missing call are refused" {
+    provide { engine.fake.Fake, std.Unsafe } {
+        assert (try Table.read(0)) is .Err(.TooOld)
+        assert (try Table.read(engine.fake.Fake.reset(1, 40, SURFACE_X11, c""))) is .Err(.TooOld)
+        assert (try Table.read(engine.fake.Fake.reset(2, 96, SURFACE_X11, c""))) is .Err(.TooOld)
+        let table = engine.fake.Fake.reset(3, 112, SURFACE_X11, c"")
+        assert (try Table.read(table)) is .Ok(_)
+        engine.fake.Fake.drop_host_call()
+        assert (try Table.read(table)) is .Err(.MissingCalls)
+    }
+}
+
+test "Wayland shares the display, dispatches with context and attaches the toplevel on that display" {
+    provide { std.Unsafe } { provide { engine.fake.Fake, Callbacks, Calls } {
+        let address = engine.fake.Fake.reset(2, 104, SURFACE_WAYLAND, c"")
+        assert Table.read(address)?.wayland_display() == 0
+        engine.fake.Fake.share_display(71)
+        let t = Table.read(address)?
+        assert t.wayland_display() == 71
+        let heard = std.hot.box_new<Heard>(Heard {})
+        t.set_dispatch(.Some(Callbacks.task()), heard)
+        engine.fake.Fake.dispatch()
+        t.set_dispatch(.None, 0)
+        engine.fake.Fake.dispatch()
+        assert std.hot.box_into_inner<Heard>(heard).tasks == 1
+        assert !t.attach_wayland(70, 72, 73, 74)
+        assert t.attach_wayland(71, 72, 73, 74)
+        t.detach(72)
+        assert engine.fake.Fake.log().to_str()? == "attach 48 3 72\ndetach 72\n"
+    } }
+}

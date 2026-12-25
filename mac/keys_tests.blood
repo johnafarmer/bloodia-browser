@@ -1,0 +1,11 @@
+namespace mac
+
+test "macOS sends the unshifted key with Command, Shift, Option and Control kept separate" {
+    assert shortcut('l', 1) == (app.Chord { key: "l", cmd: true })
+    assert shortcut('1', 2) == (app.Chord { key: "1", shift: true })
+    assert shortcut(0xF703, 4) == (app.Chord { key: "Right", alt: true })
+    assert shortcut(0xF708, 8) == (app.Chord { key: "F5", ctrl: true })
+    assert shortcut(27, 0) == (app.Chord { key: "Escape" })
+    assert shortcut(9, 0) == (app.Chord { key: "Tab" })
+    assert shortcut(25, 2) == (app.Chord { key: "Tab", shift: true })
+}

@@ -1,0 +1,117 @@
+/// The session on a real disk, written by the writer's own thread.
+namespace linux
+
+/// A model with one tab, and a store that has not saved it.
+priv fn unsaved(root: str) -> (app.Model, store.Store) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let r = store.restore(root, 1)?
+    let m = move r.model
+    let _ = m.open_window(app.DEFAULT_PROFILE, "https://1.test/", 1)
+    (move m, move r.store)
+}
+
+priv fn addresses(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for w in store.restore(root, 9)?.model.windows { for l in w.lists { for t in l.tabs { out.push(t.address()) } } }
+    out
+}
+
+test "writes run in order on the writer's thread, and one that fails comes back" {
+    provide { Writer, Callbacks, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia")?
+        defer dir.close_quiet()
+        let root = "${dir.path()}/root"
+        let (m, s) = unsaved(root)?
+        for i in 2..=5 {
+            let _ = m.open(m.windows[0].id, app.NewTab { url: "https://$i.test/" }, i)
+            for w in move s.take_all(m) { Writer.add(Callbacks.write(), std.hot.box_new_shared<store.Write>(move w)) }
+        }
+        Writer.finish()
+        assert Writer.failed() == 0
+        assert addresses(root)? == ["https://1.test/", "https://2.test/", "https://3.test/", "https://4.test/", "https://5.test/"]
+
+        let _ = m.open(m.windows[0].id, app.NewTab { url: "https://6.test/" }, 6)
+        let away = "$root/away"
+        std.sys.Fs.rename(store.state_folder(root), away)?
+        for w in move s.take_all(m) { Writer.add(Callbacks.write(), std.hot.box_new_shared<store.Write>(move w)) }
+        Writer.finish()
+        let failed = Writer.failed()
+        assert failed != 0
+        s.failed(std.hot.box_into_inner<store.Write>(failed))
+        std.sys.Fs.rename(away, store.state_folder(root))?
+        while Writer.failed() != 0 {}
+        assert s.save_all(m)
+        assert addresses(root)?.len() == 6
+    }
+}
+
+test "the app saves what is left when it stops, after the engine has closed the pages" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia")?
+        defer dir.close_quiet()
+        let root = "${dir.path()}/root"
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let kept = store.restore(root, 1)?.store
+        let a = std.hot.box_take<App>(handle)
+        a.store = .Some(move kept)
+        std.hot.box_put<App>(handle, move a)
+        tell(handle, .Do { command: .NewTab })
+        tell(handle, .Go { address: "https://2.test/" })
+        let one = key_at(handle, 0)
+        engine.fake.Fake.emit(c"bridge", c"{\"event\":\"willShutDown\"}")
+        emit_tab(one, "windowClose", "{}")
+        close_app(handle)
+        assert addresses(root)? == ["https://1.test/", "https://2.test/"]
+    } }
+}
+
+test "an earlier save goes ahead of a later one that is posted already" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia")?
+        defer dir.close_quiet()
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let kept = store.restore("${dir.path()}/root", 1)?.store
+        let history = now_ms() + store.HISTORY_DELAY_MS
+        let a = std.hot.box_take<App>(handle)
+        a.store = .Some(move kept)
+        a.save_at = .Some(history)
+        std.hot.box_put<App>(handle, move a)
+        save_due(handle)
+        assert std.hot.with_box<App, bool>(handle) { a => (a.save_at ?? history) < history }
+        close_app(handle)
+    } }
+}
+
+test "a profile made in this run refuses downloads before the engine hears its name" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia")?
+        defer dir.close_quiet()
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let kept = store.restore(dir.path(), 1)?.store
+        let a = std.hot.box_take<App>(handle)
+        a.store = .Some(move kept)
+        assert a.browser.model.make_profile("Work", 255)
+        std.hot.box_put<App>(handle, move a)
+        tell(handle, .ShowProfile { profile: app.ProfileId { n: 255 } })
+        tell(handle, .Go { address: "https://2.test/" })
+        assert std.sys.Fs.read_text("${dir.path()}/Chromium/Profile p00000000000000ff/Preferences")? == "{\"download_restrictions\":3}"
+        // The engine has the default profile open already.
+        assert !std.sys.Fs.exists("${dir.path()}/Chromium/Default")?
+        close_app(handle)
+    } }
+}
+
+test "the amount of blood is on disk once the slider is let go, and not before" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia")?
+        defer dir.close_quiet()
+        let root = "${dir.path()}/root"
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.root = .Some(root.clone()) }
+        tell(handle, .Do { command: .OpenSettings })
+        tell(handle, .Did { act: .SlideBlood { to: 80 } })
+        assert store.load_blood(root) == skin.BLOOD
+        tell(handle, .Did { act: .LetBloodGo })
+        assert store.load_blood(root) == 80
+        close_app(handle)
+    } }
+}

@@ -1,0 +1,5 @@
+/// Bloodia. `pkg/` holds Blood's own `ui`, `image` and `abi`, put there and patched by `tools/get-blood`.
+Workspace {
+    toolchain: "0.0.22"
+    members: ["app", "engine", "engine/fake", "linux", "mac", "store", "store/prepare", "pkg/abi", "pkg/image", "pkg/verify", "pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "skin", "skin/gallery", "skin/pictures"]
+}

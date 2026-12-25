@@ -1,0 +1,48 @@
+/// The blood slider in the gear's menu. One amount holds for every window, and changes at once.
+namespace app
+
+priv const MOST: u8 = 100
+/// How far Left and Right move it.
+priv const BLOOD_STEP: u8 = 5
+/// How near the usual amount the pointer has to come to be caught there.
+priv const CATCH: u8 = 2
+
+/// The keys the open menu takes. Only the gear's has a slider to move.
+fn Browser.menu_keys(b: Browser, s: u64) -> Vec<ui.KeyIn> {
+    let .Some(m) = b.screens[s].chrome.menu else { return [] }
+    if m.topic == .Theme { [.Up, .Down, .Enter, .Left, .Right, .Home, .End] } else { [.Up, .Down, .Enter] }
+}
+
+/// The pointer holds the slider at `to`. It is written down when the pointer lets go.
+fn Browser.slide_blood(mut b: Browser, s: u64, to: u8) {
+    let near = to >= skin.BLOOD - CATCH && to <= skin.BLOOD + CATCH
+    b.set_blood(s, if near { skin.BLOOD } else { std.num.min(to, MOST) })
+}
+
+/// Any other key does nothing.
+fn Browser.step_blood(mut b: Browser, s: u64, key: ui.KeyIn) {
+    let now = b.blood
+    b.set_blood(s, match key {
+        .Left => now - std.num.min(now, BLOOD_STEP)
+        .Right => std.num.min(now + BLOOD_STEP, MOST)
+        .Home => 0
+        .End => MOST
+        _ => now
+    })
+    b.save_blood()
+}
+
+/// The arrow keys go on from the slider.
+priv fn Browser.set_blood(mut b: Browser, s: u64, blood: u8) {
+    if b.screens[s].chrome.menu is .Some(m) { if m.topic == .Theme { b.screens[s].chrome.menu = .Some(OpenMenu { active: .Some(skin.BLOOD_SLIDER), ..m }) } }
+    if b.blood == blood { return }
+    b.blood = blood
+    b.blood_changed = true
+}
+
+/// Has a changed amount written down.
+fn Browser.save_blood(mut b: Browser) {
+    if !b.blood_changed { return }
+    b.blood_changed = false
+    b.out.push(.KeepBlood { blood: b.blood })
+}

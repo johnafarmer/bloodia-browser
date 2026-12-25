@@ -1,0 +1,420 @@
+/// Every command, menu and panel, on a browser with no engine and no scene.
+namespace app
+
+fn Browser.do(mut b: Browser, command: Command) -> str { b.send(.Do { command }) }
+
+fn Browser.act_on(mut b: Browser, act: skin.Act) -> str { b.send(.Did { act: act.clone() }) }
+
+fn Browser.ids(b: Browser) -> Vec<u64> { [t.id.n for t in b.model.windows[0].lists[0].tabs] }
+
+fn Browser.menu(b: Browser) -> skin.MenuView {
+    b.view(b.window(0)).menu ?? skin.MenuView { x: 0.0, y: 0.0, items: [] }
+}
+
+/// The entries that can be picked, by name.
+fn labels(m: skin.MenuView) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in m.items { if item is .Entry { label, enabled, .. } && enabled { out.push(label.clone()) } }
+    out
+}
+
+fn Browser.pick(mut b: Browser, label: str) -> str {
+    for item in b.menu().items { if item is .Entry { id, label: l, enabled, .. } && enabled && l == label { return b.act_on(.PickMenu { id }) } }
+    "no $label"
+}
+
+test "commands for tabs step, choose, move, and go back to the tab used before" {
+    let b = browsing(3)
+    let ids = b.ids()
+    let _ = b.do(.NextTab)
+    assert b.model.selected(b.window(0)) == .Some(TabId { n: ids[0] })
+    let _ = b.do(.PreviousTab)
+    assert b.model.selected(b.window(0)) == .Some(TabId { n: ids[2] })
+    let _ = b.do(.SelectTab { index: 1 })
+    assert b.model.selected(b.window(0)) == .Some(TabId { n: ids[1] })
+    let _ = b.do(.SelectLastTab)
+    assert b.model.selected(b.window(0)) == .Some(TabId { n: ids[2] })
+    let _ = b.do(.SwitchRecentTab { back: false })
+    assert b.model.selected(b.window(0)) == .Some(TabId { n: ids[1] })
+    let _ = b.do(.SwitchRecentTab { back: false })
+    assert b.model.selected(b.window(0)) == .Some(TabId { n: ids[2] })
+    let _ = b.do(.SwitchRecentTab { back: true })
+    assert b.model.selected(b.window(0)) == .Some(TabId { n: ids[0] })
+    let _ = b.do(.MoveTabDown)
+    assert b.ids() == [ids[1], ids[0], ids[2]]
+    let _ = b.do(.MoveTabUp)
+    let _ = b.do(.MoveTabUp)
+    assert b.ids() == ids
+}
+
+test "a pin comes and goes, and a new tab page is never one" {
+    let b = browsing(2)
+    let _ = b.do(.TogglePin)
+    assert b.model.windows[0].lists[0].tabs[0].pinned
+    assert b.view(b.window(0)).sidebar.pins.len() == 1
+    let _ = b.do(.TogglePin)
+    assert !b.model.windows[0].lists[0].tabs[0].pinned
+    let _ = b.do(.NewTab)
+    let _ = b.do(.TogglePin)
+    assert b.view(b.window(0)).sidebar.pins.is_empty()
+}
+
+test "a new group asks for its name, holds new tabs, and closes whole" {
+    let b = browsing(2)
+    assert b.do(.NewGroupWithTab) == "cover 1, focus-window"
+    let c = b.view(b.window(0)).command ?? skin.CommandView { field: ui.TextField {}, rows: [] }
+    assert c.naming
+    assert c.field.selected() == "New group"
+    b.screens[0].chrome.bar.typed = " Trip\u{202E} "
+    let _ = b.act_on(.CommandKey { key: .Enter, mods: ui.Mods {} })
+    assert b.view(b.window(0)).sidebar.rows[1] is .Group(g) && g.title == "Trip"
+    let _ = b.do(.NewTabInGroup)
+    assert b.view(b.window(0)).sidebar.rows.len() == 4
+    assert b.view(b.window(0)).sidebar.on_new_tab == .None
+    let two = b.page_at(1)
+    assert b.do(.CloseGroup).ends_with("ask ${two.n}")
+    let _ = b.on(.PageClosed { page: two })
+    assert b.count() == 1
+    let _ = b.do(.ReopenClosedTab)
+    assert b.view(b.window(0)).sidebar.rows[1] is .Group(g) && g.title == "Trip"
+}
+
+test "a tab steps into, through and out of a group, and past a folded one" {
+    let b = browsing(4)
+    let ids = b.ids()
+    let (group, _) = b.model.make_group([TabId { n: ids[1] }, TabId { n: ids[2] }], "G")
+    let last = TabId { n: ids[3] }
+    let steps: Vec<(Vec<u64>, bool)> = [([ids[0], ids[1], ids[2], ids[3]], true), ([ids[0], ids[1], ids[3], ids[2]], true), ([ids[0], ids[3], ids[1], ids[2]], true), ([ids[0], ids[3], ids[1], ids[2]], false), ([ids[3], ids[0], ids[1], ids[2]], false)]
+    for (order, inside) in steps {
+        let _ = b.do(.MoveTabUp)
+        assert b.ids() == order
+        let .Some(t) = b.model.tab(last) else { assert false; return }
+        assert t.group.is_some() == inside
+    }
+    let _ = b.do(.MoveTabDown)
+    let _ = b.model.fold_group(group ?? GroupId { n: 0 }, true)
+    let _ = b.do(.MoveTabDown)
+    assert b.ids() == ids
+}
+
+test "closing all keeps the pins and leaves a new tab page" {
+    let b = browsing(3)
+    let _ = b.do(.TogglePin)
+    let pages = [b.page_at(1), b.page_at(2)]
+    let ops = b.do(.CloseAllTabs)
+    assert ops.contains("ask ${pages[0].n}") && ops.contains("ask ${pages[1].n}")
+    for page in pages { let _ = b.on(.PageClosed { page }) }
+    assert b.count() == 2
+    assert b.view(b.window(0)).body is .NewTab(_)
+}
+
+test "windows, the sidebar, the page's own commands and quitting" {
+    let b = browsing(1)
+    let one = b.page_at(0).n
+    assert b.do(.Back) == "back $one"
+    assert b.do(.Forward) == "forward $one"
+    assert b.do(.Reload) == "reload $one"
+    assert b.do(.ForceReload) == "reload-fresh $one"
+    assert b.do(.Stop) == "stop $one"
+    assert b.do(.ToggleSidebar) == "place"
+    assert !b.view(b.window(0)).side_shown
+    assert b.do(.ToggleSidebar) == "place"
+    assert b.do(.NewWindow) == "open-window"
+    assert b.do(.Quit) == "quit"
+    assert b.do(.CloseWindow) == "ask $one"
+}
+
+test "profiles switch by key and in a circle, and a new one needs a random number" {
+    let b = browsing(1)
+    let _ = b.do(.OpenProfileMenu)
+    assert labels(b.menu()) == ["Personal", "Rename this profile"]
+    b.random = 7
+    let _ = b.pick("New profile")
+    b.screens[0].chrome.bar.typed = "Work"
+    let _ = b.act_on(.CommandKey { key: .Enter, mods: ui.Mods {} })
+    assert b.view(b.window(0)).sidebar.profile == "Work"
+    let work = b.model.windows[0].shows
+    assert work != DEFAULT_PROFILE
+    let _ = b.do(.NextProfile)
+    assert b.model.windows[0].shows == DEFAULT_PROFILE
+    let _ = b.do(.PreviousProfile)
+    assert b.model.windows[0].shows == work
+    let _ = b.do(.SwitchProfile { index: 0 })
+    assert b.model.windows[0].shows == DEFAULT_PROFILE
+    assert b.do(.SwitchProfile { index: 8 }) == ""
+}
+
+test "a tab's menu does what it says, and its keys walk it" {
+    let b = browsing(3)
+    let ids = b.ids()
+    let open = skin.Act.AskTabMenu { id: ids[0], x: 50.0, y: 200.0 }
+    let _ = b.act_on(open)
+    assert labels(b.menu()) == ["Pin", "Duplicate", "Mute", "New group with this tab", "Close", "Close others"]
+    let one = b.page_at(0).n
+    assert b.pick("Mute").starts_with("mute $one true")
+    let _ = b.act_on(open)
+    assert labels(b.menu())[2] == "Unmute"
+    let down = skin.Act.Key { hot: skin.Hot { key: .Down, mods: ui.Mods {} } }
+    let enter = skin.Act.Key { hot: skin.Hot { key: .Enter, mods: ui.Mods {} } }
+    let _ = b.act_on(down)
+    let _ = b.act_on(enter)
+    assert b.model.windows[0].lists[0].tabs[0].pinned
+    let _ = b.act_on(.AskPinMenu { id: ids[0], x: 50.0, y: 200.0 })
+    assert labels(b.menu()) == ["Unpin", "Duplicate", "Unmute", "Close", "Close others"]
+    let ops = b.pick("Close others")
+    assert ops.contains("ask") && !ops.contains("ask $one")
+}
+
+test "a group's menu renames, ungroups and closes, and goes away with its group" {
+    let b = browsing(2)
+    let (group, _) = b.model.make_group([b.tab_at(0)], "G")
+    let id = (group ?? GroupId { n: 0 }).n
+    let open = skin.Act.AskGroupMenu { id, x: 50.0, y: 200.0 }
+    let _ = b.act_on(open)
+    let _ = b.pick("Rename")
+    assert b.view(b.window(0)).command is .Some(c) && c.naming
+    let _ = b.act_on(.AskTabMenu { id: b.tab_at(1).n, x: 50.0, y: 200.0 })
+    let _ = b.pick("Move to G")
+    assert b.model.windows[0].lists[0].tabs[1].group == group
+    let _ = b.act_on(open)
+    let _ = b.pick("Ungroup")
+    assert b.model.windows[0].lists[0].groups.is_empty()
+    let _ = b.act_on(open)
+    assert b.view(b.window(0)).menu is .None
+}
+
+test "the gear and its key open the theme menu, and a choice is kept" {
+    let b = browsing(1)
+    assert b.do(.OpenSettings).ends_with("focus-window")
+    assert labels(b.menu()) == ["Blood dark", "Blood light", "Match system"]
+    assert b.pick("Blood light").contains("theme Theme.Light")
+    assert b.view(b.window(0)).light
+    let _ = b.do(.OpenSettings)
+    let _ = b.pick("Match system")
+    assert !b.view(b.window(0)).light
+    let _ = b.on(.SystemLook { light: true, less_motion: true })
+    assert b.view(b.window(0)).light
+}
+
+test "the hidden sidebar comes out after a rest at the edge and leaves with the pointer" {
+    let b = browsing(1)
+    b.set_clock(1000)
+    let _ = b.do(.ToggleSidebar)
+    assert b.act_on(.AtEdge { on: true }) == ""
+    assert b.wake_at() == .Some(1150)
+    b.set_clock(1100)
+    assert brief(b.on(.Tick)) == ""
+    b.set_clock(1150)
+    assert brief(b.on(.Tick)) == "cover 1"
+    assert b.wake_at() == .None
+    assert b.act_on(.AtEdge { on: false }) == "cover 0"
+}
+
+test "a notice names what was refused, for its time, even when the clock is set back" {
+    let b = browsing(1)
+    b.set_clock(100000)
+    assert brief(b.on(.Refused { page: .Some(b.page_at(0)), wish: .Download })) == "cover 1"
+    assert b.view(b.window(0)).notice == "Bloodia can't download files yet"
+    b.set_clock(50000)
+    assert b.wake_at() == .Some(54000)
+    b.set_clock(54000)
+    assert brief(b.on(.Tick)) == "cover 0"
+    assert brief(b.on(.Refused { page: .Some(PageId { n: 999 }), wish: .Other })) == ""
+}
+
+test "the host shown is the one the engine committed, whatever stands before it" {
+    let b = browsing(1)
+    let w = b.window(0)
+    assert b.view(w).sidebar.host == ""
+    let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "https://bank.test@evil.test:8443/bank.test", failed: false } })
+    assert b.view(w).sidebar.host == "evil.test:8443"
+    assert b.view(w).sidebar.safety == .Secure
+    let _ = b.send(.Go { address: "https://other.test/" })
+    assert b.view(w).sidebar.host == "evil.test:8443"
+    let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "http://other.test/", failed: false } })
+    assert b.view(w).sidebar.safety == .Open
+}
+
+fn Browser.edit(mut b: Browser, operation: ui.FieldOperation, text: str) {
+    let selection = b.screens[0].chrome.bar.field.selection
+    b.edit_bar(0, ui.FieldChange { operation, selection, text: text.clone() })
+}
+
+test "the bar completes what is typed, not what is pasted, and pasted text is one plain line" {
+    let b = browsing(1)
+    let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "https://github.com/", failed: false } })
+    let _ = b.do(.NewTab)
+    let _ = b.do(.OpenCommandBar)
+    assert b.screens[0].chrome.bar.field.value == ""
+    b.edit(.Type, "g")
+    b.edit(.Type, "i")
+    assert b.screens[0].chrome.bar.field.value == "github.com"
+    assert b.screens[0].chrome.bar.field.selected() == "thub.com"
+    b.edit(.Backspace, "")
+    assert b.screens[0].chrome.bar.field.value == "gi"
+    b.edit(.Backspace, "")
+    b.edit(.Backspace, "")
+    b.edit(.Paste, "gi\u{202E}t\nhub ")
+    assert b.screens[0].chrome.bar.typed == "git hub"
+    assert b.screens[0].chrome.bar.listed.completion == ""
+}
+
+test "a row of the bar switches to its tab, and moving and picking agree" {
+    let b = browsing(2)
+    let one = b.page_at(0)
+    let _ = b.on(.PageChanged { page: one, change: .Committed { url: "https://one.test/", failed: false } })
+    let _ = b.do(.NewTab)
+    let _ = b.do(.OpenCommandBar)
+    let .Some(c) = b.view(b.window(0)).command else { assert false; return }
+    assert c.rows.len() == 2
+    assert c.rows[0] is .Tab { .. }
+    let _ = b.act_on(.CommandKey { key: .Down, mods: ui.Mods {} })
+    assert b.screens[0].chrome.bar.selected == 1
+    let ops = b.act_on(.PickFound { row: 1 })
+    assert ops == "show ${one.n}, focus ${one.n}"
+    assert b.model.selected(b.window(0)) == .Some(b.tab_at(0))
+}
+
+test "the bar's text stays while it fades, then it is gone" {
+    let b = browsing(1)
+    b.set_clock(1000)
+    let _ = b.do(.OpenCommandBar)
+    let _ = b.act_on(.CloseCommand)
+    assert b.view(b.window(0)).command is .Some(c) && c.closing
+    assert b.wake_at() == .Some(1080)
+    b.set_clock(1080)
+    let _ = b.on(.Tick)
+    assert b.view(b.window(0)).command is .None
+}
+
+test "a dragged tab joins the group it is let go in, and lands below it when it is further down" {
+    let b = browsing(4)
+    let ids = b.ids()
+    let _ = b.model.make_group([TabId { n: ids[1] }, TabId { n: ids[2] }], "G")
+    let _ = b.on(.WindowResized { window: b.window(0), width: 1000.0, height: 900.0 })
+    b.frame = .Linux
+    // The rows without the dragged one: tab, header, two in the group. They are 37 apart.
+    let top = skin.parts(skin.Frame.Linux, SIDEBAR, 0).list + 9.0
+    let land = [(top + 10.0, false), (top + 60.0, true), (top + 90.0, true), (top + 146.0, true), (top + 154.0, false)]
+    for (y, inside) in land {
+        b.screens[0].chrome.drag = .Some(Drag { tab: TabId { n: ids[3] }, x: 100.0, y })
+        assert b.landing_in(b.window(0)) is .Some(.List { group, .. }) && group.is_some() == inside
+    }
+}
+
+test "a new tab that was not used is come back to, and the New tab row stands for it" {
+    let b = browsing(1)
+    let _ = b.do(.NewTab)
+    let _ = b.do(.SelectTab { index: 0 })
+    let side = b.view(b.window(0)).sidebar
+    assert side.rows.len() == 1
+    assert side.on_new_tab == .None
+    let _ = b.do(.NewTab)
+    assert b.count() == 2
+    assert b.view(b.window(0)).sidebar.on_new_tab == .Some(b.tab_at(1).n)
+}
+
+test "a press on the title bar may move the window, and a second one soon after maximizes it" {
+    let b = browsing(1)
+    let one = b.page_at(0).n
+    b.set_clock(1000)
+    assert b.act_on(.MoveWindow) == "move-window"
+    assert b.act_on(.LetGo) == "focus $one"
+    b.set_clock(1200)
+    assert b.act_on(.MoveWindow) == "maximize"
+    let _ = b.act_on(.LetGo)
+    b.set_clock(1300)
+    assert b.act_on(.MoveWindow) == "move-window"
+    b.set_clock(2000)
+    assert b.act_on(.MoveWindow) == "move-window"
+}
+
+/// Whether the selected tab's row, or its folded group's, is whole inside the list.
+fn Browser.sees_selected(b: Browser) -> bool {
+    let v = b.view(b.window(0)).sidebar
+    let .Some(i) = v.rows.find_index { r => r is .Tab(t) && t.selected } else { return false }
+    v.scroll == skin.scroll_to_row(b.frame, b.screens[0].height, SIDEBAR, v, i)
+}
+
+fn Browser.scroll(b: Browser) -> f32 { b.view(b.window(0)).sidebar.scroll }
+
+test "a tab chosen by key, from the bar or just opened comes into sight, by as little as it takes" {
+    // Each was opened as a new tab page, which has no row until it goes somewhere.
+    let b = browsing(50)
+    assert b.scroll() > 1000.0 && b.sees_selected()
+    let _ = b.do(.NextTab)
+    assert b.scroll() == 0.0
+    let _ = b.do(.PreviousTab)
+    assert b.scroll() > 1000.0 && b.sees_selected()
+    let foot = b.scroll()
+    let _ = b.do(.PreviousTab)
+    assert b.scroll() == foot
+    let _ = b.do(.SelectTab { index: 0 })
+    assert b.scroll() == 0.0
+    let _ = b.do(.SelectLastTab)
+    assert b.scroll() == foot
+    b.carry(b.model.switch_to(b.tab_at(20), b.tick()))
+    b.arrange()
+    assert b.scroll() < foot && b.sees_selected()
+}
+
+test "a session comes back with its selected tab in sight" {
+    let b = Browser.new(Model.from_saved(browsing(50).model.to_saved(), 9))
+    let _ = b.start("")
+    let _ = b.on(.WindowReady { window: b.window(0), width: 800.0, height: 600.0 })
+    assert b.scroll() > 1000.0 && b.sees_selected()
+}
+
+test "the selected row stays in sight when the desktop gives a restored window less room" {
+    let b = Browser.new(Model.from_saved(browsing(50).model.to_saved(), 9))
+    b.frame = .Linux
+    let _ = b.start("")
+    let window = b.window(0)
+    let _ = b.on(.WindowReady { window, width: 1100.0, height: 1100.0 })
+    assert b.sees_selected()
+    let first = b.scroll()
+    b.frame = .LinuxFramed
+    let _ = b.on(.WindowResized { window, width: 1200.0, height: 780.0 })
+    assert b.scroll() > first && b.sees_selected()
+    let _ = b.on(.WindowResized { window, width: 1200.0, height: 580.0 })
+    assert b.sees_selected()
+    b.frame = .Linux
+    let _ = b.on(.Tick)
+    assert b.sees_selected()
+}
+
+test "scrolling by hand stays, whatever a page or a drag does meanwhile" {
+    let b = browsing(50)
+    let _ = b.act_on(.Scroll { by: -600.0 })
+    let at = b.scroll()
+    assert at > 0.0 && !b.sees_selected()
+    let page = b.page_at(49)
+    let _ = b.on(.PageChanged { page, change: .Titled { title: "Another name" } })
+    let _ = b.on(.WindowResized { window: b.window(0), width: 900.0, height: 640.0 })
+    assert b.scroll() == at
+}
+
+test "a pin has no row, and the tab chosen after it still comes into sight" {
+    let b = browsing(50)
+    let _ = b.do(.SelectTab { index: 0 })
+    let _ = b.do(.TogglePin)
+    let _ = b.act_on(.Scroll { by: 500.0 })
+    let at = b.scroll()
+    let _ = b.do(.NextTab)
+    assert at > 0.0 && b.scroll() < at && b.sees_selected()
+    let _ = b.do(.SelectTab { index: 0 })
+    let _ = b.do(.SelectLastTab)
+    assert b.sees_selected()
+}
+
+test "a tab in a folded group brings its group into sight" {
+    let b = browsing(50)
+    let _ = b.do(.NewGroupWithTab)
+    let group = b.model.windows[0].lists[0].groups[0].id
+    let _ = b.act_on(.FoldGroup { id: group.n })
+    let _ = b.do(.SelectTab { index: 0 })
+    assert b.scroll() == 0.0
+    let _ = b.do(.PreviousTab)
+    assert b.model.selected(b.window(0)) == .Some(b.tab_at(49))
+    assert b.scroll() > 1000.0 && b.sees_selected()
+}

@@ -1,0 +1,332 @@
+/// Opening, choosing, ordering and pinning tabs.
+namespace app
+
+/// How a tab is opened. No `url` is a new tab page.
+pub struct NewTab {
+    pub url: str = ""
+    /// The tab whose page or link asked for it.
+    pub opener: Option<TabId> = .None
+    pub background: bool = false
+    /// The engine's id of a page it already made, when a page opened this one.
+    pub adopt: str = ""
+}
+
+/// Opens a tab in the profile the window shows. One with an opener goes below it in the opener's profile, joins its group,
+/// and in the background goes below the tabs that opener already opened. It stays in the background when the window shows
+/// another profile. Any other goes to the end.
+pub fn Model.open(mut m: Model, window: WindowId, move new: NewTab, now: u64) -> Vec<PageOp> {
+    let .Some(w) = m.window_index(window) else { return [] }
+    let l = m.list_for(w, m.windows[w].shows)
+    if new.opener is .Some(from) {
+        if m.spot(from) is .Some(s) {
+            if s.w == w && s.l != l {
+                l = s.l
+                new.background = true
+            }
+        }
+    }
+    let opener = m.windows[w].lists[l].index_of(new.opener)
+    if opener.is_some() && !new.background { m.windows[w].lists[l].forget_openers() }
+    let id = TabId { n: m.mint() }
+    let tab = Tab { id, unseen: new.background }
+    tab.aim(new.url)
+    let at = m.windows[w].lists[l].tabs.len()
+    if opener is .Some(o) {
+        tab.opener = new.opener
+        tab.group = m.windows[w].lists[l].tabs[o].group
+        at = m.windows[w].lists[l].below_opener(o, new.background)
+    }
+    m.windows[w].lists[l].put(at, [move tab])
+    m.windows[w].lists[l].tidy()
+    if m.spot(id) is .Some(s) {
+        if !new.adopt.is_empty() || !m.at(s).asked.is_empty() { m.open_page(s, .None, new.adopt) }
+        if !new.background || m.windows[w].lists[l].selected == .None { m.activate(s, now) }
+    }
+    m.finish()
+}
+
+fn TabList.index_of(l: TabList, tab: Option<TabId>) -> Option<u64> {
+    let .Some(id) = tab else { return .None }
+    l.tabs.find_index { t => t.id == id }
+}
+
+fn TabList.below_opener(l: TabList, opener: u64, background: bool) -> u64 {
+    let pinned = l.tabs[opener].pinned
+    let at = if pinned { l.first_unpinned() } else { opener + 1 }
+    if !background && !pinned { return at }
+    let group = l.tabs[opener].group
+    let family: Vec<TabId> = [l.tabs[opener].id]
+    while at < l.tabs.len() {
+        let .Some(from) = l.tabs[at].opener else { break }
+        if !family.contains(from) || l.tabs[at].group != group { break }
+        family.push(l.tabs[at].id)
+        at += 1
+    }
+    at
+}
+
+fn TabList.first_unpinned(l: TabList) -> u64 { l.tabs.find_index { t => !t.pinned } ?? l.tabs.len() }
+
+/// After this, a tab opened from any of these starts a new run below it.
+fn TabList.forget_openers(mut l: TabList) { for tab in mut l.tabs { tab.opener = .None } }
+
+/// Adds a new tab page at the end and returns its place. Nothing is selected.
+fn Model.push_blank(mut m: Model, w: u64, l: u64) -> u64 {
+    let id = TabId { n: m.mint() }
+    m.windows[w].lists[l].tabs.push(Tab { id })
+    m.windows[w].lists[l].tabs.len() - 1
+}
+
+/// Selects a tab and shows its profile in its window.
+pub fn Model.switch_to(mut m: Model, tab: TabId, now: u64) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    let from = m.selected(m.windows[s.w].id)
+    let related = m.windows[s.w].lists[s.l].are_related(from, tab)
+    m.activate(s, now)
+    if from != .Some(tab) && !related { m.windows[s.w].lists[s.l].forget_openers() }
+    m.finish()
+}
+
+/// Whether both tabs have the same opener, or one opened the other.
+fn TabList.are_related(l: TabList, a: Option<TabId>, b: TabId) -> bool {
+    let .Some(i) = l.index_of(a) else { return a == .None }
+    let .Some(j) = l.index_of(.Some(b)) else { return false }
+    l.tabs[i].opener == l.tabs[j].opener || l.tabs[j].opener == a || l.tabs[i].opener == .Some(b)
+}
+
+/// The tabs a person can reach by number. A folded group counts as the last used of its hidden tabs, and its selected tab
+/// is a row of its own.
+pub fn TabList.rows(l: TabList) -> Vec<TabId> {
+    let rows: Vec<TabId> = []
+    let seen: Vec<GroupId> = []
+    for tab in l.tabs {
+        let .Some(group) = l.folded_group(tab) else {
+            rows.push(tab.id)
+            continue
+        }
+        if seen.contains(group) { continue }
+        seen.push(group)
+        if l.latest_in(group, l.selected) is .Some(hidden) { rows.push(hidden) }
+        if l.index_of(l.selected) is .Some(i) {
+            if l.tabs[i].group == .Some(group) { rows.push(l.tabs[i].id) }
+        }
+    }
+    rows
+}
+
+fn TabList.folded_group(l: TabList, tab: Tab) -> Option<GroupId> {
+    let .Some(group) = tab.group else { return .None }
+    if (l.groups.find_index { g => g.id == group && g.folded }).is_some() { .Some(group) } else { .None }
+}
+
+/// The last used tab of the group, leaving one out.
+fn TabList.latest_in(l: TabList, group: GroupId, except: Option<TabId>) -> Option<TabId> {
+    let best: Option<u64> = .None
+    for i in 0..l.tabs.len() {
+        if l.tabs[i].group != .Some(group) || except == .Some(l.tabs[i].id) { continue }
+        if best is .Some(b) { if l.tabs[i].last_used <= l.tabs[b].last_used { continue } }
+        best = .Some(i)
+    }
+    let .Some(b) = best else { return .None }
+    .Some(l.tabs[b].id)
+}
+
+/// Goes one tab down, or up, and around at the ends. A folded group is one stop.
+pub fn Model.step(mut m: Model, window: WindowId, down: bool, now: u64) -> Vec<PageOp> {
+    let .Some(list) = m.shown_list(window) else { return [] }
+    let selected = list.selected
+    let stops: Vec<TabId> = []
+    let seen: Vec<GroupId> = []
+    for tab in list.tabs {
+        let .Some(group) = list.folded_group(tab) else {
+            stops.push(tab.id)
+            continue
+        }
+        if seen.contains(group) { continue }
+        seen.push(group)
+        let holds_selected = (list.tabs.find_index { t => selected == .Some(t.id) && t.group == .Some(group) }).is_some()
+        let stop = if holds_selected { selected } else { list.latest_in(group, .None) }
+        if stop is .Some(id) { stops.push(id) }
+    }
+    if stops.is_empty() { return [] }
+    let last = stops.len() - 1
+    let next = match stops.find_index({ id => selected == .Some(id) }) {
+        .Some(i) => if down { if i == last { 0 } else { i + 1 } } else { if i == 0 { last } else { i - 1 } }
+        .None => if down { 0 } else { last }
+    }
+    if selected == .Some(stops[next]) { return [] }
+    m.switch_to(stops[next], now)
+}
+
+/// Selects the row at `index`, counted from 0, or the last row for `None`.
+pub fn Model.select_row(mut m: Model, window: WindowId, index: Option<u64>, now: u64) -> Vec<PageOp> {
+    let .Some(list) = m.shown_list(window) else { return [] }
+    let rows = list.rows()
+    if rows.is_empty() { return [] }
+    let i = index ?? rows.len() - 1
+    if i >= rows.len() { return [] }
+    m.switch_to(rows[i], now)
+}
+
+/// Moves the tab to just above `before`, or to the end, and into `group` or out of any. Pins stay among pins, and a tab
+/// put between a group's tabs without joining it lands below the group.
+pub fn Model.move_tab(mut m: Model, tab: TabId, before: Option<TabId>, group: Option<GroupId>) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    if before == .Some(tab) { return [] }
+    if group is .Some(g) { if (m.windows[s.w].lists[s.l].groups.find_index { x => x.id == g }).is_none() { return [] } }
+    let moved = m.windows[s.w].lists[s.l].tabs.remove(s.t) ?? Tab { id: tab }
+    moved.group = if moved.pinned { .None } else { group }
+    let at = m.windows[s.w].lists[s.l].index_of(before) ?? m.windows[s.w].lists[s.l].tabs.len()
+    m.windows[s.w].lists[s.l].put(at, [move moved])
+    m.windows[s.w].lists[s.l].tidy()
+    m.finish()
+}
+
+/// Pins the tab after the other pins. It leaves its group, and its address now is the one it goes back to.
+pub fn Model.pin(mut m: Model, tab: TabId) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    if m.at(s).pinned { return [] }
+    let moved = m.windows[s.w].lists[s.l].tabs.remove(s.t) ?? Tab { id: tab }
+    moved.pinned = true
+    moved.home = moved.address()
+    moved.group = .None
+    let at = m.windows[s.w].lists[s.l].first_unpinned()
+    m.windows[s.w].lists[s.l].put(at, [move moved])
+    m.windows[s.w].lists[s.l].tidy()
+    m.finish()
+}
+
+/// Puts the pin at the top of the tab list.
+pub fn Model.unpin(mut m: Model, tab: TabId) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    if !m.at(s).pinned { return [] }
+    let moved = m.windows[s.w].lists[s.l].tabs.remove(s.t) ?? Tab { id: tab }
+    moved.unpin()
+    let at = m.windows[s.w].lists[s.l].first_unpinned()
+    m.windows[s.w].lists[s.l].put(at, [move moved])
+    m.finish()
+}
+
+fn Tab.unpin(mut t: Tab) {
+    t.pinned = false
+    t.home = ""
+}
+
+/// Opens a copy right below the tab, in its group, and selects it. A pin's copy is an ordinary tab.
+pub fn Model.duplicate(mut m: Model, tab: TabId, now: u64) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    let source = m.at(s).to_owned()
+    let id = TabId { n: m.mint() }
+    let copy = Tab { id, title: source.title.clone(), icon: source.icon.clone(), group: source.group, muted: source.muted }
+    copy.aim(source.address())
+    m.windows[s.w].lists[s.l].put(s.t + 1, [move copy])
+    m.windows[s.w].lists[s.l].tidy()
+    if m.spot(id) is .Some(c) {
+        if !m.at(c).asked.is_empty() { m.open_page(c, source.page, "") }
+        m.activate(c, now)
+    }
+    m.finish()
+}
+
+/// Goes to an address in the tab. The tab's own address changes when the engine says the page is there.
+pub fn Model.navigate(mut m: Model, tab: TabId, address: str) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    if is_own_page(address) || m.at(s).page == .None {
+        m.close_page(s)
+        m.windows[s.w].lists[s.l].tabs[s.t].aim(address)
+        if is_own_page(address) {
+            m.windows[s.w].lists[s.l].tabs[s.t].title = ""
+            m.windows[s.w].lists[s.l].tabs[s.t].icon = ""
+        } else { m.open_page(s, .None, "") }
+    } else if m.at(s).page is .Some(page) {
+        m.windows[s.w].lists[s.l].tabs[s.t].asked = address.clone()
+        m.ops.push(.Load { page, url: address.clone() })
+    }
+    m.finish()
+}
+
+pub fn Model.mute(mut m: Model, tab: TabId, muted: bool) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    if m.at(s).muted == muted { return [] }
+    m.windows[s.w].lists[s.l].tabs[s.t].muted = muted
+    if m.at(s).page is .Some(page) { m.ops.push(.Mute { page, muted }) }
+    m.finish()
+}
+
+/// What the engine says about a page.
+@derive(Eq, Show)
+pub enum PageChange {
+    /// The page is at this address now. `failed` when what it shows is the engine's error page.
+    Committed { url: str, failed: bool }
+    Titled { title: str }
+    Icon { address: str }
+    Loading { loading: bool }
+    CanGo { back: bool, forward: bool }
+    Sound { playing: bool }
+    /// What ran the page is gone. The engine shows its own notice in the page's place until the page is loaded again.
+    Crashed
+    /// The engine could not make the page.
+    NotOpened
+}
+
+pub const MAX_TITLE: u64 = 512
+
+/// Takes in what the engine says. A page no tab has any more is ignored.
+pub fn Model.page_changed(mut m: Model, page: PageId, change: PageChange, now: u64) {
+    let .Some(s) = m.spot_of_page(page) else { return }
+    match change {
+        .Committed { url, failed } => m.commit(s, url, failed, now)
+        .Titled { title } => {
+            let clean = clip(title, MAX_TITLE)
+            if m.at(s).title != clean {
+                m.windows[s.w].lists[s.l].tabs[s.t].title = clean.clone()
+                m.revision += 1
+            }
+            // The title may be the last page's too, and names this address all the same. An empty one is only not there yet.
+            if m.at(s).failed || clean.is_empty() { return }
+            let address = m.at(s).url.clone()
+            if m.profile_index(m.windows[s.w].lists[s.l].profile) is .Some(p) { m.profiles[p].history.name(address, clean) }
+        }
+        .Icon { address } => {
+            if m.at(s).icon == address { return }
+            m.windows[s.w].lists[s.l].tabs[s.t].icon = address.clone()
+            m.revision += 1
+        }
+        .Loading { loading } => m.windows[s.w].lists[s.l].tabs[s.t].loading = loading
+        .CanGo { back, forward } => {
+            m.windows[s.w].lists[s.l].tabs[s.t].can_go_back = back
+            m.windows[s.w].lists[s.l].tabs[s.t].can_go_forward = forward
+        }
+        .Sound { playing } => m.windows[s.w].lists[s.l].tabs[s.t].sounding = playing
+        .Crashed => {
+            m.windows[s.w].lists[s.l].tabs[s.t].loading = false
+            m.windows[s.w].lists[s.l].tabs[s.t].sounding = false
+            m.windows[s.w].lists[s.l].tabs[s.t].failed = true
+        }
+        .NotOpened => {
+            m.windows[s.w].lists[s.l].tabs[s.t].lose_page()
+            m.windows[s.w].lists[s.l].tabs[s.t].failed = true
+            if m.windows[s.w].visible == .Some(page) { m.windows[s.w].visible = .None }
+        }
+    }
+}
+
+/// The page ended and its tab stays. It opens again when the tab is chosen.
+fn Model.page_slept(mut m: Model, page: PageId) {
+    let .Some(s) = m.spot_of_page(page) else { return }
+    m.windows[s.w].lists[s.l].tabs[s.t].lose_page()
+    if m.windows[s.w].visible == .Some(page) { m.windows[s.w].visible = .None }
+}
+
+fn Model.commit(mut m: Model, s: Spot, url: str, failed: bool, now: u64) {
+    let before = m.at(s).url.clone()
+    // A page that was just made reports a blank one first.
+    if before.is_empty() && url == "about:blank" && !m.at(s).asked.is_empty() { return }
+    let arrived = before != url || m.at(s).failed
+    m.windows[s.w].lists[s.l].tabs[s.t].url = url.clone()
+    m.windows[s.w].lists[s.l].tabs[s.t].asked = ""
+    m.windows[s.w].lists[s.l].tabs[s.t].failed = failed
+    m.revision += 1
+    if failed || !arrived { return }
+    if m.profile_index(m.windows[s.w].lists[s.l].profile) is .Some(p) { m.profiles[p].history.visit(url, now) }
+}

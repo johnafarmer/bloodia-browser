@@ -1,0 +1,294 @@
+/// The engine calls back on display activity, when a posted task is due, when it answers a request and when something
+/// happens to a page. Each callback takes the app out of its box, updates it, puts it back and only then calls the
+/// engine, because the engine may answer inside that call.
+///
+/// The engine reports news and asks about keys in the middle of its own work, where opening or closing a page ends the
+/// process. So news waits for the next turn, and only `is_light` operations are carried out inside a question.
+namespace linux
+
+pub extern service State {
+    fn app() -> u64 = "bloodia_app"
+    fn set_app(handle: u64) = "bloodia_set_app"
+    fn refusal() -> u32 = "bloodia_refusal"
+    fn set_refusal(reason: u32) = "bloodia_set_refusal"
+}
+
+pub extern service Callbacks {
+    @c_symbol("bloodia_on_ask") fn ask() -> std.ffi.CFn<fn(u64, Option<std.ffi.CStr>, u64, u64) -> ()>
+    @c_symbol("bloodia_on_event") fn event() -> std.ffi.CFn<fn(u64, Option<std.ffi.CStr>, Option<std.ffi.CStr>) -> ()>
+    @c_symbol("bloodia_on_reply") fn reply() -> std.ffi.CFn<fn(u64, Option<std.ffi.CStr>) -> ()>
+    @c_symbol("bloodia_on_look") fn look_changed() -> std.ffi.CFn<fn(u64, i32, u32) -> ()>
+    @c_symbol("bloodia_on_readable") fn readable() -> std.ffi.CFn<fn(u64, i32, u32) -> ()>
+    @c_symbol("bloodia_on_dispatch") fn dispatch() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodia_on_key") fn key() -> std.ffi.CFn<fn(u64, u32, u32, u32, std.ffi.CStr) -> i32>
+    @c_symbol("bloodia_on_child_press") fn child_press() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodia_watch_pages") fn watch_pages() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodia_on_ready") fn ready() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodia_on_turn") fn turn() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodia_on_save") fn save() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodia_on_write") fn write() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("bloodia_on_retire") fn retire() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+/// Why the app did not start.
+@derive(Copy, Eq, Show)
+pub enum Refusal { Engine, NoDisplay, NoWindow, NotAttached }
+
+pub fn Refusal.code(r: Refusal) -> u32 {
+    match r { .Engine => 1, .NoDisplay => 2, .NoWindow => 3, .NotAttached => 4 }
+}
+
+priv const START_PAGE: str = "https://example.com/"
+const FRAME_US: u64 = 16000
+/// The driver may have queued events during presentation, with nothing left to read.
+priv const AFTER_PRESENT_US: u64 = 100000
+
+struct App {
+    table: engine.Table
+    /// The engine's Wayland display, or 0 on X11.
+    display: u64
+    browser: app.Browser
+    /// Where the session is saved. `None` when it is not.
+    store: Option<store.Store> = .None
+    /// The next look at what to save that is posted.
+    save_at: Option<u64> = .None
+    windows: Vec<Win> = []
+    pages: Vec<Page> = []
+    /// The engine's names of the profiles whose downloads it reports.
+    watched: Vec<str> = []
+    /// What `browser` asked for and the engine has not been told yet.
+    ops: Vec<app.EngineOp> = []
+    /// Whether `ops` are being carried out further down the stack.
+    sending: bool = false
+    /// Whether the engine is in the middle of something and waits for this app to return.
+    inside: bool = false
+    /// Topic and JSON of what the engine reported since the last turn.
+    news: Vec<(str, str)> = []
+    /// Whether a turn is posted and has not run.
+    waking: bool = false
+    /// Whether the engine reports focus and drawing of pages, on Wayland.
+    watching: bool = false
+    /// Counts placements, so that the engine can say which one it drew.
+    placements: u64 = 0
+    /// The window whose Wayland events are being read.
+    reading: app.WindowId = app.WindowId { n: 0 }
+    /// Bloodia's folder for this person.
+    root: Option<str> = .None
+    /// The engine's watch on the desktop's settings.
+    look_watch: u64 = 0
+    /// When a turn is posted for `Browser.wake_at`.
+    alarm: Option<u64> = .None
+    /// The next key repeat, on the window host's monotonic clock.
+    repeat_at: u64 = 0
+}
+
+bundle Live = { engine.Calls, std.Unsafe, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Desktop }
+
+fn open_app(address: u64) -> u64 needs { Live, std.sys.Env, std.sys.Random } fails { Refusal } {
+    let table = try { engine.Table.read(address)? } catch { engine.Refused.TooOld | engine.Refused.MissingCalls => fail .Engine }
+    let display = match table.display_kind() {
+        engine.SURFACE_X11 => 0
+        engine.SURFACE_WAYLAND => {
+            let d = table.wayland_display()
+            if d == 0 { fail .NoDisplay }
+            d
+        }
+        _ => fail .NoDisplay
+    }
+    let (model, kept) = restore_session()
+    let url = std.sys.Env.var("BLOODIA_URL") ?? if model.windows.is_empty() { START_PAGE } else { "" }
+    let browser = app.Browser.new(move model)
+    browser.set_clock(now_ms())
+    browser.tints_page = display != 0
+    browser.random = random()
+    let root = data_folder()
+    if root is .Some(r) {
+        browser.theme = store.load_theme(r)
+        browser.blood = store.load_blood(r)
+    }
+    let ops = browser.start(url)
+    let handle = std.hot.box_new<App>(App { table, display, browser: move browser, store: move kept, ops: move ops, root })
+    watch_look(handle)
+    // The first window decides whether Bloodia can run here at all. The rest follows from the engine's loop.
+    try { open_first(handle)? } catch {
+        e => {
+            std.hot.box_drop<App>(handle)
+            fail e
+        }
+    }
+    table.set_event_sink(.Some(Callbacks.event()), handle)
+    table.set_questions(.Some(Callbacks.ask()), handle)
+    if display != 0 { table.set_dispatch(.Some(Callbacks.dispatch()), handle) }
+    let _ = table.post_task(0, Callbacks.ready(), handle)
+    handle
+}
+
+/// 0 when the system has none to give, and then no profile can be made.
+priv fn random() -> u64 needs { std.sys.Random } {
+    let n: u64 = 0
+    for b in std.sys.Random.bytes(8) ?? [] { n = (n << 8) | b.to_u64() }
+    n
+}
+
+priv fn open_first(handle: u64) needs { Live } fails { Refusal } {
+    let first = std.hot.with_box_mut<App, Option<app.WindowId>>(handle) { mut a =>
+        let window: Option<app.WindowId> = .None
+        if a.ops.len() > 0 { if a.ops[0] is .Page { op: .OpenWindow { window: w } } { window = .Some(w) } }
+        if window.is_some() { let _ = a.ops.try_remove(0) }
+        window
+    }
+    let .Some(window) = first else { fail .NoWindow }
+    open_window(handle, window)?
+}
+
+fn close_app(handle: u64) needs { Live } {
+    let (table, x11) = std.hot.with_box<App, (engine.Table, bool)>(handle) { a => (a.table, a.display == 0) }
+    table.set_event_sink(.None, 0)
+    table.set_questions(.None, 0)
+    if !x11 { table.set_dispatch(.None, 0) }
+    stop_look(handle)
+    for window in window_ids(handle) { close_window(handle, window) }
+    save_rest(handle)
+    std.hot.box_drop<App>(handle)
+}
+
+fn now_ms() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1000000).to_u64() }
+
+fn table_of(handle: u64) -> engine.Table { std.hot.with_box<App, engine.Table>(handle) { a => a.table } }
+
+fn is_x11(handle: u64) -> bool { std.hot.with_box<App, bool>(handle) { a => a.display == 0 } }
+
+/// After the start on X11, and after each read of the shared Wayland display.
+fn ready(handle: u64) needs { Live } {
+    for window in window_ids(handle) {
+        if window_of(handle, window) is .Some(w) { if !w.announced && attach(handle, window) { announce(handle, window) } }
+    }
+    flush(handle)
+    turn(handle)
+}
+
+/// Feeds events to the browser and carries out what it asks.
+fn handle_events(handle: u64, move events: Vec<app.Event>) needs { Live } {
+    let now = now_ms()
+    for event in move events {
+        let a = std.hot.box_take<App>(handle)
+        a.browser.set_clock(now)
+        let at: Option<u64> = if event.window() is .Some(id) { a.window_index(id) } else { .None }
+        let asked = a.browser.take_ops()
+        a.ops.append_move(move asked)
+        let ops = if at is .Some(w) { a.browser.on_event(mut a.windows[w].scene, event) } else { a.browser.on(event) }
+        a.ops.append_move(move ops)
+        std.hot.box_put<App>(handle, move a)
+        flush(handle)
+    }
+    wake(handle)
+}
+
+/// Carries out what waits, in order. What an answer adds meanwhile goes to the end of the same line.
+fn flush(handle: u64) needs { Live } {
+    let busy = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        let asked = a.browser.take_ops()
+        a.ops.append_move(move asked)
+        let busy = a.sending
+        a.sending = true
+        busy
+    }
+    if busy { return }
+    let carried = false
+    loop {
+        let close = std.hot.with_box<App, Option<app.PageId>>(handle) { a =>
+            if !a.ops.is_empty() && a.ops[0] is .AskToClose { page } { return .Some(page) }
+            .None
+        }
+        if close is .Some(page) { begin_close(handle, page) }
+        let next = std.hot.with_box_mut<App, Option<app.EngineOp>>(handle) { mut a =>
+            if a.ops.is_empty() || (a.inside && !is_light(a.ops[0])) { .None } else { a.ops.try_remove(0) }
+        }
+        let .Some(op) = next else { break }
+        carried = true
+        carry_out(handle, op)
+    }
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.sending = false }
+    // A turn calls this too. Waking for nothing would have it run without end.
+    if carried { wake(handle) }
+}
+
+/// Whether the engine takes this in the middle of its own work. It only moves pages that are there and the keyboard.
+priv fn is_light(op: app.EngineOp) -> bool {
+    match op {
+        .PlacePage { .. } | .CoverPage { .. } | .FocusPage { .. } | .FocusWindow { .. } => true
+        .MoveWindow { .. } | .Minimize { .. } | .Maximize { .. } => true
+        .Page { op: .Show { .. } } | .Page { op: .Hide { .. } } => true
+        _ => false
+    }
+}
+
+fn set_inside(handle: u64, inside: bool) { std.hot.with_box_mut<App, ()>(handle) { mut a => a.inside = inside } }
+
+/// Has the windows drawn soon, once however often it is asked.
+fn wake(handle: u64) needs { engine.Calls, Callbacks } {
+    let (table, awake) = std.hot.with_box_mut<App, (engine.Table, bool)>(handle) { mut a =>
+        let awake = a.waking
+        a.waking = true
+        (a.table, awake)
+    }
+    if !awake { let _ = table.post_task(0, Callbacks.turn(), handle) }
+}
+
+/// Hears the engine's news, reads input, then draws. Focus changes are applied before drawing: the next key may already
+/// be on its way.
+fn turn(handle: u64) needs { Live } {
+    let news = std.hot.with_box_mut<App, Vec<(str, str)>>(handle) { mut a =>
+        a.waking = false
+        std.mem.take(mut a.news)
+    }
+    flush(handle)
+    keep_time(handle)
+    for (topic, json) in news { engine_event(handle, topic, json) }
+    let more = true
+    while more {
+        more = false
+        for window in window_ids(handle) {
+            if read_inputs(handle, window) { more = true; continue }
+            finish_wait(handle, window, false)
+            if resume_x11(handle, window) { more = true }
+            check_frame(handle, window)
+        }
+    }
+    let again = false
+    let drew = false
+    for window in window_ids(handle) {
+        let drawn = draw_window(handle, window)
+        if drawn is .Animates { again = true }
+        if !(drawn is .Idle) { drew = true }
+        // Bloodia now paints where the page was, so the page can go. On X11 the next page is above it.
+        retire(handle, window, is_x11(handle))
+    }
+    set_alarm(handle)
+    if !is_x11(handle) { schedule_repeat(handle) }
+    save_due(handle)
+    if again { let _ = table_of(handle).post_task(FRAME_US, Callbacks.turn(), handle) }
+    else if drew { let _ = table_of(handle).post_task(AFTER_PRESENT_US, Callbacks.turn(), handle) }
+}
+
+/// Sends a `Tick` when the browser waited for this moment.
+priv fn keep_time(handle: u64) needs { Live } {
+    let now = now_ms()
+    let due = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        a.browser.set_clock(now)
+        if a.browser.wake_at() is .Some(at) { now >= at } else { false }
+    }
+    if due { handle_events(handle, [app.Event.Tick]) }
+}
+
+/// Has a turn come when the browser wants one, once for each moment.
+priv fn set_alarm(handle: u64) needs { engine.Calls, Callbacks, std.sys.Clock } {
+    let at = std.hot.with_box_mut<App, Option<u64>>(handle) { mut a =>
+        let at = a.browser.wake_at()
+        if at == a.alarm { return .None }
+        a.alarm = at
+        at
+    }
+    let now = now_ms()
+    if at is .Some(t) { let _ = table_of(handle).post_task((t - std.num.min(now, t)) * 1000 + 500, Callbacks.turn(), handle) }
+}

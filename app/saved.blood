@@ -1,0 +1,218 @@
+/// The session as it is written down, and back. What comes back is not trusted: it is bounded, checked and rebuilt with new
+/// ids, so nothing in a file can break a rule of `Model` or have an address opened that Bloodia would not save.
+namespace app
+
+pub const MAX_SAVED_TABS: u64 = 10000
+pub const MAX_SAVED_WINDOWS: u64 = 200
+pub const MAX_SAVED_PROFILES: u64 = 100
+pub const MAX_SAVED_ADDRESS: u64 = 8192
+
+@derive(Eq, Show, std.Json)
+pub struct SavedSession { pub profiles: Vec<SavedProfile>, pub windows: Vec<SavedWindow> }
+
+/// `id` is the profile's number in 16 hex digits.
+@derive(Eq, Show, std.Json)
+pub struct SavedProfile { pub id: str, pub name: str, pub parked: Vec<SavedTab> }
+
+@derive(Eq, Show, std.Json)
+pub struct SavedWindow {
+    pub shows: str
+    pub x: i64
+    pub y: i64
+    pub width: i64
+    pub height: i64
+    pub maximized: bool
+    pub lists: Vec<SavedList>
+}
+
+/// `selected` is a place in `tabs`.
+@derive(Eq, Show, std.Json)
+pub struct SavedList { pub profile: str, pub selected: u64, pub groups: Vec<SavedGroup>, pub tabs: Vec<SavedTab> }
+
+@derive(Eq, Show, std.Json)
+pub struct SavedGroup { pub name: str, pub folded: bool }
+
+/// `group` is a place in the list's `groups`.
+@derive(Eq, Show, std.Json)
+pub struct SavedTab {
+    pub address: str
+    pub title: str
+    pub icon: str
+    pub pinned: bool
+    pub home: str
+    pub group: Option<u64>
+    pub muted: bool
+    pub used: u64
+}
+
+/// Web pages and Bloodia's own pages. Files, data, scripts and the engine's own pages never come back by themselves.
+fn can_restore(address: str) -> bool {
+    if address.len() > MAX_SAVED_ADDRESS { return false }
+    if is_web(address) { return true }
+    if !is_own_page(address) { return false }
+    for i in 0..address.len() {
+        let c = address.byte(i)
+        if c != ':' && c != '-' && !(c >= 'a' && c <= 'z') { return false }
+    }
+    true
+}
+
+/// `None` for a tab that would not come back. A pin comes back at its home if it is somewhere that would not.
+fn Tab.to_saved(t: Tab, groups: Vec<Group>) -> Option<SavedTab> {
+    let address = t.address()
+    if !can_restore(address) {
+        if t.home.is_empty() || !can_restore(t.home) { return .None }
+        address = t.home.clone()
+    }
+    .Some(SavedTab {
+        address, title: clip(t.title, MAX_TITLE), icon: saved_icon(t.icon), pinned: t.pinned
+        home: if can_restore(t.home) { t.home.clone() } else { "" }
+        group: groups.find_index { g => t.group == .Some(g.id) }, muted: t.muted, used: t.last_used
+    })
+}
+
+fn saved_icon(address: str) -> str { if is_web(address) && address.len() <= MAX_VISITED_ADDRESS { address.clone() } else { "" } }
+
+/// Everything a restart brings back but history, which is saved by profile.
+pub fn Model.to_saved(m: Model) -> SavedSession {
+    let none: Vec<Group> = []
+    let profiles: Vec<SavedProfile> = []
+    for p in m.profiles {
+        let parked: Vec<SavedTab> = []
+        for t in p.parked { if t.to_saved(none) is .Some(tab) { parked.push(move tab) } }
+        profiles.push(SavedProfile { id: p.id.to_hex(), name: p.name.clone(), parked })
+    }
+    let windows: Vec<SavedWindow> = []
+    for w in m.windows {
+        let lists: Vec<SavedList> = []
+        for l in w.lists {
+            let selected: u64 = 0
+            let tabs: Vec<SavedTab> = []
+            for t in l.tabs {
+                if l.selected == .Some(t.id) { selected = tabs.len() }
+                if t.to_saved(l.groups) is .Some(tab) { tabs.push(move tab) }
+            }
+            let groups = [SavedGroup { name: g.name.clone(), folded: g.folded } for g in l.groups]
+            if !tabs.is_empty() { lists.push(SavedList { profile: l.profile.to_hex(), selected, groups, tabs }) }
+        }
+        windows.push(SavedWindow {
+            shows: w.shows.to_hex(), x: w.place.x.to_i64(), y: w.place.y.to_i64(), width: w.place.width.to_i64()
+            height: w.place.height.to_i64(), maximized: w.place.maximized, lists
+        })
+    }
+    SavedSession { profiles, windows }
+}
+
+pub fn ProfileId.to_hex(p: ProfileId) -> str { std.text.fmt_hex_u64(p.n, 16) }
+
+/// Only the 16 lowercase hex digits `to_hex` writes.
+fn ProfileId.from_hex(text: str) -> Option<ProfileId> {
+    if text.len() != 16 { return .None }
+    let n: u64 = 0
+    for i in 0..16 {
+        let c = text.byte(i)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return .None }
+        n = n * 16 + digit.to_u64()
+    }
+    .Some(ProfileId { n })
+}
+
+/// The model a saved session describes, less anything that is not allowed. No page is open yet: see `start`.
+pub fn Model.from_saved(saved: SavedSession, now: u64) -> Model {
+    let m = Model.new()
+    let room = MAX_SAVED_TABS
+    for p in saved.profiles {
+        if m.profiles.len() >= MAX_SAVED_PROFILES { break }
+        let .Some(id) = ProfileId.from_hex(p.id) else { continue }
+        let name = clip(p.name.trim(), MAX_NAME)
+        if name.is_empty() { name = "Profile" }
+        if id == DEFAULT_PROFILE { m.profiles[0].name = name }
+        else if m.profile_index(id).is_some() { continue }
+        else { m.profiles.push(Profile { id, name, history: History.new(), parked: [] }) }
+        let .Some(i) = m.profile_index(id) else { continue }
+        for t in p.parked {
+            if !t.pinned { continue }
+            if m.restore_tab(t, [], mut room, now) is .Some(tab) { m.profiles[i].parked.push(move tab) }
+        }
+    }
+    for w in saved.windows {
+        if m.windows.len() >= MAX_SAVED_WINDOWS { break }
+        m.restore_window(w, mut room, now)
+    }
+    m.ops.clear()
+    m
+}
+
+fn Model.restore_window(mut m: Model, saved: SavedWindow, mut room: u64, now: u64) {
+    let w = m.push_window(DEFAULT_PROFILE)
+    m.windows[w].place = WindowPlace {
+        x: std.num.clamp(saved.x, -100000, 100000).to_i32(), y: std.num.clamp(saved.y, -100000, 100000).to_i32()
+        width: std.num.clamp(saved.width, 200, 20000).to_i32(), height: std.num.clamp(saved.height, 150, 20000).to_i32()
+        maximized: saved.maximized
+    }
+    for l in saved.lists {
+        let .Some(profile) = ProfileId.from_hex(l.profile) else { continue }
+        if m.profile_index(profile) == .None || m.windows[w].list_index(profile).is_some() { continue }
+        let list = m.restore_list(l, profile, mut room, now)
+        if !list.tabs.is_empty() { m.windows[w].lists.push(move list) }
+    }
+    if m.windows[w].lists.is_empty() {
+        let _ = m.windows.try_remove(w)
+        return
+    }
+    let shows = ProfileId.from_hex(saved.shows) ?? DEFAULT_PROFILE
+    m.windows[w].shows = if m.windows[w].list_index(shows).is_some() { shows } else { m.windows[w].lists[0].profile }
+}
+
+fn Model.restore_list(mut m: Model, saved: SavedList, profile: ProfileId, mut room: u64, now: u64) -> TabList {
+    let list = TabList { profile }
+    // A group ends with its last tab, so more groups than tabs could only be padding.
+    for i in 0..std.num.min(saved.groups.len(), saved.tabs.len()) {
+        let id = GroupId { n: m.mint() }
+        list.groups.push(Group { id, name: clip(saved.groups[i].name, MAX_NAME), folded: saved.groups[i].folded })
+    }
+    for i in 0..saved.tabs.len() {
+        let .Some(tab) = m.restore_tab(saved.tabs[i], list.groups, mut room, now) else { continue }
+        if i == saved.selected { list.selected = .Some(tab.id) }
+        list.tabs.push(move tab)
+    }
+    list.tidy()
+    if list.selected == .None {
+        if list.most_recent(0) is .Some(t) { list.selected = .Some(list.tabs[t].id) }
+    }
+    list
+}
+
+fn Model.restore_tab(mut m: Model, saved: SavedTab, groups: Vec<Group>, mut room: u64, now: u64) -> Option<Tab> {
+    if room == 0 || !can_restore(saved.address) { return .None }
+    room -= 1
+    let tab = Tab {
+        id: TabId { n: m.mint() }, title: clip(saved.title, MAX_TITLE), icon: saved_icon(saved.icon), pinned: saved.pinned
+        home: if saved.pinned && can_restore(saved.home) { saved.home.clone() } else { "" }
+        muted: saved.muted, last_used: std.num.min(saved.used, now)
+    }
+    tab.aim(saved.address)
+    if saved.group is .Some(g) { if !saved.pinned && g < groups.len() { tab.group = .Some(groups[g].id) } }
+    .Some(tab)
+}
+
+/// Opens every window of a restored session with its selected page, or one window with a new tab. Other tabs load when
+/// they are chosen.
+pub fn Model.start(mut m: Model, now: u64) -> Vec<PageOp> {
+    if m.windows.is_empty() { return m.open_window(DEFAULT_PROFILE, "", now) }
+    for w in m.windows { m.ops.push(.OpenWindow { window: w.id }) }
+    m.finish()
+}
+
+/// Gives a profile the history that was saved for it, less anything that is not allowed.
+pub fn Model.restore_history(mut m: Model, profile: ProfileId, move pages: Vec<Visited>, now: u64) {
+    let .Some(p) = m.profile_index(profile) else { return }
+    pages.retain { v => is_web(v.address) && v.address.len() <= MAX_VISITED_ADDRESS && v.count > 0 }
+    for v in mut pages {
+        v.last = std.num.min(v.last, now)
+        v.title = clip(v.title, MAX_TITLE)
+    }
+    pages.sort_by_key { v => v.last }
+    if pages.len() > MAX_VISITED { pages.drop_front(pages.len() - MAX_VISITED) }
+    m.profiles[p].history.pages = move pages
+}

@@ -1,0 +1,92 @@
+/// The sites' icons: which to ask the engine for, what it had, and each window's own image of them, all by address.
+///
+/// A page chooses its icon's address, so Bloodia never requests one itself: it could reach this computer or the network it
+/// is on. The engine has loaded the icon as part of the page, under the page's own limits, and keeps it with the profile.
+namespace app
+
+/// More icons than this are only kept while a tab shows them. A window has room for 256 images, the look's own included.
+priv const MAX_ICONS: u64 = 240
+
+struct Icon {
+    address: str
+    /// A PNG. `None` until the engine answers, and empty when it has none.
+    file: Option<Vec<u8>>
+}
+
+/// An image a window made of an icon. Without one the globe is drawn.
+@derive(Eq, Show)
+struct Picture { address: str, image: ui.ImageId }
+
+fn Browser.icon(b: Browser, address: str) -> Option<u64> { b.icons.find_index { i => i.address == address } }
+
+/// Asks for the icons of the tabs that are in sight and have none yet.
+fn Browser.ask_for_icons(mut b: Browser) {
+    if b.icons_seen == .Some(b.model.revision) { return }
+    b.icons_seen = .Some(b.model.revision)
+    let wanted: Vec<(ProfileId, str)> = []
+    for w in b.model.windows {
+        for l in w.lists {
+            if l.profile != w.shows { continue }
+            for t in l.tabs { if !t.icon.is_empty() && b.icon(t.icon) == .None { wanted.push((l.profile, t.icon.clone())) } }
+        }
+    }
+    for (profile, address) in move wanted {
+        if b.icon(address).is_some() { continue }
+        b.icons.push(Icon { address: address.clone(), file: .None })
+        b.out.push(.FetchIcon { profile, address })
+    }
+    if b.icons.len() > MAX_ICONS { b.drop_unused_icons() }
+}
+
+priv fn Browser.drop_unused_icons(mut b: Browser) {
+    let used: Set<str> = Set.new()
+    for w in b.model.windows { for l in w.lists { for t in l.tabs { let _ = used.insert(t.icon.clone()) } } }
+    b.icons.retain { i => i.file == .None || used.contains(i.address) }
+}
+
+/// A page named this icon, perhaps again. One the engine did not have before is asked for once more.
+fn Browser.icon_named(mut b: Browser, address: str) {
+    let .Some(i) = b.icon(address) else { return }
+    let nothing = if b.icons[i].file is .Some(file) { file.is_empty() } else { false }
+    if !nothing { return }
+    let _ = b.icons.try_remove(i)
+    b.icons_seen = .None
+}
+
+fn Browser.icon_fetched(mut b: Browser, address: str, file: Vec<u8>) {
+    if b.icon(address) is .Some(i) { b.icons[i].file = .Some(file.clone()) }
+}
+
+/// The icons `window` shows and has no image of. The platform makes an image of each file and hands it to `set_picture`,
+/// `ImageId.none()` for a file that is no picture it knows.
+pub fn Browser.missing_pictures(b: Browser, window: WindowId) -> Vec<(str, Vec<u8>)> {
+    let missing: Vec<(str, Vec<u8>)> = []
+    let (.Some(s), .Some(list)) = (b.screen(window), b.model.shown_list(window)) else { return missing }
+    for t in list.tabs {
+        if t.icon.is_empty() || b.screens[s].picture(t.icon).is_some() || missing.any({ m => m.0 == t.icon }) { continue }
+        let .Some(i) = b.icon(t.icon) else { continue }
+        if b.icons[i].file is .Some(file) { if !file.is_empty() { missing.push((t.icon.clone(), file.clone())) } }
+    }
+    missing
+}
+
+pub fn Browser.set_picture(mut b: Browser, window: WindowId, address: str, image: ui.ImageId) {
+    let .Some(s) = b.screen(window) else { return }
+    b.screens[s].pictures.push(Picture { address: address.clone(), image })
+}
+
+/// Images the window does not need any more, for the platform to free.
+pub fn Browser.take_unused_pictures(mut b: Browser, window: WindowId) -> Vec<ui.ImageId> {
+    let .Some(s) = b.screen(window) else { return [] }
+    if b.screens[s].pictures.len() <= MAX_ICONS { return [] }
+    let shown: Set<str> = Set.new()
+    if b.model.shown_list(window) is .Some(list) { for t in list.tabs { let _ = shown.insert(t.icon.clone()) } }
+    let unused = [p.image for p in b.screens[s].pictures if !shown.contains(p.address)]
+    b.screens[s].pictures.retain { p => shown.contains(p.address) }
+    unused
+}
+
+fn Screen.picture(s: Screen, address: str) -> Option<ui.ImageId> {
+    let .Some(i) = s.pictures.find_index { p => p.address == address } else { return .None }
+    .Some(s.pictures[i].image)
+}

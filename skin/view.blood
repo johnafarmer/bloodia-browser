@@ -1,0 +1,279 @@
+/// What the window shows, as plain values, and what the person did to it. Titles, hosts and addresses may be anything:
+/// every one goes through `one_line` before it is drawn.
+namespace skin
+
+@derive(Eq)
+pub struct WindowView {
+    pub frame: Frame
+    pub body: Body
+    /// Shown in the Linux title bar.
+    pub title: str
+    pub light: bool
+    /// The window has the keyboard.
+    pub focused: bool = true
+    pub side: f32 = 280.0
+    pub side_shown: bool = true
+    /// The hidden sidebar is out over the page for a moment. It means nothing while the sidebar is shown.
+    pub peek: bool = false
+    /// Whether paint of ours can tint a page: true on Wayland and macOS, false on X11, which only cuts holes in a page.
+    pub tints_page: bool = true
+    pub sidebar: SidebarView
+    pub menu: Option<MenuView> = .None
+    pub command: Option<CommandView> = .None
+    /// One line about something Bloodia did not do, like "Bloodia can't do this yet". Take it away after `NOTICE_MS`.
+    pub notice: str = ""
+    /// Shortcuts that work wherever the keyboard is in the window, over a menu and the command bar too. Each comes back
+    /// as `Act.Key`.
+    pub keys: Vec<Hot> = []
+    /// How much blood the window shows: 0 is none, `BLOOD` is the usual amount, 100 is the most.
+    pub blood: u8 = BLOOD
+}
+
+/// The usual amount of blood, where the slider starts.
+pub const BLOOD: u8 = 50
+
+@derive(Copy, Eq, Show)
+pub struct Hot { pub key: ui.KeyIn, pub mods: ui.Mods }
+
+@derive(Eq)
+pub enum Body {
+    /// A page is showing, so nothing is painted in `page_area`.
+    Page
+    /// No page is there yet, or none will come. Its place is painted.
+    Bare
+    NewTab(NewTabView)
+}
+
+@derive(Eq)
+pub struct SidebarView {
+    pub header: HeaderView = HeaderView {}
+    pub profile: str
+    /// The engine's committed host. Empty shows the search line.
+    pub host: str
+    pub safety: Safety = .Secure
+    pub pins: Vec<Pin>
+    pub rows: Vec<Row>
+    /// The tab whose new tab page is showing. The New tab row stands for it, selected, so it is not in `rows`.
+    pub on_new_tab: Option<u64> = .None
+    /// How far the list has scrolled, from 0 to `scroll_room`.
+    pub scroll: f32 = 0.0
+    /// The row being dragged, and its top in the window.
+    pub held: Option<Held> = .None
+}
+
+@derive(Copy, Eq)
+pub struct HeaderView {
+    pub back: bool = false
+    pub forward: bool = false
+    /// Reload becomes Stop.
+    pub loading: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Safety {
+    Secure
+    /// Anyone on the way can read or change this page.
+    Open
+    /// A page of Bloodia's own, or a file.
+    Local
+}
+
+@derive(Copy, Eq)
+pub struct Held { pub id: u64, pub y: f32 }
+
+@derive(Eq)
+pub struct Pin {
+    pub id: u64
+    pub title: str
+    pub icon: ui.ImageId = ui.ImageId.none()
+    pub selected: bool = false
+}
+
+/// A group's tabs follow its header, folded or not, each with `in_group`.
+@derive(Eq)
+pub enum Row {
+    Tab(TabRow)
+    Group(GroupRow)
+}
+
+@derive(Eq)
+pub struct TabRow {
+    pub id: u64
+    pub title: str
+    pub icon: ui.ImageId = ui.ImageId.none()
+    pub state: Load = .Ready
+    pub sound: Sound = .None
+    pub selected: bool = false
+    pub in_group: bool = false
+}
+
+@derive(Eq)
+pub struct GroupRow { pub id: u64, pub title: str, pub folded: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum Load { Ready, Loading, Failed }
+
+@derive(Copy, Eq, Show)
+pub enum Sound { None, Playing, Muted }
+
+@derive(Eq)
+pub struct NewTabView {
+    /// What is typed in the address line.
+    pub typed: str = ""
+    pub recent: Vec<Recent>
+}
+
+@derive(Eq)
+pub struct Recent { pub id: u64, pub title: str, pub host: str, pub icon: ui.ImageId = ui.ImageId.none() }
+
+/// The command bar. The app gives the keyboard to `command_field()` when it opens.
+pub struct CommandView {
+    /// What is typed. A completion is part of the text and selected, with the cursor at its start:
+    /// `select(whole, typed)`. A bar opened on a page has the page's address in it, all selected.
+    pub field: ui.TextField
+    pub rows: Vec<Found>
+    /// The row Enter takes.
+    pub selected: u64 = 0
+    /// The bar is on its way out: it fades, takes no input and covers nothing. Take it away after `COMMAND_FADE_MS`.
+    pub closing: bool = false
+    /// What the empty field says. A bar that asks for a name says so here.
+    pub hint: str = "Search or enter address"
+    /// The bar asks for a name, so it has no search sign.
+    pub naming: bool = false
+}
+
+impl std.Eq for CommandView {
+    fn eq(a: CommandView, b: CommandView) -> bool {
+        a.field.value == b.field.value && a.field.marked_line == b.field.marked_line
+            && a.field.selection.anchor == b.field.selection.anchor && a.field.selection.caret == b.field.selection.caret
+            && a.rows == b.rows && a.selected == b.selected && a.closing == b.closing && a.hint == b.hint && a.naming == b.naming
+    }
+}
+
+/// A row of the command bar.
+@derive(Eq)
+pub enum Found {
+    /// An open tab. Only this row says "Switch to tab".
+    Tab { title: str, host: str, icon: ui.ImageId }
+    /// A page. With no title its host stands alone, in the color hosts have.
+    Page { title: str, host: str, icon: ui.ImageId }
+    /// `engine` is the search site's name.
+    Search { text: str, engine: str }
+    /// Looks for `text` in the history. `keys` is its shortcut, one key each.
+    History { text: str, keys: Vec<str> }
+}
+
+@derive(Eq)
+pub struct MenuView {
+    pub kind: MenuKind = .Context
+    /// Where the menu's top left should be. It moves to stay in the window.
+    pub x: f32
+    pub y: f32
+    pub w: f32 = 232.0
+    pub items: Vec<MenuItem>
+    /// The entry the arrow keys are on.
+    pub active: Option<u64> = .None
+}
+
+/// The profile menu has the command bar's double frame and corner diamonds. A context menu has one line.
+@derive(Copy, Eq, Show)
+pub enum MenuKind { Profile, Context }
+
+@derive(Eq)
+pub enum MenuItem {
+    Entry { id: u64, label: str, keys: str, enabled: bool, checked: bool }
+    /// `value` goes from 0 to 100, with a mark at `BLOOD`.
+    Slider { id: u64, label: str, value: u8 }
+    Line
+}
+
+/// The engraving and the moon, uploaded. A picture that is missing is not drawn.
+@derive(Copy)
+pub struct Art {
+    pub dark: ui.ImageId = ui.ImageId.none()
+    pub light: ui.ImageId = ui.ImageId.none()
+    pub moon: ui.ImageId = ui.ImageId.none()
+    /// The abbey's window in the command bar. The dark one is solid, the light one is ink on nothing. In a mode whose
+    /// picture is missing, the rows get its room.
+    pub abbey_dark: ui.ImageId = ui.ImageId.none()
+    pub abbey_light: ui.ImageId = ui.ImageId.none()
+}
+
+/// The face slots the window's font is registered in with `Window.font`.
+pub const FACE: u8 = 16
+pub const FACE_BOLD: u8 = 17
+
+/// What the person did. `x` and `y` are in the window.
+@derive(Eq, Show)
+pub enum Act {
+    ToggleSidebar
+    Back
+    Forward
+    Reload
+    Stop
+    OpenProfiles
+    /// The gear, which opens `theme_menu`.
+    OpenSettings
+    EditAddress
+    PickPin { id: u64 }
+    PickTab { id: u64 }
+    CloseTab { id: u64 }
+    ToggleSound { id: u64 }
+    FoldGroup { id: u64 }
+    NewTab
+    AskPinMenu { id: u64, x: f32, y: f32 }
+    AskTabMenu { id: u64, x: f32, y: f32 }
+    AskGroupMenu { id: u64, x: f32, y: f32 }
+    /// The button went down on a tab or a pin, which picks it. `DropTab` always follows.
+    TakeTab { id: u64 }
+    /// A tab or a pin is being dragged. `y` is where its top would be, and `x` is the pointer. `row_at` and `pin_at` say
+    /// where that lands.
+    DragTab { id: u64, x: f32, y: f32 }
+    /// The button went up. `kept` is false when the tab was not dragged, or the drag was called off.
+    DropTab { id: u64, kept: bool }
+    /// The wheel turned over the list, whether or not it is long enough to scroll.
+    Scroll { by: f32 }
+    Type { text: str }
+    /// Enter in the address line.
+    Go { mods: ui.Mods }
+    PickRecent { id: u64 }
+    PickMenu { id: u64 }
+    /// The blood slider was pressed or dragged to this place, from 0 to 100. `LetBloodGo` always follows.
+    SlideBlood { to: u8 }
+    LetBloodGo
+    /// Left, Right, Home or End while the blood slider itself has the keyboard.
+    StepBlood { key: ui.KeyIn }
+    CloseMenu
+    /// The pointer came to the window's edge with the sidebar hidden, or left the sidebar that is out over the page.
+    /// It can come more than once. Peek once the pointer has been there for `PEEK_REST_MS`.
+    AtEdge { on: bool }
+    EditCommand { edit: Edit }
+    /// Up, Down, Tab or Enter in the command bar.
+    CommandKey { key: ui.KeyIn, mods: ui.Mods }
+    PickFound { row: u64 }
+    CloseCommand
+    /// A press on the title bar, which moves the window if it turns into a drag. `LetGo` follows.
+    MoveWindow
+    LetGo
+    Minimize
+    Maximize
+    CloseWindow
+    /// One of `WindowView.keys`.
+    Key { hot: Hot }
+    /// Nobody did anything. The app sends it to its own scene, to move the keyboard.
+    Settle
+}
+
+/// A change to the command bar's text, for `TextField.apply_change`.
+pub struct Edit { pub change: ui.FieldChange }
+
+impl std.Eq for Edit {
+    fn eq(a: Edit, b: Edit) -> bool {
+        a.change.text == b.change.text && a.change.selection.anchor == b.change.selection.anchor
+            && a.change.selection.caret == b.change.selection.caret && a.change.time_ns == b.change.time_ns
+    }
+}
+
+impl std.Show for Edit {
+    fn show(x: Edit, mut s: str) { s.push("Edit { ${x.change.text} }") }
+}

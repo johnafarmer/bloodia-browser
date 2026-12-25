@@ -1,0 +1,75 @@
+#!/bin/sh
+# Fetches everything Blood needs to build this repo, each pinned and checked, into gitignored folders:
+#   .deps/blood/<version>/<kind>  the compiler (printed, for $PATH)
+#   .deps/wgpu                    wgpu-native, which draws Blood's ui on Linux
+#   pkg/                          Blood's own `ui` and `image` sources (and the `abi` and `verify` they need) with
+#                                 patches/blood-ui applied
+# Safe to run again: it does nothing when everything is already in place.
+set -eu
+cd "$(dirname "$0")/.."
+
+version=0.0.22
+commit=0d07ddcf89721ce27cff19f8a346029fc0f28937 # tag v0.0.22
+
+sha256_check() { if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
+sha256_print() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; }
+download() { # url sha256 file
+  curl -fsSL --retry 3 "$1" -o "$3"
+  echo "$2  $3" | sha256_check >&2
+}
+
+wgpu=''
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64)
+    kind=linux-x86_64 want=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+    wgpu=wgpu-linux-x86_64-release.zip wgpu_want=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
+  Darwin-arm64) kind=macos-arm64 want=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 ;;
+  *) echo "No Blood $version for $(uname -s) $(uname -m)" >&2; exit 1 ;;
+esac
+
+mkdir -p .deps
+tmp="$(mktemp -d "$PWD/.deps/tmp.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+
+compiler=".deps/blood/$version/$kind"
+if [ ! -x "$compiler/blood" ]; then
+  download "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$kind.tar.gz" "$want" "$tmp/blood.tar.gz"
+  mkdir -p "$tmp/compiler" "$(dirname "$compiler")"
+  tar -xzf "$tmp/blood.tar.gz" -C "$tmp/compiler"
+  mv "$tmp/compiler" "$compiler"
+fi
+
+if [ -n "$wgpu" ] && [ ! -d .deps/wgpu ]; then
+  download "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/$wgpu" "$wgpu_want" "$tmp/wgpu.zip"
+  mkdir "$tmp/wgpu"
+  unzip -q "$tmp/wgpu.zip" -d "$tmp/wgpu"
+  mv "$tmp/wgpu" .deps/wgpu
+fi
+
+# `git --git-dir=.deps/blood-src.git` sees pkg/ with the patches staged, so its `diff` shows only new edits.
+src="git --git-dir=.deps/blood-src.git"
+folders='/pkg/ui/ /pkg/abi/ /pkg/image/ /pkg/verify/ !/pkg/abi/export_tests/ !/pkg/image/cabi/'
+stamp="$commit $folders $(cat patches/blood-ui/*.patch 2>/dev/null | sha256_print | cut -d' ' -f1)"
+if [ ! -d pkg ] || [ "$(cat .deps/blood-src.git/stamp 2>/dev/null)" != "$stamp" ]; then
+  if [ -d pkg ] && [ -d .deps/blood-src.git ] && ! $src diff --quiet -- pkg; then
+    echo "pkg/ has edits that no patch holds. Save them as a patch first (docs/changing-ui.md)." >&2
+    exit 1
+  fi
+  rm -rf pkg .deps/blood-src.git
+  git init -q --bare .deps/blood-src.git
+  $src config core.bare false
+  $src config core.worktree ../..
+  $src remote add origin https://github.com/anomalyco/blood
+  # shellcheck disable=SC2086 # one word for each folder
+  $src sparse-checkout set --no-cone $folders
+  $src fetch -q --depth 1 --filter=blob:none origin "$commit"
+  $src checkout -q --detach "$commit"
+  [ "$($src rev-parse HEAD)" = "$commit" ] || { echo "Blood's sources are not $commit" >&2; exit 1; }
+  for patch in patches/blood-ui/*.patch; do
+    [ -e "$patch" ] || continue
+    $src apply --index "$patch"
+  done
+  echo "$stamp" > .deps/blood-src.git/stamp
+fi
+
+echo "$PWD/$compiler"

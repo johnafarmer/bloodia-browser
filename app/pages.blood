@@ -1,0 +1,191 @@
+/// Which pages the engine really has and shows, next to what the model wants. The model decides at once; the engine opens
+/// pages later. This holds operations back until they can be carried out.
+namespace app
+
+/// One window as it is on the screen.
+struct Screen {
+    id: WindowId
+    width: f32
+    height: f32
+    ready: bool = false
+    chrome: Chrome = Chrome {}
+    /// The page the engine shows here.
+    shown: Option<PageId> = .None
+    /// The page to show as soon as it is open. Until then the old one stays.
+    next: Option<PageId> = .None
+    pictures: Vec<Picture> = []
+}
+
+@derive(Copy, Eq)
+enum Stage {
+    /// Its window is not ready.
+    Held
+    Asked
+    Open
+}
+
+/// A page the engine has or is asked for.
+struct Live {
+    page: PageId
+    window: WindowId
+    stage: Stage = .Held
+    /// Operations for when the page is open, or `Open` itself while the page is held.
+    waits: Vec<PageOp>
+    /// The tab is gone. The page closes once its window shows the next one.
+    closing: bool = false
+}
+
+fn Browser.screen(b: Browser, window: WindowId) -> Option<u64> { b.screens.find_index { s => s.id == window } }
+
+fn Browser.live(b: Browser, page: PageId) -> Option<u64> { b.pages.find_index { p => p.page == page } }
+
+/// Turns what the model asks into what the engine can do now. A window goes after its pages.
+fn Browser.carry(mut b: Browser, move ops: Vec<PageOp>) {
+    let gone: Vec<WindowId> = []
+    for op in move ops {
+        match op {
+            .OpenWindow { window } => {
+                let place = if b.model.window(window) is .Some(w) { w.place } else { WindowPlace {} }
+                b.screens.push(Screen { id: window, width: place.width.to_f32(), height: place.height.to_f32() })
+                b.out.push(.Page { op: op.clone() })
+            }
+            .CloseWindow { window } => gone.push(window)
+            .Open { page, window, .. } => {
+                b.pages.push(Live { page, window, waits: [op.clone()] })
+                if b.screen(window) is .Some(s) { if b.screens[s].ready { b.ask_for(window) } }
+            }
+            .Load { page, .. } | .Mute { page, .. } => {
+                let .Some(p) = b.live(page) else { continue }
+                if b.pages[p].stage == .Open { b.out.push(.Page { op: op.clone() }) } else { b.pages[p].waits.push(op.clone()) }
+            }
+            .Show { window, page } => {
+                let .Some(s) = b.screen(window) else { continue }
+                b.screens[s].next = .Some(page)
+                b.settle(window)
+            }
+            .Hide { page } => {
+                let .Some(p) = b.live(page) else { continue }
+                b.stop_wanting(page)
+                b.settle(b.pages[p].window)
+            }
+            .Close { page } => b.close_live(page)
+        }
+    }
+    for window in gone {
+        b.screens.retain { s => s.id != window }
+        // One the engine is still opening is closed when it is there.
+        b.pages.retain { p => p.window != window || p.stage == .Asked }
+        if b.focus == .Some(window) { b.focus = .None }
+        b.out.push(.Page { op: .CloseWindow { window } })
+        if b.model.windows.is_empty() { b.out.push(.Quit) }
+    }
+}
+
+priv fn Browser.stop_wanting(mut b: Browser, page: PageId) {
+    for s in mut b.screens { if s.next == .Some(page) { s.next = .None } }
+}
+
+priv fn Browser.close_live(mut b: Browser, page: PageId) {
+    let .Some(p) = b.live(page) else { return }
+    let window = b.pages[p].window
+    b.stop_wanting(page)
+    b.pages[p].closing = true
+    b.settle(window)
+    let .Some(at) = b.live(page) else { return }
+    let on_screen = (b.screens.find_index { s => s.shown == .Some(page) }).is_some()
+    match b.pages[at].stage {
+        .Held => { let _ = b.pages.try_remove(at) }
+        // It is closed when the engine says it is there.
+        .Asked => {}
+        .Open => if !on_screen { b.end(page) }
+    }
+}
+
+priv fn Browser.end(mut b: Browser, page: PageId) {
+    b.pages.retain { p => p.page != page }
+    b.out.push(.Page { op: .Close { page } })
+}
+
+/// Has the window show the page it should, if that page is there. The new page comes first and the old one goes after.
+priv fn Browser.settle(mut b: Browser, window: WindowId) {
+    let .Some(s) = b.screen(window) else { return }
+    let want = b.screens[s].next
+    if want is .Some(page) {
+        let .Some(p) = b.live(page) else { return }
+        if b.pages[p].stage != .Open { return }
+    }
+    let had = b.screens[s].shown
+    if want == had { return }
+    b.screens[s].shown = want
+    if want is .Some(page) { b.out.push(.Page { op: .Show { window, page } }) }
+    b.give_keyboard(window)
+    let .Some(old) = had else { return }
+    b.out.push(.Page { op: .Hide { page: old } })
+    if b.live(old) is .Some(p) { if b.pages[p].closing { b.end(old) } }
+}
+
+/// Puts the keyboard where it belongs in this window, if the person is in it.
+fn Browser.give_keyboard(mut b: Browser, window: WindowId) {
+    let .Some(s) = b.screen(window) else { return }
+    if b.focus != .Some(window) || !b.screens[s].ready || b.screens[s].chrome.pressed { return }
+    let op = if b.screens[s].shown is .Some(page) && !b.screens[s].chrome.holds_keyboard() { EngineOp.FocusPage { window, page } } else { EngineOp.FocusWindow { window } }
+    // Asking twice in one turn would only make the keyboard jump.
+    let i = b.out.len()
+    while i > 0 {
+        i -= 1
+        let last = match b.out[i] { .FocusPage { window: w, .. } | .FocusWindow { window: w } => w == window, _ => false }
+        if last { if b.out[i] == op { return }; break }
+    }
+    b.out.push(move op)
+}
+
+/// Takes the keyboard back when the page that had it is gone and none took its place.
+fn Browser.keep_keyboard(mut b: Browser, window: WindowId) {
+    if b.screen(window) is .Some(s) { if b.screens[s].shown == .None { b.give_keyboard(window) } }
+}
+
+/// Asks the engine for the pages that waited for this window.
+fn Browser.ask_for(mut b: Browser, window: WindowId) {
+    for p in mut b.pages {
+        if p.window != window || p.stage != .Held { continue }
+        p.stage = .Asked
+        if p.waits.try_remove(0) is .Some(open) { b.out.push(.Page { op: open }) }
+    }
+}
+
+fn Browser.page_opened(mut b: Browser, page: PageId) {
+    let .Some(p) = b.live(page) else { return }
+    if b.pages[p].stage != .Asked { return }
+    b.pages[p].stage = .Open
+    let waits = std.mem.take(mut b.pages[p].waits)
+    if b.pages[p].closing { return b.end(page) }
+    for op in waits { b.out.push(.Page { op: op.clone() }) }
+    b.settle(b.pages[p].window)
+}
+
+/// The engine does not have the page any more, or never made it.
+fn Browser.forget_page(mut b: Browser, page: PageId) {
+    let .Some(p) = b.live(page) else { return }
+    let window = b.pages[p].window
+    let _ = b.pages.try_remove(p)
+    for s in mut b.screens { if s.shown == .Some(page) { s.shown = .None } }
+    b.stop_wanting(page)
+    b.settle(window)
+}
+
+fn Browser.is_open(b: Browser, page: PageId) -> bool {
+    if b.live(page) is .Some(p) { b.pages[p].stage == .Open } else { false }
+}
+
+/// A press may still become a drag, or the selected page may still be opening.
+pub fn Browser.keyboard_pending(b: Browser, window: WindowId, shown: Option<PageId>) -> bool {
+    let .Some(s) = b.screen(window) else { return false }
+    let screen: view Screen = b.screens[s]
+    !screen.chrome.holds_keyboard() && (screen.chrome.pressed || screen.next != shown)
+}
+
+/// Where a page key belongs once a press or a page switch is complete.
+pub fn Browser.keyboard_page(b: Browser, window: WindowId) -> Option<PageId> {
+    let .Some(s) = b.screen(window) else { return .None }
+    if b.screens[s].chrome.holds_keyboard() { .None } else { b.screens[s].next }
+}

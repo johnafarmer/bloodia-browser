@@ -1,0 +1,304 @@
+/// What the command bar lists for a text. The rows are ranked as Ardia 0.2.53 ranks them
+/// (`crates/ardia-omnibox/src/suggest.rs`). Everything comes from the records passed in: typing sends nothing anywhere.
+/// Ported from Rust and changed. Apache-2.0, see NOTICE.
+namespace app
+
+pub const MAX_SUGGESTIONS: u64 = 8
+
+pub struct OpenTab {
+    pub id: u64
+    pub title: str
+    /// Empty for a tab that has no page yet.
+    pub url: str
+}
+
+/// What the command bar asks for.
+pub struct Asked {
+    pub typed: str
+    /// Whether the last change only took text away, or put in more than one character at once, as pasting does. Then
+    /// nothing is completed, and Enter searches unless the text is an address.
+    pub no_completion: bool = false
+    /// The tab on screen. It is never offered as one to switch to.
+    pub current: Option<u64> = .None
+    pub now: u64
+}
+
+/// Titles come from pages. They are text to show, never to trust.
+@derive(Eq, Show)
+pub enum Suggestion {
+    /// "Switch to tab".
+    Tab { id: u64, title: str, url: str }
+    /// `title` is empty for an address that is not in the history.
+    Page { title: str, url: str }
+    Search { text: str, url: str }
+}
+
+@derive(Eq, Show)
+pub struct Suggestions {
+    /// Enter takes the first row, unless another one is selected.
+    pub rows: Vec<Suggestion>
+    /// What to add, selected, after the typed text. It leads to the first row.
+    pub completion: str
+}
+
+/// `tabs` are the window's, the latest used first: that is their order while nothing is typed. `history` may have any
+/// order, and goes fastest with the latest visit last, as `History.pages` is. It is read where it is, never copied.
+pub fn suggest(asked: Asked, tabs: [OpenTab], history: [Visited]) -> Suggestions {
+    let text: str = trimmed(asked.typed).to_owned()
+    if text.is_empty() { return Suggestions { rows: recent(asked, tabs, history), completion: "" } }
+    let search = search_row(text)
+    let meant = destination(text)
+    let query = Query.new(text[after_web_scheme(text)..])
+    if text.starts_with("?") || query.words.is_empty() {
+        return Suggestions { rows: if meant is .Some(.Search { text: words }) { [search_row(words)] } else { [] }, completion: "" }
+    }
+    let one_word = query.words.len() == 1
+    // A blank after the only word ends it.
+    let verbatim = asked.no_completion || (one_word && !asked.typed.ends_with(text))
+    let found = rank(asked, query, verbatim, tabs, history)
+
+    let rows: Vec<Suggestion> = []
+    let completion = ""
+    if found.completed is .Some(entry) {
+        let (whole, url) = query.complete(history[entry.at].address)
+        let first = tab_showing(url, asked, tabs)
+        if first is .None {
+            // An open tab of the same site, or one that fits better, goes first. Nothing is completed then, so the bar
+            // never names a page that Enter does not open.
+            for tab in found.tabs {
+                let same_site = origin(tabs[tab.at].url) == origin(url)
+                let instead = if same_site { is_site(url) } else { tab.fit >= entry.fit && tab.score > entry.score }
+                if tab.fit >= STRONG_FIT && instead {
+                    rows.push(tab_row(tabs[tab.at]))
+                    break
+                }
+            }
+        }
+        if rows.is_empty() { completion = whole[query.text.len()..].clone() }
+        rows.push(if first is .Some(i) { tab_row(tabs[i]) } else { page_row(url, history) })
+    } else if meant is .Some(.Address { url: typed }) {
+        let url = normal(typed)
+        rows.push(if tab_showing(url, asked, tabs) is .Some(i) { tab_row(tabs[i]) } else { page_row(url, history) })
+    } else if found.best is .Some(best) && best.leads {
+        let hit = if !best.is_tab && !found.tabs.is_empty() && found.tabs[0].leads && found.tabs[0].fit >= best.fit { found.tabs[0] } else { best }
+        rows.push(hit.row(tabs, history))
+    } else if !found.tabs.is_empty() && found.tabs[0].leads {
+        // A page used more, that fits too little to lead, does not keep the tab from it.
+        rows.push(tab_row(tabs[found.tabs[0].at]))
+    }
+    rows.push(move search)
+
+    // The best three, then open tabs that fit as well as the third, then the rest.
+    for i in 0..std.num.min(found.listed.len(), LEADING_PAGES) { add(mut rows, found.listed[i].row(tabs, history)) }
+    let bar = if found.listed.len() >= LEADING_PAGES { found.listed[LEADING_PAGES - 1].fit } else { 0.0 }
+    let more = LEADING_ROWS - std.num.min(found.listed.len(), LEADING_PAGES)
+    for tab in found.tabs { if more > 0 && tab.fit >= bar && add(mut rows, tab.row(tabs, history)) { more -= 1 } }
+    for hit in found.listed { add(mut rows, hit.row(tabs, history)) }
+    rows.truncate(MAX_SUGGESTIONS)
+    Suggestions { rows, completion }
+}
+
+/// Open tabs, then the latest pages.
+priv fn recent(asked: Asked, tabs: [OpenTab], history: [Visited]) -> Vec<Suggestion> {
+    let rows: Vec<Suggestion> = []
+    let current = asked.current_url(tabs)
+    for tab in tabs {
+        if rows.len() == MAX_SUGGESTIONS { return rows }
+        if !tab.url.is_empty() && asked.current != .Some(tab.id) { add(mut rows, tab_row(tab)) }
+    }
+    let latest: Vec<Hit> = []
+    for back in 0..history.len() {
+        let i = history.len() - 1 - back
+        let entry = history[i]
+        if after_web_scheme(entry.address) == 0 || page_key(entry.address) == page_key(current) { continue }
+        let hit = Hit { is_tab: false, at: i, place: entry.last.to_f64() }
+        put_page(mut latest, hit, MAX_SUGGESTIONS, tabs, history)
+    }
+    for hit in latest { add(mut rows, hit.row(tabs, history)) }
+    rows.truncate(MAX_SUGGESTIONS)
+    rows
+}
+
+priv fn Asked.current_url(a: Asked, tabs: [OpenTab]) -> str {
+    for tab in tabs { if a.current == .Some(tab.id) { return tab.url.clone() } }
+    ""
+}
+
+priv const STRONG_FIT: f64 = 40.0
+priv const ADDRESS_START: f64 = 100.0
+priv const LEADING_PAGES: u64 = 3
+priv const LEADING_ROWS: u64 = 5
+
+/// An open tab or a page of the history, with how well it fits the text.
+@derive(Copy)
+priv struct Hit {
+    is_tab: bool
+    /// In `tabs` or `history`.
+    at: u64
+    /// How well the text matches, without how often or how lately the page was seen.
+    fit: f64 = 0.0
+    /// Decides the first row.
+    score: f64 = 0.0
+    /// Decides the order of the list.
+    place: f64 = 0.0
+    /// Whether it may be the first row.
+    leads: bool = false
+}
+
+priv struct Found {
+    completed: Option<Hit> = .None
+    best: Option<Hit> = .None
+    tabs: Vec<Hit> = []
+    listed: Vec<Hit> = []
+}
+
+@derive(Copy)
+priv struct Use { fit: f64, count: u64 = 0, last_visit: u64 = 0 }
+
+/// A logarithm for each page is most of the time a list takes, so those of small counts are worked out once.
+priv const COMMON_COUNTS: u64 = 64
+
+priv fn visit_log(count: u64) -> f64 { std.f64.log2(1.0 + count.to_f64()) }
+
+priv fn rank(asked: Asked, query: Query, verbatim: bool, tabs: [OpenTab], history: [Visited]) -> Found {
+    let found = Found {}
+    let current = asked.current_url(tabs)
+    let here: view str = page_key(current)
+    let completing = !verbatim && query.words.len() == 1
+    // One tab stands for all that show the same page.
+    let tab_of: Map<str, u64> = Map.new()
+    let uses: Vec<Use> = []
+    for i in 0..tabs.len() {
+        let tab = tabs[i]
+        uses.push(Use { fit: 0.0 })
+        if tab.url.is_empty() || asked.current == .Some(tab.id) || tab_of.contains_str(page_key(tab.url)) { continue }
+        tab_of.insert(page_key(tab.url).to_owned(), i)
+        uses[i].fit = query.fit(tab.url, tab.title)
+    }
+    let logs = Vec.with_capacity<f64>(COMMON_COUNTS)
+    for count in 0..COMMON_COUNTS { logs.push(visit_log(count)) }
+    for back in 0..history.len() {
+        let i = history.len() - 1 - back
+        let entry = history[i]
+        let fit = query.fit(entry.address, entry.title)
+        if fit == 0.0 || after_web_scheme(entry.address) == 0 { continue }
+        let key: view str = page_key(entry.address)
+        let is_here = !here.is_empty() && key == here
+        let hit = Hit { is_tab: false, at: i }.weigh(Use { fit, count: entry.count, last_visit: entry.last }, logs, asked.now, is_here)
+        if completing && fit >= ADDRESS_START && hit.beats(found.completed) && query.completes(entry.address) { found.completed = .Some(hit) }
+        if tab_of.get_view_str(key) is .Some(t) {
+            let used = uses[t]
+            uses[t] = Use {
+                fit: std.num.max(used.fit, fit), count: used.count + entry.count
+                last_visit: std.num.max(used.last_visit, entry.last)
+            }
+            continue
+        }
+        if fit >= STRONG_FIT { hit.leads = !verbatim || query.names(entry.address) }
+        if hit.beats(found.best) { found.best = .Some(hit) }
+        put_page(mut found.listed, hit, MAX_SUGGESTIONS + 1, tabs, history)
+    }
+    for i in 0..tabs.len() {
+        if uses[i].fit == 0.0 { continue }
+        let hit = Hit { is_tab: true, at: i }.weigh(uses[i], logs, asked.now, false)
+        hit.leads = hit.fit >= STRONG_FIT && (!verbatim || query.names(tabs[i].url))
+        if hit.leads && hit.beats(found.best) { found.best = .Some(hit) }
+        put(mut found.tabs, hit, tabs.len()) { a, b => a.fit > b.fit || (a.fit == b.fit && a.score > b.score) }
+        put_page(mut found.listed, hit, MAX_SUGGESTIONS + 1, tabs, history)
+    }
+    found
+}
+
+priv const DAY: f64 = 86400000.0
+priv const OPEN_TAB_BONUS: f64 = 6.0
+priv const CURRENT_PAGE_LOSS: f64 = 80.0
+
+priv fn Hit.weigh(h: Hit, use: Use, logs: [f64], now: u64, is_here: bool) -> Hit {
+    // An open tab is in use now. A visit without a time counts as ten days old.
+    let days = if h.is_tab { 0.0 } else if use.last_visit == 0 { 10.0 } else { (now - std.num.min(now, use.last_visit)).to_f64() / DAY }
+    let visits = if use.count < logs.len { logs[use.count] } else { visit_log(use.count) }
+    let score = use.fit + visits * 8.0 - std.num.min(days, 30.0)
+    let weight = 0.5 + (std.num.min(use.count.to_f64(), 10.0) + visits / 8.0) * recency(days)
+    if h.is_tab {
+        score += OPEN_TAB_BONUS
+        weight += 0.75
+    }
+    if is_here {
+        score -= CURRENT_PAGE_LOSS
+        weight = 0.0
+    }
+    Hit { fit: use.fit, score, place: (120.0 + use.fit) * weight, ..h }
+}
+
+/// How much a visit still counts after some days, from 1 down to 0.1.
+priv fn recency(days: f64) -> f64 {
+    if days <= 4.0 { 1.0 }
+    else if days <= 14.0 { 1.0 - (days - 4.0) * 0.03 }
+    else if days <= 31.0 { 0.7 - (days - 14.0) * (0.2 / 17.0) }
+    else if days <= 90.0 { 0.5 - (days - 31.0) * (0.3 / 59.0) }
+    else if days <= 365.0 { 0.2 - (days - 90.0) * (0.1 / 275.0) }
+    else { 0.1 }
+}
+
+priv fn Hit.beats(h: Hit, other: Option<Hit>) -> bool { if other is .Some(o) { h.score > o.score } else { true } }
+
+priv fn Hit.url(h: Hit, tabs: [OpenTab], history: [Visited]) -> view str {
+    if h.is_tab { tabs[h.at].url } else { history[h.at].address }
+}
+
+priv fn Hit.row(h: Hit, tabs: [OpenTab], history: [Visited]) -> Suggestion {
+    if h.is_tab { return tab_row(tabs[h.at]) }
+    let entry = history[h.at]
+    .Page { title: entry.title.clone(), url: entry.address.clone() }
+}
+
+/// Puts `hit` in its place among the best `limit`. Of two that are equal, the one already there stays ahead.
+priv fn put(mut hits: Vec<Hit>, hit: Hit, limit: u64, before: (Hit, Hit) -> bool) {
+    let i = hits.len()
+    while i > 0 && before(hit, hits[i - 1]) { i -= 1 }
+    if i >= limit { return }
+    hits.insert(i, hit) ?? ()
+    hits.truncate(limit)
+}
+
+/// `put` by place, with each page once: links into one page differ only after their `#`.
+priv fn put_page(mut hits: Vec<Hit>, hit: Hit, limit: u64, tabs: [OpenTab], history: [Visited]) {
+    if hits.len() == limit && hit.place <= hits[limit - 1].place { return }
+    let key: view str = page_key(hit.url(tabs, history))
+    for i in 0..hits.len() {
+        if page_key(hits[i].url(tabs, history)) != key { continue }
+        if hit.place <= hits[i].place { return }
+        let _ = hits.remove(i) ?? hit
+        break
+    }
+    put(mut hits, hit, limit) { a, b => a.place > b.place }
+}
+
+priv fn tab_row(tab: OpenTab) -> Suggestion { .Tab { id: tab.id, title: tab.title.clone(), url: tab.url.clone() } }
+priv fn search_row(text: str) -> Suggestion { .Search { text: text.clone(), url: search_url(text) } }
+
+priv fn page_row(url: str, history: [Visited]) -> Suggestion {
+    for entry in history { if entry.address == url { return .Page { title: entry.title.clone(), url: url.clone() } } }
+    .Page { title: "", url: url.clone() }
+}
+
+/// Adds a row that is not there yet.
+priv fn add(mut rows: Vec<Suggestion>, move row: Suggestion) -> bool {
+    for other in rows {
+        let same = match (other, row) {
+            (.Tab { id: a, .. }, .Tab { id: b, .. }) => a == b
+            (.Page { url: a, .. }, .Page { url: b, .. }) => a == b
+            (.Tab { url: a, .. }, .Page { url: b, .. }) => page_key(a) == page_key(b)
+            _ => false
+        }
+        if same { return false }
+    }
+    rows.push(move row)
+    true
+}
+
+/// The tab, other than the one on screen, that shows exactly this address.
+priv fn tab_showing(url: str, asked: Asked, tabs: [OpenTab]) -> Option<u64> {
+    for i in 0..tabs.len() { if asked.current != .Some(tabs[i].id) && normal(tabs[i].url) == url { return .Some(i) } }
+    .None
+}

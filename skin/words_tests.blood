@@ -1,0 +1,24 @@
+namespace skin
+
+test "a title becomes one line" {
+    assert one_line("  Trains\r\n\tto \u{2028} Wivenhoe ") == "Trains to Wivenhoe"
+    assert one_line("") == ""
+    assert one_line("\n\n") == ""
+}
+
+test "no control or reordering character is left" {
+    assert one_line("a\u{202e}gpj.exe\u{2066}b\u{200f}") == "agpj.exeb"
+    assert one_line("a\u{0}b\u{1b}[31mc\u{7f}\u{9b}") == "ab[31mc"
+    assert one_line("a\u{200b}\u{feff}\u{ad}b") == "ab"
+}
+
+test "other scripts and joined emoji stay whole" {
+    assert one_line("עברית 日本語") == "עברית 日本語"
+    assert one_line("👩‍💻 می‌خواهم") == "👩‍💻 می‌خواهم"
+}
+
+test "a huge title is cut" {
+    let long = std.bytes.Bytes.new()
+    for _ in 0..5000 { long.push_str("é") }
+    assert one_line(long.to_str() ?? "").len() == MOST_CHARS * 2
+}

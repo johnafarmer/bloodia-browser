@@ -1,0 +1,85 @@
+#!/bin/sh
+# Fetches what is missing, builds Bloodia and starts it: tools/run [URL]
+# On Linux BLOODIA_PROFILE names the profile folder. Without it, each run gets a fresh one that is removed at the end.
+set -eu
+cd "$(dirname "$0")/.."
+
+system="$(uname -s)"
+case "$system" in
+  Darwin) ;;
+  Linux)
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "${XDG_SESSION_TYPE:-}" != x11 ]; then
+      platform=wayland
+      unset DISPLAY
+    elif [ -n "${DISPLAY:-}" ]; then
+      platform=x11
+      unset WAYLAND_DISPLAY
+    else
+      echo "Bloodia needs a Wayland or X11 display" >&2
+      exit 1
+    fi ;;
+  *) echo "Bloodia does not run on $system yet" >&2; exit 1 ;;
+esac
+
+blood="$(tools/get-blood)"
+engine="$(tools/get-engine)"
+[ $# -eq 0 ] || export BLOODIA_URL="$1"
+
+if [ "$system" = Darwin ]; then
+  # The helpers live inside the signed framework, relative to the app executable.
+  contents="$PWD/build/Bloodia.app/Contents"
+  mkdir -p "$contents/MacOS"
+  cp mac/Info.plist "$contents/Info.plist"
+  ditto "$engine" "$contents/Frameworks"
+  mkdir -p "$contents/Resources/look"
+  cp -R look/fonts look/assets "$contents/Resources/look/"
+  "$blood/blood" build mac.main --dev -o "$contents/MacOS/Bloodia"
+
+  profile="$(mktemp -d)"
+  trap 'rm -rf "$profile"' EXIT
+  ARDIA_DATA_DIR="$profile" "$contents/MacOS/Bloodia" --user-data-dir="$profile/Chromium" \
+    --profile-directory=Default --no-first-run --no-default-browser-check --use-mock-keychain \
+    --disable-sync --disable-background-networking
+  exit
+fi
+
+# The engine loads libardia_app.so from its own folder, which it finds through its real path. So Bloodia gets a folder of
+# hard links to the engine's files with its own library in place, and the download itself stays as it came.
+app=build/app
+rm -rf "$app"
+mkdir -p "$app"
+BLOOD_CC="$PWD/tools/clang" "$blood/blood" build linux --emit cdylib -o "$app/libardia_app.so"
+for file in "$engine"/*; do
+  name="$(basename "$file")"
+  [ -e "$app/$name" ] || cp -al "$file" "$app/$name"
+done
+
+# The library reads its font, pictures and icon from beside itself.
+mkdir -p "$app/look"
+cp -R look/fonts look/assets "$app/look/"
+cp icons/linux/hicolor/128x128/apps/bloodia.png "$app/icon.png"
+
+profile="${BLOODIA_PROFILE:-}"
+store=''
+if [ -z "$profile" ]; then
+  # A profile that is thrown away has no secrets worth asking the desktop's keyring for.
+  store=--password-store=basic
+  profile="$(mktemp -d)"
+  trap 'rm -rf "$profile"' EXIT
+fi
+# Crash dumps go with the profile, not to ~/.config.
+export BREAKPAD_DUMP_LOCATION="$profile/Crash Reports"
+# Without this the engine uses the folder of an installed Ardia.
+export ARDIA_DATA_DIR="$profile"
+# Bloodia cannot ask the person yet, so the engine refuses what a page needs permission for (linux/refuse.blood).
+set -- "--ozone-platform=$platform" "--user-data-dir=$profile/Chromium" --no-first-run --deny-permission-prompts $store
+if [ "$platform" = wayland ]; then
+  # Chromium's Wayland thread reads for both clients, including during Vulkan presentation.
+  set -- --ardia-shared-wayland-display "$@"
+fi
+# The engine reads this before it loads Bloodia, and without it a page could put a file in the downloads folder.
+BLOOD_CC="$PWD/tools/clang" "$blood/blood" build store.prepare.main -o build/prepare
+build/prepare "$profile"
+status=0
+"$app/ardia" "$@" || status=$?
+exit "$status"

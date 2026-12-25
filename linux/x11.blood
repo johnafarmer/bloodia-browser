@@ -1,0 +1,230 @@
+/// The engine places the X11 child. Blood paints the window behind it, including any panels cut out of that child.
+namespace linux
+
+fn show_args(page: app.PageId, frame: app.PageFrame, areas: Vec<app.PageFrame>) -> str {
+    let args = "{\"key\":\"${page_key(page)}\",\"visible\":true,\"unit\":\"px\",${bounds(frame)}"
+    if !areas.is_empty() {
+        let holes: Vec<Vec<f32>> = []
+        for f in areas { holes.push([f.x, f.y, f.width, f.height]) }
+        args.push(",\"holes\":${std.json.encode<Vec<Vec<f32>>>(holes)}")
+    }
+    args.push("}")
+    args
+}
+
+/// Chromium's KeyEventDict uses Windows virtual keys on Linux, and the Mac's modifier bits.
+priv fn key_name(code: u64) -> str {
+    if code >= 65 && code <= 90 { return std.text.from_utf8([(code + 32).to_u8()]) ?? "" }
+    if code >= 48 && code <= 57 { return std.text.from_utf8([code.to_u8()]) ?? "" }
+    if code >= 112 && code <= 135 { return "F${code - 111}" }
+    match code {
+        8 => "Backspace"
+        9 => "Tab"
+        13 => "Enter"
+        27 => "Escape"
+        32 => "Space"
+        33 => "PageUp"
+        34 => "PageDown"
+        35 => "End"
+        36 => "Home"
+        37 => "Left"
+        38 => "Up"
+        39 => "Right"
+        40 => "Down"
+        46 => "Delete"
+        187 => "="
+        188 => ","
+        189 => "-"
+        190 => "."
+        191 => "/"
+        219 => "["
+        221 => "]"
+        _ => ""
+    }
+}
+
+/// A key press the engine asks about.
+@derive(Eq, Show)
+struct KeyQuestion {
+    /// The engine's name for the window.
+    parent: u64
+    chord: app.Chord
+    /// The page saw the key and left it alone. Otherwise it is about to get it.
+    leftover: bool
+}
+
+fn key_question(text: str) -> Option<KeyQuestion> fails { std.json.Bad } {
+    let q = std.json.Cursor.new(text)
+    let question = q.field("question")?.as_str()?
+    if question != "preHandleKey" && question != "handleKey" { return .None }
+    let event = q.field("event")?
+    if event.field("kind")?.as_str()? != "down" { return .None }
+    let code = event.field("keyCode")?.as_u64()?
+    let mods = event.field("modifiers")?.as_u64()?
+    let key = key_name(code)
+    if key.is_empty() { return .None }
+    let parent = std.num.parse_u64(q.str_or("window", "")?) ?? 0
+    .Some(KeyQuestion { parent, leftover: question == "handleKey", chord: app.Chord {
+        key: move key, shift: (mods & (1 << 17)) != 0, ctrl: (mods & (1 << 18)) != 0
+        alt: (mods & (1 << 19)) != 0, cmd: (mods & (1 << 20)) != 0
+    } })
+}
+
+/// Whether Bloodia's controls have the keyboard rather than the page.
+@derive(Copy)
+struct X11 {
+    controls: bool = true
+    /// The pointer moved onto the controls. Xfwm may still be replaying a click there.
+    over_controls: bool = false
+    press_until: u64 = 0
+    /// The page that was last given the keyboard, until the controls take it.
+    page: Option<app.PageId> = .None
+    /// How long the held key waits for the page to have the keyboard.
+    until: Option<u64> = .None
+}
+
+/// Every key on the desktop waits meanwhile, so a page that never takes the keyboard cannot hold them for long. It is less
+/// than the 660 ms after which X itself starts to repeat the key.
+const PAGE_WAIT_MS: u64 = 400
+
+/// The time for deadlines of held keys. The person's clock may be set back, and the keyboard would stay held meanwhile.
+fn steady_ms() -> u64 needs { ui.WindowHost } { ui.WindowHost.now_ns() / 1000000 }
+
+fn X11.input(mut x: X11, host: u64, window: app.WindowId, e: ui.engine.HostEvent, mut seen: Vec<app.Event>) needs { ui.NativeWindowHost } {
+    if e.kind == ui.engine.EV_MOVE { x.over_controls = e.a >= 0 && e.b >= 0 }
+    if e.kind == ui.engine.EV_DOWN {
+        x.over_controls = false
+        x.press_until = 0
+        x.controls = true
+        x.page = .None
+        let _ = ui.NativeWindowHost.take_keyboard(host)
+    }
+    if e.kind == ui.engine.EV_FOCUS { seen.push(.WindowFocused { window }) }
+    if e.kind == ui.engine.EV_BLUR && e.a == 1 {
+        x.controls = false
+        x.page = .None
+        seen.push(.PagePressed { window })
+    }
+}
+
+/// X11 holds the keyboard at each press, so everything before it is dealt with. The key is a shortcut or goes to what has the
+/// keyboard now. Returns whether there may be more to read.
+fn resume_x11(handle: u64, window: app.WindowId) -> bool needs { Live } {
+    if !is_x11(handle) || !key_waits(handle, window) { return false }
+    let .Some(w) = window_of(handle, window) else { return false }
+    if w.waiting { return false }
+    let x = x11_of(handle, window)
+    let now = steady_ms()
+    if !x.controls {
+        // Bloodia looks first. Chromium asks about a shortcut later, when the next key may be on its way already.
+        let chord = held_chord(w.host)
+        let takes = std.hot.with_box<App, bool>(handle) { a => a.browser.takes_key(window, chord) }
+        if takes {
+            // Move focus before releasing this press. Release it before the engine can unmap the child and
+            // end the grab itself, or our ungrab can silently release the following press instead.
+            set_inside(handle, true)
+            handle_events(handle, [app.Event.KeyPressed { window, chord }])
+            set_inside(handle, false)
+            let _ = ui.NativeWindowHost.resume_keyboard(w.host, 0)
+            flush(handle)
+            return true
+        }
+        // The window manager handles a mouse press before replaying it to us. The keyboard
+        // is independent: a key can arrive first. Yield once to that replay over the sidebar.
+        if x.over_controls && x.press_until == 0 {
+            with_window(handle, window, { mut w => w.x11.press_until = now + FRAME_US / 1000 })
+            let _ = table_of(handle).post_task(FRAME_US, Callbacks.turn(), handle)
+            return false
+        }
+        if now < x.press_until { return false }
+        if x.press_until != 0 { with_window(handle, window, { mut w => w.x11.over_controls = false; w.x11.press_until = 0 }) }
+        let result = ui.NativeWindowHost.replay_child_key(w.host)
+        if result == 2 { return true }
+        if result == 0 {
+            with_window(handle, window, { mut w => w.x11.until = .None })
+            return true
+        }
+        // The page is still on its way. The turn that sees the keyboard leave the controls comes back here.
+        if x.until == .None {
+            with_window(handle, window, { mut w => w.x11.until = .Some(now + PAGE_WAIT_MS) })
+            let _ = table_of(handle).post_task(PAGE_WAIT_MS * 1000 + 500, Callbacks.turn(), handle)
+        }
+        if now < (x.until ?? (now + 1)) { return false }
+    }
+    with_window(handle, window, { mut w => w.x11.until = .None })
+    ui.NativeWindowHost.resume_keyboard(w.host, 1) != 0
+}
+
+priv fn held_chord(host: u64) -> app.Chord needs { ui.NativeWindowHost } {
+    let name = std.buf.filled<u8>(64, 0)
+    let found = {
+        let into: [u8] = std.buf.slice_mut<u8>(mut name, 0, 64)
+        ui.NativeWindowHost.held_key(host, mut into)
+    }
+    let key = std.text.from_utf8_lossy(std.buf.slice<u8>(name, 0, found & 0xff))
+    chord_of(key, (found >> 32).to_u32())
+}
+
+priv fn x11_of(handle: u64, window: app.WindowId) -> X11 {
+    std.hot.with_box<App, X11>(handle) { a => if a.window_index(window) is .Some(w) { a.windows[w].x11 } else { X11 {} } }
+}
+
+/// Whether a page's window must stay, because a key is held there.
+fn key_waits(handle: u64, window: app.WindowId) -> bool needs { ui.NativeWindowHost } {
+    if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.holds_key(w.host) != 0 } else { false }
+}
+
+/// Where the engine keeps the window of a page that was not shown yet.
+priv const PARKED: i32 = -32000
+
+/// The page comes above the one it replaces, and its keys come in order from the first one.
+fn show_x11(handle: u64, window: app.WindowId) needs { Live } {
+    let .Some(w) = window_of(handle, window) else { return }
+    ui.NativeWindowHost.replace_child(w.host, PARKED)
+    place_x11(handle, window)
+    ui.NativeWindowHost.order_child_keys(w.host)
+}
+
+/// A frame and its covers belong in one tab.show. Sending the frame alone clears every hole.
+fn place_x11(handle: u64, window: app.WindowId) needs { Live } {
+    let args = std.hot.with_box<App, Option<(u64, str)>>(handle) { a =>
+        let .Some(i) = a.window_index(window) else { return .None }
+        let (.Some(page), .Some(frame)) = (a.windows[i].shown, a.windows[i].frame) else { return .None }
+        .Some((a.windows[i].parent, show_args(page, frame, a.windows[i].covers)))
+    }
+    if args is .Some(found) { request(handle, "tab.show", found.1, found.0, .Nothing) }
+}
+
+fn focus_page_x11(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
+    if window_of(handle, window) is .Some(w) && w.closing == .Some(page) { return }
+    let had = x11_of(handle, window).page
+    with_window(handle, window, { mut w => w.x11.controls = false; w.x11.page = .Some(page) })
+    // From one page to another by way of the controls. Keys wait there, not at a page that is about to be hidden.
+    if had is .Some(p) && p != page { if window_of(handle, window) is .Some(w) { let _ = ui.NativeWindowHost.take_keyboard(w.host) } }
+    call_page(handle, page, "focus")
+}
+
+fn focus_window_x11(handle: u64, window: app.WindowId) needs { Live } {
+    with_window(handle, window, { mut w => w.x11.controls = true; w.x11.page = .None })
+    if window_of(handle, window) is .Some(w) { let _ = ui.NativeWindowHost.take_keyboard(w.host) }
+}
+
+/// The engine asks before a page gets a key, and again when the page left it alone. Answer before doing anything else. The
+/// first question matters on X11 for a shortcut that `held_chord` cannot tell, such as one on a Cyrillic keyboard.
+fn asked_about_key(handle: u64, text: str, reply: u64, context: u64) needs { Live } {
+    let .Some(q) = key_question(text) ?? .None else { return }
+    if !q.leftover && !is_x11(handle) { return }
+    let window = std.hot.with_box<App, Option<app.WindowId>>(handle) { a =>
+        let .Some(w) = a.windows.find_index { w => w.parent == q.parent } else { return .None }
+        let id = a.windows[w].id
+        let takes = if q.leftover { a.browser.takes_leftover_key(id, q.chord) } else { a.browser.takes_key(id, q.chord) }
+        if takes { .Some(id) } else { .None }
+    }
+    engine.answer(reply, context, window.is_some())
+    if window is .Some(id) {
+        set_inside(handle, true)
+        handle_events(handle, [app.Event.KeyPressed { window: id, chord: q.chord.clone() }])
+        set_inside(handle, false)
+        wake(handle)
+    }
+}

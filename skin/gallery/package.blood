@@ -1,0 +1,12 @@
+/// `skin.gallery`: draws every state of the window to a PNG, with no engine and no screen, to hold beside `look/README.md`.
+Package {
+    name: "skin.gallery"
+    entry: "skin.gallery.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "image" }
+        Dep { name: "skin", allow_ffi: true }
+        Dep { name: "skin.pictures", allow_ffi: true, caps: [.Fs] }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

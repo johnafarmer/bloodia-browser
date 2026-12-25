@@ -1,0 +1,177 @@
+namespace skin
+
+const WINDOWS: [(f32, f32); 3] = [(1000.0, 700.0), (1440.0, 960.0), (2200.0, 1300.0)]
+const SIDES: [f32; 3] = [200.0, 280.0, 400.0]
+
+fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.06 }
+
+test "the engraving lands where the mockup has it" {
+    // Left, top, width and height from the mockup, at a 280 sidebar.
+    let drawn: [(f32, f32, f32, f32); 3] = [(-8.8, 86.9, 1008.8, 631.0), (-185.2, -27.8, 1625.2, 1016.5), (-354.6, -47.5, 2217.0, 1386.7)]
+    for i in 0..3 {
+        let at = plate(WINDOWS[i].0, WINDOWS[i].1, 280.0).at
+        assert near(at.x, drawn[i].0) && near(at.y, drawn[i].1) && near(at.w, drawn[i].2) && near(at.h, drawn[i].3)
+    }
+    assert plate(1440.0, 960.0, 280.0).dusk is .None
+    assert plate(2200.0, 1300.0, 280.0).dusk is .Some(x) && near(x, 1275.3)
+}
+
+test "at every size the engraving fills the sidebar and its foot, and reaches the right edge or fades" {
+    for (w, h) in WINDOWS {
+        for side in SIDES {
+            let p = plate(w, h, side)
+            assert p.at.x <= 0.01
+            assert p.at.bottom() >= h
+            assert near(p.at.x + 454.0 * p.s, side)
+            assert near(p.at.y + 964.0 * p.s, h)
+            assert (p.at.right() >= w - 0.01) == (p.dusk is .None)
+        }
+    }
+}
+
+test "the walker shows whole over few tabs, sinks as they come, and is gone when they scroll" {
+    for (w, h) in WINDOWS {
+        for side in SIDES {
+            let s = plate(w, h, side).s
+            let few = sink(h, s, 200.0)
+            assert near(few.solid, h - 270.0 * s) && near(few.clear, h - 130.0 * s) && !few.scrolls
+            let near_foot = sink(h, s, h - 60.0)
+            assert near(near_foot.solid, h - 44.0) && !near_foot.scrolls
+            assert !sink(h, s, h - 20.0).scrolls
+            assert sink(h, s, h - 19.0).scrolls
+        }
+    }
+}
+
+test "pins take four, five or six columns, and fewer in a narrow sidebar" {
+    let want = [(1u64, 4u64), (4, 4), (5, 5), (6, 6), (12, 6)]
+    for (pins, columns) in want {
+        assert pin_columns(280.0, pins) == columns
+        assert pin_columns(400.0, pins) == columns
+        assert pin_columns(200.0, pins) == 4
+    }
+    assert pin_columns(100.0, 9) == 3
+    assert pin_rows(280.0, 0) == 0
+    assert pin_rows(280.0, 7) == 2
+    assert pin_cell(280.0, 4, 3) == ui.Rect.new(192.0, 0.0, 64.0, 36.0)
+    assert pin_cell(200.0, 7, 5) == ui.Rect.new(44.0, 36.0, 44.0, 36.0)
+}
+
+test "the sidebar's parts stack as the look page says" {
+    assert parts(.Mac, 280.0, 4) == Parts { header: 0.0, header_h: 52.0, profile: 52.0, address: 98.0, pins: 134.0, list: 170.0 }
+    assert parts(.Linux, 280.0, 0) == Parts { header: 36.0, header_h: 44.0, profile: 80.0, address: 126.0, pins: 162.0, list: 162.0 }
+}
+
+test "the new tab page's parts land where the mockup has them" {
+    let small = new_tab_shape(1000.0, 700.0, 280.0)
+    // The mockup measures from the sidebar's edge.
+    assert small.moon == ui.Rect.new(319.0, 206.0, 24.0, 24.0)
+    assert small.line == ui.Rect.new(321.0, 290.0, 292.0, 44.0) && small.rows == 348.0 && !small.hosts
+    let main = new_tab_shape(1440.0, 960.0, 280.0)
+    assert main.moon == ui.Rect.new(344.0, 164.0, 38.0, 38.0)
+    assert main.line == ui.Rect.new(346.0, 300.0, 470.0, 52.0) && main.rows == 378.0 && main.hosts
+    let large = new_tab_shape(2200.0, 1300.0, 280.0)
+    assert large.line == ui.Rect.new(369.0, 400.0, 642.0, 52.0)
+}
+
+test "the address line stays between the sidebar and the window's edge at every size" {
+    for (w, h) in WINDOWS {
+        for side in SIDES {
+            let at = new_tab_shape(w, h, side)
+            assert at.moon.x > side && at.moon.bottom() < at.line.y && at.line.right() < w
+            assert at.rows + at.row_h * 3.0 < h
+        }
+    }
+}
+
+/// How many recent pages have a place.
+fn recent_rows(w: f32, h: f32, side: f32) -> u64 {
+    let n: u64 = 0
+    while recent_row(w, h, side, n).is_some() { n += 1 }
+    n
+}
+
+test "recent pages stop above the engraving, and end beside it" {
+    assert recent_rows(1000.0, 700.0, 280.0) == 3
+    assert recent_rows(1024.0, 738.0, 280.0) == 3
+    assert recent_rows(1440.0, 960.0, 280.0) == 5
+    assert recent_rows(2200.0, 1300.0, 280.0) == 8
+    for (w, h) in WINDOWS {
+        for side in SIDES {
+            let (at, line) = (plate(w, h, side), new_tab_shape(w, h, side).line)
+            assert recent_rows(w, h, side) >= 3
+            for i in 0..recent_rows(w, h, side) {
+                let .Some(row) = recent_row(w, h, side, i) else { continue }
+                assert row.w >= RECENT_MIN && row.right() <= line.right()
+                let (x, y) = ((row.right() - at.at.x) / at.s, (row.bottom() - at.at.y) / at.s)
+                // The tree, the pillar and the arch, as they stand in the picture.
+                assert y <= 597.0 && (y <= 501.0 || x <= 861.0) && (y <= 433.0 || x <= 980.0)
+            }
+        }
+    }
+}
+
+test "the page starts one point past the sidebar and under the title bar" {
+    assert page_area(.Mac, 1440.0, 960.0, 280.0) == ui.Rect.new(281.0, 0.0, 1159.0, 960.0)
+    assert page_area(.Linux, 1000.0, 700.0, 0.0) == ui.Rect.new(5.0, 36.0, 995.0, 664.0)
+    assert page_area(.Linux, 10.0, 10.0, 280.0).w == 0.0
+}
+
+fn many(n: u64, folded: bool) -> SidebarView {
+    let rows: Vec<Row> = [.Group(GroupRow { id: 500, title: "g", folded }), .Tab(TabRow { id: 501, title: "in", in_group: true })]
+    for i in 0..n { rows.push(.Tab(TabRow { id: i, title: "t" })) }
+    SidebarView { profile: "Home", host: "", pins: [], rows }
+}
+
+test "a group's tabs sit under it with 5 more after, and folding takes them away" {
+    let open = many(1, false)
+    let l = list_shape(open.rows)
+    assert l.tops == [0.0, 37.0, 79.0]
+    assert l.folds == [37.0, 0.0, 0.0]
+    assert l.height(open.rows) == 150.0
+    let shut = many(1, true)
+    assert list_shape(shut.rows).height(shut.rows) == 113.0
+}
+
+test "the list scrolls only when it must, and to any row" {
+    assert scroll_room(.Mac, 700.0, 280.0, many(3, false)) == 0.0
+    let v = many(40, false)
+    let room = scroll_room(.Mac, 700.0, 280.0, v)
+    assert room > 0.0
+    assert scroll_to_row(.Mac, 700.0, 280.0, v, 0) == 0.0
+    assert scroll_to_row(.Mac, 700.0, 280.0, v, 41) <= room
+    assert scroll_to_row(.Mac, 700.0, 280.0, v, 41) > room - 20.0
+    // A row in view does not move the list.
+    v.scroll = 100.0
+    assert scroll_to_row(.Mac, 700.0, 280.0, v, 8) == 100.0
+}
+
+test "a tab in a folded group is shown by its group" {
+    let v = many(3, true)
+    for i in 10u64..50 { v.rows.push(.Tab(TabRow { id: i, title: "t" })) }
+    v.rows.push(.Group(GroupRow { id: 99, title: "g", folded: true }))
+    v.rows.push(.Tab(TabRow { id: 50, title: "t", in_group: true }))
+    let last = v.rows.len() - 1
+    v.scroll = 300.0
+    for (tab, header) in [(1u64, 0u64), (last, last - 1)] {
+        assert scroll_to_row(.Mac, 700.0, 280.0, v, tab) == scroll_to_row(.Mac, 700.0, 280.0, v, header)
+    }
+    assert scroll_to_row(.Mac, 700.0, 280.0, v, 1) == 0.0
+}
+
+test "a dragged tab lands before the row under its top" {
+    let v = many(3, false)
+    // The list starts at 134, its first row at 143.
+    assert row_at(.Mac, 280.0, v, 0.0) == 0
+    assert row_at(.Mac, 280.0, v, 143.0 + 37.0) == 1
+    assert row_at(.Mac, 280.0, v, 143.0 + 100.0) == 3
+    assert row_at(.Mac, 280.0, v, 690.0) == 5
+    // A folded group's tabs are not there to land among.
+    assert row_at(.Mac, 280.0, many(3, true), 143.0 + 37.0) == 2
+}
+
+test "a menu moves to stay inside the window" {
+    assert menu_area(1000.0, 700.0, ui.Rect.new(950.0, 690.0, 200.0, 100.0)) == ui.Rect.new(794.0, 594.0, 200.0, 100.0)
+    assert menu_area(1000.0, 700.0, ui.Rect.new(-5.0, 40.0, 200.0, 100.0)) == ui.Rect.new(6.0, 40.0, 200.0, 100.0)
+    assert menu_area(100.0, 50.0, ui.Rect.new(0.0, 0.0, 200.0, 100.0)) == ui.Rect.new(6.0, 6.0, 200.0, 100.0)
+}

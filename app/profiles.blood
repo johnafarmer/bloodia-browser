@@ -1,0 +1,95 @@
+/// Profiles: separate cookies, history, tabs and pins. A window shows one at a time.
+namespace app
+
+/// A profile's identity for good. It is a random number, so a profile made after an older session was restored never
+/// lands on the cookies of a lost one. The default profile is 0.
+@derive(Copy, Eq, Show)
+pub struct ProfileId { pub n: u64 }
+
+pub const DEFAULT_PROFILE: ProfileId = ProfileId { n: 0 }
+pub const MAX_NAME: u64 = 200
+
+/// The profile's name in the engine's calls (`"profile"` in `tab.create`, `profile.op` and the rest). The engine keeps the
+/// default one in the folder `Default` and any other in `Profile <name>`, inside its user data folder. It takes a letter,
+/// then letters, digits, `-` and `_`, 128 at most, and not "default". This is always "" or `p` and 16 hex digits, so what
+/// a person types is never part of a path, and two names never differ only in case.
+pub fn ProfileId.engine_name(p: ProfileId) -> str {
+    if p == DEFAULT_PROFILE { "" } else { "p${std.text.fmt_hex_u64(p.n, 16)}" }
+}
+
+pub struct Profile {
+    pub id: ProfileId
+    pub name: str
+    pub history: History
+    /// Pins of a window that was the last to close. The next window to show the profile takes them.
+    pub parked: Vec<Tab>
+}
+
+fn Profile.default() -> Profile {
+    Profile { id: DEFAULT_PROFILE, name: "Personal", history: History.new(), parked: [] }
+}
+
+/// The next profile in the list, or the one before it, and around at the ends.
+fn Model.profile_beside(m: Model, profile: ProfileId, next: bool) -> ProfileId {
+    let n = m.profiles.len()
+    m.profiles[((m.profile_index(profile) ?? 0) + if next { 1 } else { n - 1 }) % n].id
+}
+
+fn Model.profile_index(m: Model, profile: ProfileId) -> Option<u64> { m.profiles.find_index { p => p.id == profile } }
+
+pub fn Model.profile(m: Model, profile: ProfileId) -> Option<view Profile> {
+    let .Some(p) = m.profile_index(profile) else { return .None }
+    m.profiles.get_view(p)
+}
+
+/// Adds a profile. `random` becomes its identity and must come from the system's random numbers. Returns false for a blank
+/// name or a number already in use.
+pub fn Model.make_profile(mut m: Model, name: str, random: u64) -> bool {
+    let id = ProfileId { n: random }
+    let clean = clip(name.trim(), MAX_NAME)
+    if clean.is_empty() || m.profile_index(id).is_some() { return false }
+    m.profiles.push(Profile { id, name: clean, history: History.new(), parked: [] })
+    m.revision += 1
+    true
+}
+
+/// Returns false for a blank name.
+pub fn Model.rename_profile(mut m: Model, profile: ProfileId, name: str) -> bool {
+    let clean = clip(name.trim(), MAX_NAME)
+    let .Some(p) = m.profile_index(profile) else { return false }
+    if clean.is_empty() { return false }
+    m.profiles[p].name = clean
+    m.revision += 1
+    true
+}
+
+/// Shows another profile in the window: the tab last selected there, else its first open tab, else a new one.
+pub fn Model.switch_profile(mut m: Model, window: WindowId, profile: ProfileId, now: u64) -> Vec<PageOp> {
+    let .Some(w) = m.window_index(window) else { return [] }
+    if m.profile_index(profile) == .None { return [] }
+    m.enter(w, profile, now)
+    m.finish()
+}
+
+fn Model.enter(mut m: Model, w: u64, profile: ProfileId, now: u64) {
+    let l = m.list_for(w, profile)
+    m.adopt_pins(w, l)
+    let selected = m.windows[w].lists[l].selected
+    let found = m.windows[w].lists[l].index_of(selected)
+    let t = found ?? m.windows[w].lists[l].tabs.find_index { t => !t.is_closed_pin() } ?? m.push_blank(w, l)
+    m.activate(Spot { w, l, t }, now)
+}
+
+/// Gives the list the pins its profile has parked.
+fn Model.adopt_pins(mut m: Model, w: u64, l: u64) {
+    let .Some(p) = m.profile_index(m.windows[w].lists[l].profile) else { return }
+    if m.profiles[p].parked.is_empty() { return }
+    let pins = std.mem.take(mut m.profiles[p].parked)
+    m.windows[w].lists[l].tabs.append_move(move pins)
+    m.windows[w].lists[l].tidy()
+}
+
+/// The start of `text` that fits in `max` bytes, never cutting a character.
+fn clip(text: str, max: u64) -> str {
+    if text.len() <= max { text.clone() } else { text[0..text.floor_char_boundary(max)].clone() }
+}

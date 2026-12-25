@@ -1,0 +1,244 @@
+/// The mockup's made-up tabs, and the windows to draw them in.
+namespace skin.gallery
+
+pub struct Scene {
+    pub name: str
+    pub w: f32
+    pub h: f32
+    pub win: skin.WindowView
+    /// Where the pointer rests.
+    pub over: Option<(f32, f32)> = .None
+    /// How many times Tab is pressed.
+    pub tabs: u64 = 0
+    /// The keyboard is in the new tab page's address line, or in the command bar.
+    pub typing: bool = false
+    /// A stand-in for the web page is under the window.
+    pub page: bool = false
+    /// Milliseconds after which the picture is taken, once the command bar has begun to close.
+    pub closing: u64 = 0
+    /// The command bar has no abbey.
+    pub bare: bool = false
+}
+
+/// Which cell of `sites.png` holds each made-up site's icon.
+const MAIL: u64 = 0
+const WEATHER: u64 = 1
+const FEATHER: u64 = 2
+const GLOBE: u64 = 3
+const PAINTING: u64 = 4
+const CLOCK: u64 = 5
+const PIN: u64 = 6
+const BOOK: u64 = 7
+const CODE: u64 = 8
+const HEADPHONES: u64 = 9
+const CALENDAR: u64 = 10
+const NEWS: u64 = 11
+const CAMERA: u64 = 12
+const CHART: u64 = 13
+const BIRD: u64 = 18
+const CUP: u64 = 19
+const LEAF: u64 = 20
+const LETTERS: u64 = 21
+const PAPER: u64 = 22
+pub const SITES: u64 = 23
+
+priv fn tab(id: u64, title: str, icon: ui.ImageId) -> skin.TabRow { skin.TabRow { id, title: title.clone(), icon } }
+
+/// The main window's tabs, then as many of the rest as asked for.
+priv fn rows(sites: [ui.ImageId], more: u64, selected: bool) -> Vec<skin.Row> {
+    let list: Vec<skin.Row> = [
+        .Group(skin.GroupRow { id: 100, title: "Weekend in Essex" })
+        .Tab(skin.TabRow { in_group: true, selected, ..tab(1, "Wivenhoe Park, Essex", sites[PAINTING]) })
+        .Tab(skin.TabRow { in_group: true, ..tab(2, "Trains to Wivenhoe", sites[CLOCK]) })
+        .Tab(skin.TabRow { in_group: true, ..tab(3, "Walk: Wivenhoe to Colchester", sites[PIN]) })
+        .Tab(tab(4, "Frankenstein, chapter 5", sites[BOOK]))
+        .Tab(tab(5, "CSS subgrid, MDN", sites[CODE]))
+        .Tab(skin.TabRow { sound: .Playing, ..tab(6, "Night concert, live", sites[HEADPHONES]) })
+        .Tab(skin.TabRow { state: .Failed, ..tab(7, "Tide tables", ui.ImageId.none()) })
+    ]
+    let rest = [
+        ("Birds of the Colne estuary", BIRD), ("Flying buttress", GLOBE), ("Dedham Vale footpaths", PIN)
+        ("A slow sourdough, step by step", CUP), ("Hedgerow plants in winter", LEAF), ("Rose window", GLOBE)
+        ("Local news, Essex", NEWS), ("Rainfall by month since 1910", CHART), ("Shooting film in low light", CAMERA)
+        ("Latin inscriptions, a primer", LETTERS), ("Train strike dates", PAPER), ("Oak and iron", LEAF)
+        ("Weather for Saturday", WEATHER), ("Reading list", BOOK), ("Gate and stile", PIN), ("Post", MAIL), ("Diary", CALENDAR)
+    ]
+    for i in 0..std.num.min(more, rest.len()) { list.push(.Tab(tab(20 + i, rest[i].0, sites[rest[i].1]))) }
+    list
+}
+
+priv fn pins(sites: [ui.ImageId], n: u64) -> Vec<skin.Pin> {
+    let order = [MAIL, WEATHER, FEATHER, GLOBE, CALENDAR, NEWS, HEADPHONES, PIN, CODE, BOOK, CAMERA, CHART]
+    let list: Vec<skin.Pin> = []
+    for i in 0..n { list.push(skin.Pin { id: 200 + i, title: "Pinned site", icon: sites[order[i]] }) }
+    list
+}
+
+priv fn main_window(sites: [ui.ImageId], frame: skin.Frame, light: bool) -> skin.WindowView {
+    skin.WindowView {
+        frame, body: .Page, title: "Wivenhoe Park, Essex", light
+        sidebar: skin.SidebarView {
+            header: skin.HeaderView { back: true }
+            profile: "Home", host: "nga.gov", pins: pins(sites, 4), rows: rows(sites, 0, true)
+        }
+    }
+}
+
+priv fn new_tab(sites: [ui.ImageId], frame: skin.Frame, light: bool) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    win.title = "New tab"
+    win.sidebar.host = ""
+    win.sidebar.rows = rows(sites, 0, false)
+    win.sidebar.on_new_tab = .Some(50)
+    win.body = .NewTab(skin.NewTabView {
+        recent: [
+            skin.Recent { id: 1, title: "Birds of the Colne estuary", host: "essexwt.org.uk", icon: sites[FEATHER] }
+            skin.Recent { id: 2, title: "Dedham Vale footpaths", host: "openstreetmap.org", icon: sites[PIN] }
+            skin.Recent { id: 3, title: "Flying buttress", host: "en.wikipedia.org", icon: sites[GLOBE] }
+        ]
+    })
+    win
+}
+
+/// More recent pages than have a place beside the engraving at most sizes, and one too long for its row.
+priv fn eight_recents(sites: [ui.ImageId], light: bool) -> skin.WindowView {
+    let win = new_tab(sites, .Mac, light)
+    let titles = [
+        "Wivenhoe Park, a painting by John Constable of an estate in Essex, seen across its lake", "Example Domain", "Trains to Wivenhoe"
+        "Dedham Vale footpaths", "Flying buttress", "Birds of the Colne estuary", "Tide tables for Brightlingsea and the Colne", "Night concert, live"
+    ]
+    win.body = .NewTab(skin.NewTabView { recent: [skin.Recent { id: i, title: titles[i].clone(), host: "en.wikipedia.org", icon: sites[GLOBE] } for i in 0..titles.len()] })
+    win
+}
+
+priv fn typed(move win: skin.WindowView) -> skin.WindowView {
+    win.body = .NewTab(skin.NewTabView { typed: "wivenhoe", recent: [] })
+    win
+}
+
+priv fn many(sites: [ui.ImageId], more: u64) -> skin.WindowView {
+    let win = main_window(sites, .Mac, false)
+    win.sidebar.pins = pins(sites, 12)
+    win.sidebar.rows = rows(sites, more, true)
+    win
+}
+
+/// Every state a row can be in, and titles that try to misbehave.
+priv fn states(sites: [ui.ImageId], light: bool) -> skin.WindowView {
+    let win = main_window(sites, .Linux, light)
+    win.title = "A title so long that it runs into the window's own buttons and has to fade before it gets there, however wide the window is, or it would cover them"
+    win.sidebar.header = skin.HeaderView { back: true, forward: true, loading: true }
+    win.sidebar.host = "accounts.example.com.sign-in.a-very-long-name.example.org"
+    win.sidebar.safety = .Open
+    win.sidebar.pins = pins(sites, 7)
+    win.sidebar.pins[2].selected = true
+    win.sidebar.rows = [
+        .Tab(skin.TabRow { selected: true, sound: .Playing, ..tab(1, "Selected, with sound and a long title", sites[PAINTING]) })
+        .Tab(skin.TabRow { state: .Loading, ..tab(2, "Loading", sites[CLOCK]) })
+        .Tab(skin.TabRow { sound: .Muted, ..tab(3, "Muted", sites[HEADPHONES]) })
+        .Tab(skin.TabRow { state: .Failed, ..tab(4, "A failed tab with a long title", ui.ImageId.none()) })
+        .Tab(tab(5, "No icon of its own", ui.ImageId.none()))
+        .Tab(tab(6, "Reversed \u{202e}gpj.exe\nsecond line\u{0} end", sites[CODE]))
+        .Tab(tab(7, "日本語のとても長いタイトルはここで静かに消えます", sites[NEWS]))
+        .Group(skin.GroupRow { id: 100, title: "Folded group", folded: true })
+        .Tab(skin.TabRow { in_group: true, ..tab(8, "Not seen", sites[BOOK]) })
+        .Group(skin.GroupRow { id: 101, title: "Open group with a very long name" })
+        .Tab(skin.TabRow { in_group: true, ..tab(9, "Inside, and long enough to fade", sites[PIN]) })
+        .Tab(tab(10, "Under the pointer", sites[LEAF]))
+    ]
+    win
+}
+
+/// Titles in many scripts. What the computer has no font for shows as boxes.
+priv fn scripts(sites: [ui.ImageId], light: bool) -> skin.WindowView {
+    let win = main_window(sites, .Linux, light)
+    win.title = "日本語 · 한국어 · العربية · עברית · हिन्दी · ไทย · 🔥"
+    win.sidebar.rows = []
+    let titles = [
+        "日本語のとても長いタイトルはここで静かに消えます", "维基百科，自由的百科全书", "위키백과, 우리 모두의 백과사전"
+        "ويكيبيديا، الموسوعة الحرة", "ויקיפדיה, האנציקלופדיה החופשית", "विकिपीडिया, एक मुक्त ज्ञानकोश"
+        "วิกิพีเดีย สารานุกรมเสรี", "🔥 Hot 😀 👨‍👩‍👧 🇯🇵 ✅ 👍🏽 1️⃣", "News in עברית and العربية, 日本", "No font has \u{f0000} this"
+    ]
+    for i in 0..titles.len() { win.sidebar.rows.push(.Tab(tab(1 + i, titles[i], sites[NEWS]))) }
+    win
+}
+
+priv fn entry(id: u64, label: str, keys: str) -> skin.MenuItem {
+    .Entry { id, label: label.clone(), keys: keys.clone(), enabled: true, checked: false }
+}
+
+priv fn with_menu(move win: skin.WindowView, kind: skin.MenuKind) -> skin.WindowView {
+    win.menu = .Some(match kind {
+        .Profile => skin.MenuView {
+            kind, x: 14.0, y: 126.0
+            items: [
+                .Entry { id: 1, label: "Home", keys: "", enabled: true, checked: true }
+                entry(2, "Work", ""), .Line, entry(3, "New profile", ""), entry(4, "Manage profiles", "")
+            ]
+        }
+        .Context => skin.MenuView {
+            kind, x: 150.0, y: 330.0, active: .Some(3)
+            items: [
+                entry(1, "Reload", "Ctrl+R"), entry(2, "Duplicate", ""), entry(3, "Pin", "")
+                .Entry { id: 4, label: "Move to group", keys: "", enabled: false, checked: false }
+                .Line, entry(5, "Mute", ""), .Line, entry(6, "Close", "Ctrl+W"), entry(7, "Close others", "")
+            ]
+        }
+    })
+    win
+}
+
+pub fn scenes(sites: [ui.ImageId]) -> Vec<Scene> {
+    let list: Vec<Scene> = [
+        Scene { name: "liquid", w: 560.0, h: 326.0, win: main_window(sites, .Mac, false) }
+        Scene { name: "main", w: 1440.0, h: 960.0, win: main_window(sites, .Mac, false) }
+        Scene { name: "newtab", w: 1440.0, h: 960.0, win: new_tab(sites, .Mac, false) }
+        Scene { name: "linux", w: 1440.0, h: 960.0, win: main_window(sites, .Linux, false) }
+        Scene { name: "linux-newtab", w: 1440.0, h: 960.0, win: new_tab(sites, .Linux, false) }
+        Scene { name: "light-main", w: 1440.0, h: 960.0, win: main_window(sites, .Mac, true) }
+        Scene { name: "light-newtab", w: 1440.0, h: 960.0, win: new_tab(sites, .Mac, true) }
+        Scene { name: "tabs-9", w: 1440.0, h: 960.0, win: many(sites, 2) }
+        Scene { name: "tabs-16", w: 1440.0, h: 960.0, win: many(sites, 9) }
+        Scene { name: "tabs-25", w: 1440.0, h: 960.0, win: many(sites, 17) }
+        Scene { name: "small", w: 1000.0, h: 700.0, win: main_window(sites, .Mac, false) }
+        Scene { name: "small-newtab", w: 1000.0, h: 700.0, win: new_tab(sites, .Mac, false) }
+        Scene { name: "typing", w: 1000.0, h: 700.0, win: typed(new_tab(sites, .Mac, false)), typing: true }
+        Scene { name: "large", w: 2200.0, h: 1300.0, win: new_tab(sites, .Mac, false) }
+        Scene { name: "states", w: 1000.0, h: 700.0, win: states(sites, false), over: .Some((100.0, 445.0)) }
+        Scene { name: "states-light", w: 1000.0, h: 700.0, win: states(sites, true), over: .Some((100.0, 445.0)) }
+        Scene { name: "scripts", w: 1000.0, h: 700.0, win: scripts(sites, false) }
+        Scene { name: "scripts-light", w: 1000.0, h: 700.0, win: scripts(sites, true) }
+        Scene { name: "focus", w: 1000.0, h: 700.0, win: states(sites, false), tabs: 21 }
+        Scene { name: "focus-button", w: 1000.0, h: 700.0, win: states(sites, true), tabs: 2 }
+        Scene { name: "profile-menu", w: 1000.0, h: 700.0, win: with_menu(main_window(sites, .Linux, false), .Profile), over: .Some((90.0, 180.0)) }
+        Scene { name: "profile-menu-light", w: 1000.0, h: 700.0, win: with_menu(main_window(sites, .Linux, true), .Profile) }
+        Scene { name: "context-menu", w: 1000.0, h: 700.0, win: with_menu(main_window(sites, .Linux, false), .Context) }
+        Scene { name: "context-menu-light", w: 1000.0, h: 700.0, win: with_menu(main_window(sites, .Linux, true), .Context) }
+    ]
+    for n in [1u64, 12u64] {
+        let win = main_window(sites, .Mac, false)
+        win.sidebar.pins = pins(sites, n)
+        list.push(Scene { name: "pins-$n", w: 1440.0, h: 960.0, win })
+    }
+    for side in [200u64, 400u64] {
+        let win = new_tab(sites, .Linux, false)
+        win.side = side.to_f32()
+        list.push(Scene { name: "side-$side", w: 1440.0, h: 960.0, win })
+    }
+    let dragged = main_window(sites, .Linux, false)
+    dragged.sidebar.held = .Some(skin.Held { id: 5, y: 452.0 })
+    list.push(Scene { name: "dragged", w: 1000.0, h: 700.0, win: dragged })
+    for light in [false, true] {
+        let win = main_window(sites, .Linux, light)
+        win.focused = false
+        list.push(Scene { name: if light { "unfocused-light" } else { "unfocused" }, w: 1000.0, h: 700.0, win })
+    }
+    for (w, h) in [(1000.0f32, 700.0f32), (1024.0, 738.0), (1440.0, 960.0), (2200.0, 1300.0)] {
+        for light in [false, true] {
+            let name = "recents-${w.to_u64()}${if light { "-light" } else { "" }}"
+            list.push(Scene { name, w, h, win: eight_recents(sites, light) })
+        }
+    }
+    more_scenes(sites, mut list)
+    list
+}

@@ -1,0 +1,17 @@
+namespace app
+
+/// A key with what is held down. `key` is what the key types without Shift, in lowercase, or a name such as "Escape",
+/// "Tab", "F5", "Left" or "PageUp".
+@derive(Eq, Show)
+pub struct Chord {
+    pub key: str
+    pub ctrl: bool = false
+    pub alt: bool = false
+    pub shift: bool = false
+    pub cmd: bool = false
+}
+
+/// `key` with the system's command key: Cmd on macOS, Ctrl elsewhere.
+pub fn Chord.command(key: str) -> Chord {
+    Chord { key: key.clone(), ctrl: System.current() == .Linux, cmd: System.current() == .Mac }
+}

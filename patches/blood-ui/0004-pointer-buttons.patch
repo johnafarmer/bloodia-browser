@@ -1,0 +1,200 @@
+diff --git a/pkg/ui/field/host.blood b/pkg/ui/field/host.blood
+index 153886f..a333a16 100644
+--- a/pkg/ui/field/host.blood
++++ b/pkg/ui/field/host.blood
+@@ -54,8 +54,9 @@ pub fn TextField.handle(mut f: TextField, host: u64, ev: ui.engine.HostEvent) ->
+ }
+ 
+ /// Press, shift-press, motion with capture and release share the line map.
+-/// The parent chooses the hit target (including padding) on pointer-down.
++/// The parent chooses the hit target (including padding) on pointer-down. Only the left button counts.
+ pub fn TextField.pointer_event(mut f: TextField, viewport: ui.Rect, ev: ui.engine.HostEvent) -> bool {
++    if (ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP) && !(ui.engine.button_from_mods(ev.mods) is .Left) { return false }
+     let x = ev.a.to_f32() / 16.0
+     if ev.kind == ui.engine.EV_DOWN {
+         let local = x - viewport.x
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index e14f282..6c6fd79 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -571,18 +571,21 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+     (void)p; (void)t;
+     LinuxShell *s = d;
+     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+-    if (button == 0x110u) {
+-        s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
+-        push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+-    }
+-}
+-// Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
++    // The kernel's BTN_LEFT, BTN_RIGHT and BTN_MIDDLE.
++    if (button < 0x110u || button > 0x112u) return;
++    bool down = state == WL_POINTER_BUTTON_STATE_PRESSED;
++    if (button == 0x110u) s->ptr_down = down;
++    uint32_t which = button == 0x110u ? 0u : button == 0x111u ? UI_BUTTON_RIGHT : UI_BUTTON_MIDDLE;
++    push_point(s, down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | which, s->ptr_x, s->ptr_y);
++}
++// Wayland scrolls down and right by positive points; the Mac's deltas run the other way, a wheel notch at 24.
+ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
+     (void)p; (void)t;
+     LinuxShell *s = d;
+-    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+-    double dy = -wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4);
+-    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st), .b = clamp_fp16(dy), .t_ns = mono_ns() });
++    int32_t d16 = clamp_fp16(-wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4));
++    bool sideways = axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL;
++    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st), .a = sideways ? d16 : 0,
++                                 .b = sideways ? 0 : d16, .t_ns = mono_ns() });
+ }
+ static void ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
+ static void ptr_source(void *d, struct wl_pointer *p, uint32_t source) {
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index 42d0ed9..cae6d27 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1220,12 +1220,17 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+         } else if (type == XCB_BUTTON_PRESS || type == XCB_BUTTON_RELEASE) {
+             if (!s->ignores_mouse) {
+                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
+-                if (bp->detail == 1) {
+-                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state),
++                uint32_t mods = x11_pointer_mods(s, bp->state);
++                if (bp->detail >= 1 && bp->detail <= 3) {
++                    uint32_t button = bp->detail == 1 ? 0u : bp->detail == 2 ? UI_BUTTON_MIDDLE : UI_BUTTON_RIGHT;
++                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, mods | button,
+                                bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
+-                } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
+-                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = x11_pointer_mods(s, bp->state),
+-                                                 .b = (bp->detail == 4 ? 24 : -24) * 16, .t_ns = mono_ns() });
++                } else if (type == XCB_BUTTON_PRESS && bp->detail >= 4 && bp->detail <= 7) {
++                    // 4 up, 5 down, 6 left, 7 right.
++                    int32_t notch = (bp->detail % 2 == 0 ? 24 : -24) * 16;
++                    bool sideways = bp->detail >= 6;
++                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods, .a = sideways ? notch : 0,
++                                                 .b = sideways ? 0 : notch, .t_ns = mono_ns() });
+                 }
+             }
+         } else if (type == XCB_SELECTION_CLEAR) {
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index 9d92b24..34633c9 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -2185,6 +2185,11 @@ static void expect(LinuxShell *s, uint32_t kind, uint32_t mods) {
+     assert(ev.kind == kind && ev.mods == mods);
+ }
+ 
++static void expect_scroll(LinuxShell *s, int a, int b) {
++    assert(s->head < s->tail && s->inbox[s->head].a == a && s->inbox[s->head].b == b);
++    expect(s, EV_SCROLL, 0);
++}
++
+ int main(void) {
+     LinuxShell s = { .mu = PTHREAD_MUTEX_INITIALIZER };
+     send_x11(&s, XCB_BUTTON_PRESS, 1, XCB_MOD_MASK_SHIFT);
+@@ -2202,6 +2207,26 @@ int main(void) {
+     expect(&s, EV_DOWN, 0);
+     expect(&s, EV_UP, 0);
+ 
++    send_x11(&s, XCB_BUTTON_PRESS, 3, XCB_MOD_MASK_SHIFT);
++    send_x11(&s, XCB_BUTTON_RELEASE, 3, 0);
++    send_x11(&s, XCB_BUTTON_PRESS, 2, 0);
++    expect(&s, EV_DOWN, UI_BUTTON_RIGHT | UI_MOD_SHIFT);
++    expect(&s, EV_UP, UI_BUTTON_RIGHT);
++    expect(&s, EV_DOWN, UI_BUTTON_MIDDLE);
++    for (uint8_t wheel = 4; wheel <= 7; wheel++) {
++        send_x11(&s, XCB_BUTTON_PRESS, wheel, 0);
++        send_x11(&s, XCB_BUTTON_RELEASE, wheel, 0);
++        expect_scroll(&s, (int[]){ 0, 0, 384, -384 }[wheel - 4], (int[]){ 384, -384, 0, 0 }[wheel - 4]);
++    }
++    send_x11(&s, XCB_BUTTON_PRESS, 8, 0);
++    ptr_button(&s, NULL, 0, 0, 0x111, WL_POINTER_BUTTON_STATE_PRESSED);
++    ptr_button(&s, NULL, 0, 0, 0x112, WL_POINTER_BUTTON_STATE_RELEASED);
++    ptr_button(&s, NULL, 0, 0, 0x113, WL_POINTER_BUTTON_STATE_PRESSED);
++    expect(&s, EV_DOWN, UI_BUTTON_RIGHT);
++    expect(&s, EV_UP, UI_BUTTON_MIDDLE);
++    assert(!s.ptr_down);
++    ptr_axis(&s, NULL, 0, WL_POINTER_AXIS_HORIZONTAL_SCROLL, wl_fixed_from_int(10));
++    expect_scroll(&s, -384, 0);
+     ptr_motion(&s, NULL, 0, 0, 0);
+     expect(&s, EV_MOVE, 0);
+     s.xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index dae872a..4805ae4 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -1367,7 +1367,31 @@ static _Thread_local bool     tl_test_ime_skip_saw_repeat = false;
+ 
+ static uint32_t translate_mods(NSEventModifierFlags flags);
+ 
++// Queues a right or middle press or release at its point in Blood's view. Other buttons and drags are not sent.
++static void push_side_button(MacShell *s, NSEvent *e) {
++    if (!s || !s->metal_view) return;
++    NSEventType t = e.type;
++    bool right = t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp;
++    bool down = t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown;
++    if (!right && ((!down && t != NSEventTypeOtherMouseUp) || e.buttonNumber != 2)) return;
++    double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
++    NSPoint pt = [s->metal_view convertPoint:e.locationInWindow fromView:nil];
++    s->pointer_on_sibling = false;
++    inbox_push(s, (HostEvent){
++        .kind = down ? 4u : 5u,
++        .mods = translate_mods(e.modifierFlags) | (right ? UI_BUTTON_RIGHT : UI_BUTTON_MIDDLE),
++        .a = (int32_t)lround(pt.x * inv_ui * 16.0),
++        .b = (int32_t)lround(pt.y * inv_ui * 16.0),
++        .t_ns = shell_now_ns(s),
++    });
++    post_wakeup_event();
++}
++
+ @implementation UiMetalView
++- (void)rightMouseDown:(NSEvent *)e { BORROW_SHELL(s, self.shellHandle); push_side_button(s, e); }
++- (void)rightMouseUp:(NSEvent *)e { BORROW_SHELL(s, self.shellHandle); push_side_button(s, e); }
++- (void)otherMouseDown:(NSEvent *)e { BORROW_SHELL(s, self.shellHandle); push_side_button(s, e); }
++- (void)otherMouseUp:(NSEvent *)e { BORROW_SHELL(s, self.shellHandle); push_side_button(s, e); }
+ - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
+ - (BOOL)isFlipped { return YES; }
+ - (BOOL)wantsUpdateLayer { return YES; }
+@@ -3086,9 +3110,12 @@ static uint64_t blood_ui_poll_impl(
+                                 .t_ns = ts,
+                             });
+                         }
+-                    } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
++                    } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged
++                               || t == NSEventTypeOtherMouseDown || t == NSEventTypeOtherMouseUp) {
+                         bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
+-                        if (!over_overlay) {
++                        if (over_overlay) {
++                            push_side_button(dst, e);
++                        } else {
+                             end_shell_borrow(dst);
+                             dst = NULL;
+                             tl_live_poll.in_appkit_send = true;
+diff --git a/pkg/ui/ui_host_abi.h b/pkg/ui/ui_host_abi.h
+index fda1a03..342b522 100644
+--- a/pkg/ui/ui_host_abi.h
++++ b/pkg/ui/ui_host_abi.h
+@@ -157,6 +157,11 @@
+ // serialized.
+ #define UI_CLOSE_WRONG_THREAD 1uLL
+ 
++// Pointer button on EV_DOWN (kind == 4) and EV_UP (kind == 5), in HostEvent.mods bits 16..17; 0 is
++// the left button. Matches ui.engine.BUTTON_* in pkg/ui/window/core.blood.
++#define UI_BUTTON_RIGHT  (1u << 16)
++#define UI_BUTTON_MIDDLE (2u << 16)
++
+ // EV_SCROLL (kind == 6) high-bit packing inside HostEvent.mods (bits 16..22; 0 leaves legacy
+ // discrete/unphased wheel events identical across all platforms). Matches ui.engine.WHEEL_* in
+ // pkg/ui/shell_core.blood.
+diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
+index 7132fbf..bbcbc50 100644
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -1643,7 +1643,7 @@ pub fn View.on_drag<Msg>(mut v: ui.View<Msg>, send: |ui.DragEvent| -> Option<Msg
+ }
+ 
+ /// Mouse button carried by `ui.InputKind.Down` and `ui.InputKind.Up`.
+-/// Desktop hosts currently emit `Left`; `Right` and `Middle` are forwarded when encoded on the host wire.
++/// macOS, X11 and Wayland hosts send all three; Windows sends `Left`.
+ @derive(Copy, Eq, Hash, Show)
+ pub enum Button {
+     Left

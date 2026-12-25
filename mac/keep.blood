@@ -1,0 +1,67 @@
+/// Keeping the session: loaded at the start, written while Bloodia runs on a thread of its own, and in full at the end.
+namespace mac
+
+/// The bridge sets `ARDIA_DATA_DIR` before anything runs. `None` when nothing can be kept in this run.
+fn restore() -> Option<store.Restored> needs { Live, std.sys.Env } {
+    let .Some(root) = std.sys.Env.var("ARDIA_DATA_DIR") else { return .None }
+    let kept = try { store.restore(root, now_ms())? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodia: cannot use $root, so this session is not kept")
+            return .None
+        }
+    }
+    for path in kept.damaged { std.sys.Stdio.eprintln("bloodia: $path was damaged") }
+    for path in kept.refused { std.sys.Stdio.eprintln("bloodia: $path is left alone, and what changes is not kept") }
+    .Some(move kept)
+}
+
+/// Hands what is due to the writing thread, and says when something is due next.
+fn save_due(handle: u64) -> Option<u64> needs { Mac, std.sys.Clock } {
+    let now = now_ms()
+    let failed = take_failed(false)
+    let (writes, next) = std.hot.with_box_mut<App, (Vec<store.Write>, Option<u64>)>(handle) { mut a =>
+        a.note_failed(failed)
+        let .Some(s) = std.mem.take(mut a.store) else { return ([], .None) }
+        let writes = s.take_due(a.browser.model, now)
+        let next = s.next_due()
+        a.store = .Some(move s)
+        (writes, next)
+    }
+    if !writes.is_empty() { Mac.save(std.hot.box_new_shared<Vec<store.Write>>(move writes)) }
+    next
+}
+
+fn App.save_all(mut a: App) needs { Live } {
+    a.note_failed(take_failed(true))
+    if std.mem.take(mut a.store) is .Some(s) {
+        if !s.save_all(a.browser.model) { std.sys.Stdio.eprintln("bloodia: the session could not be kept in full") }
+    }
+}
+
+priv fn take_failed(wait: bool) -> Vec<store.Write> needs { Mac } {
+    let all: Vec<store.Write> = []
+    loop {
+        let box = Mac.unsaved(wait)
+        if box == 0 { return all }
+        let some = std.hot.box_into_inner<Vec<store.Write>>(box)
+        all.append_move(move some)
+    }
+}
+
+priv fn App.note_failed(mut a: App, writes: Vec<store.Write>) {
+    if writes.is_empty() { return }
+    if std.mem.take(mut a.store) is .Some(s) {
+        for w in writes { s.failed(w) }
+        a.store = .Some(move s)
+    }
+}
+
+/// On the writing thread.
+fn write_all(writes: u64) -> u64 needs { std.sys.Fs } {
+    let failed: Vec<store.Write> = []
+    for w in move std.hot.box_into_inner<Vec<store.Write>>(writes) {
+        let kept = try { w.run()?; true } catch { std.sys.IoError { .. } => false }
+        if !kept { failed.push(move w) }
+    }
+    if failed.is_empty() { 0 } else { std.hot.box_new_shared<Vec<store.Write>>(move failed) }
+}

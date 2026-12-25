@@ -1,0 +1,48 @@
+namespace skin
+
+/// The most characters of a title or address that are drawn. No window is wide enough for more.
+const MOST_CHARS: u64 = 400
+
+/// A page's title or address as one safe line: no control characters, no characters that reorder or hide text, and
+/// every run of blanks as one space.
+pub fn one_line(text: str) -> str { clean(text, MOST_CHARS) }
+
+/// The same for text a person pastes, up to the longest address worth opening.
+pub fn pasted_line(text: str) -> str { clean(text, 8192) }
+
+priv fn clean(text: str, most: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let blank = false
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < text.len() && count < most {
+        let c = std.text.decode_char(text, at)
+        let next = at + c.len
+        if is_blank(c.c) {
+            blank = true
+        } else if !is_hidden(c.c) {
+            if blank && count > 0 { out.push_byte(' ') }
+            blank = false
+            out.push_str(text[at..next])
+            count += 1
+        }
+        at = next
+    }
+    out.to_str() ?? ""
+}
+
+/// Characters that are, or act as, white space, line ends included.
+fn is_blank(ch: u32) -> bool {
+    (ch >= 0x09 && ch <= 0x0d) || ch == 0x20 || ch == 0x85 || ch == 0xa0 || ch == 0x1680
+        || (ch >= 0x2000 && ch <= 0x200a) || ch == 0x2028 || ch == 0x2029 || ch == 0x202f || ch == 0x205f
+        || ch == 0x3000 || ch == 0x2800 || ch == 0x3164 || ch == 0x115f || ch == 0x1160 || ch == 0xffa0
+}
+
+/// Characters that draw nothing themselves and can disguise what is around them. The joiners U+200C and U+200D stay:
+/// Persian, Hindi and many emoji need them.
+fn is_hidden(ch: u32) -> bool {
+    ch < 0x20 || (ch >= 0x7f && ch < 0xa0) || ch == 0xad || ch == 0x34f || ch == 0x61c || ch == 0x180e
+        || ch == 0x200b || ch == 0x200e || ch == 0x200f || (ch >= 0x202a && ch <= 0x202e)
+        || (ch >= 0x2060 && ch <= 0x206f) || ch == 0xfeff || (ch >= 0xfff0 && ch <= 0xfffb)
+        || (ch >= 0xe0000 && ch <= 0xe0fff)
+}

@@ -1,0 +1,230 @@
+/// The few shapes everything is made of.
+namespace skin
+
+/// What every part needs to draw itself.
+priv struct Look {
+    pub p: Palette
+    pub art: Art
+    /// 0 dark, 1 light.
+    pub light: f32
+    pub focused: bool
+    /// The window's size, and the sidebar's width.
+    pub w: f32
+    pub h: f32
+    pub side: f32
+}
+
+fn fixed(w: f32, h: f32, style: ui.StyleId) -> ui.Box {
+    ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style }
+}
+
+/// A box at `at`, measured from the top left of the open stack. Its start may lie outside: the picture's does.
+fn place(mut v: ui.View<Act>, key: str, at: ui.Rect, style: ui.StyleId, body: |mut ui.View<Act>| -> ()) {
+    if !(at.right() > 0.0 && at.bottom() > 0.0) { return }
+    let outer = ui.Box { w: .Fixed { pt: at.right() }, h: .Fixed { pt: at.bottom() }, align: .End, justify: .End }
+    v.col(key, outer) { mut v =>
+        v.stack("in", fixed(at.w, at.h, style)) { mut v => body(mut v) }
+    }
+}
+
+fn fill(mut v: ui.View<Act>, key: str, at: ui.Rect, color: ui.Color) {
+    let style = v.style(ui.Style { bg: .Some(color) })
+    place(mut v, key, at, style) { mut _v => }
+}
+
+fn picture(mut v: ui.View<Act>, key: str, at: ui.Rect, image: ui.ImageId, opacity: f32) {
+    if image.is_none() || opacity <= 0.0 { return }
+    place(mut v, key, at, ui.StyleId.none()) { mut v =>
+        v.image_styled("image", ui.Size { w: at.w, h: at.h }, image, v.style(ui.Style { opacity }))
+        v.decorative()
+    }
+}
+
+/// A drawing that says nothing to a screen reader.
+fn sketch(mut v: ui.View<Act>, key: str, at: ui.Rect, paint: |mut ui.canvas.Ctx| -> ()) {
+    place(mut v, key, at, ui.StyleId.none()) { mut v =>
+        v.canvas_static("drawing", ui.Size { w: at.w, h: at.h }) { mut c => paint(mut c) }
+        v.decorative()
+    }
+}
+
+/// Which way a run of colors goes.
+@derive(Copy, Eq)
+priv enum Way { Right, Left, Down, Up }
+
+/// Colors across `at` from 0 to 1 the given way, in enough steps to follow the way browsers and image editors blend.
+const RAMP_STEPS: u64 = 16
+
+fn ramp(mut c: ui.canvas.Ctx, at: ui.Rect, way: Way, color: |f32| -> ui.Color) {
+    let back = way == .Left || way == .Up
+    let from = color(if back { 1.0 } else { 0.0 })
+    for i in 0..RAMP_STEPS {
+        let a = i.to_f32() / RAMP_STEPS.to_f32()
+        let b = (i + 1).to_f32() / RAMP_STEPS.to_f32()
+        let to = color(if back { 1.0 - b } else { b })
+        let (p, q, r, s) = if way == .Down || way == .Up {
+            (ui.canvas.Pt.new(at.x, at.y + at.h * a), ui.canvas.Pt.new(at.right(), at.y + at.h * a),
+                ui.canvas.Pt.new(at.x, at.y + at.h * b), ui.canvas.Pt.new(at.right(), at.y + at.h * b))
+        } else {
+            (ui.canvas.Pt.new(at.x + at.w * a, at.y), ui.canvas.Pt.new(at.x + at.w * a, at.bottom()),
+                ui.canvas.Pt.new(at.x + at.w * b, at.y), ui.canvas.Pt.new(at.x + at.w * b, at.bottom()))
+        }
+        c.tri(p, q, r, from, from, to, 0)
+        c.tri(q, r, s, from, to, to, 0)
+        from = to
+    }
+}
+
+/// `cover` coming in over something of `ink`'s tone, from nothing to solid.
+fn veil(mut v: ui.View<Act>, key: str, at: ui.Rect, way: Way, cover: ui.Color, ink: ui.Color) {
+    if !(at.w > 0.0 && at.h > 0.0) { return }
+    sketch(mut v, key, at) { mut c =>
+        ramp(mut c, ui.Rect.new(0.0, 0.0, at.w, at.h), way) { t =>
+            cover.with_alpha(cover_alpha(cover, ink, t))
+        }
+    }
+}
+
+fn icon(mut v: ui.View<Act>, key: str, path: str, at: ui.Rect, ink: ui.Color) {
+    sketch(mut v, key, at) { mut c => stroke_path(mut c, path, ui.Rect.new(0.0, 0.0, at.w, at.h), ink) }
+}
+
+/// An outlined diamond, its box `size` wide before it is turned, around the point (x, y).
+fn diamond(mut v: ui.View<Act>, key: str, x: f32, y: f32, size: f32, line: ui.Color, inside: ui.Color) {
+    let half = (size + 3.0).ceil()
+    sketch(mut v, key, ui.Rect.new(x - half, y - half, half * 2.0, half * 2.0)) { mut c =>
+        let r = (size - 1.0) / 2.0 * 1.41421
+        let top = ui.canvas.Pt.new(half, half - r)
+        let right = ui.canvas.Pt.new(half + r, half)
+        let bottom = ui.canvas.Pt.new(half, half + r)
+        let left = ui.canvas.Pt.new(half - r, half)
+        c.tri_solid(left, top, right, inside, 0)
+        c.tri_solid(left, bottom, right, inside, 0)
+        let st = ui.canvas.StrokeStyle { width: 1.0, ink: line, caps: ui.CAP_ROUND }
+        c.line(top, right, st)
+        c.line(right, bottom, st)
+        c.line(bottom, left, st)
+        c.line(left, top, st)
+    }
+}
+
+/// How a line of text is set, and what lies under its two ends, for the fade.
+@derive(Copy)
+priv struct Ink {
+    pub size: f32 = 14.5
+    pub bold: bool = false
+    pub color: ui.Color
+    pub under: ui.Color
+    pub under_end: ui.Color
+}
+
+/// Wider than any title, so the text system never cuts one with an ellipsis: the box around it clips, and a fade ends it.
+const ENDLESS: f32 = 6000.0
+
+fn font_of(ink: Ink) -> ui.Font { ui.Font.sized(ink.size, if ink.bold { FACE_BOLD } else { FACE }) }
+
+/// One line from the outside world, in the middle of `at`'s height. Too long, it fades out over its last 16 points.
+fn words(mut v: ui.View<Act>, key: str, text: str, at: ui.Rect, ink: Ink) {
+    if !(at.w > 0.0) { return }
+    let safe = one_line(text)
+    let style = v.style(ui.Style { font: font_of(ink), color: .Some(ink.color) })
+    let clip = v.style(ui.Style { clip_children: true })
+    // The fade is only as tall as the text, clear of the keyboard's ring around a row.
+    let line = (ink.size * 1.6).ceil()
+    place(mut v, key, at, clip) { mut v =>
+        place(mut v, "line", ui.Rect.new(0.0, (at.h - line) / 2.0, ENDLESS, line), ui.StyleId.none()) { mut v =>
+            v.text_box("text", safe, .Fixed { pt: ENDLESS }, .Fixed { pt: line }, style)
+        }
+        let fade = std.num.min(16.0, at.w)
+        sketch(mut v, "fade", ui.Rect.new(at.w - fade, (at.h - line) / 2.0, fade, line)) { mut c =>
+            ramp(mut c, ui.Rect.new(0.0, 0.0, fade, line), .Right) { t =>
+                let cover = ui.Color.mix_srgb(ink.under, ink.under_end, 1.0 - (1.0 - t) * fade / at.w)
+                cover.with_alpha(cover_alpha(cover, ink.color, t))
+            }
+        }
+    }
+}
+
+/// A few words of our own that end at `right`, with no fade. Answers where they start.
+fn words_before(mut v: ui.View<Act>, key: str, text: str, right: f32, h: f32, ink: Ink) -> f32 {
+    let wide = words_width(mut v, text, ink).ceil() + 1.0
+    let line = (ink.size * 1.6).ceil()
+    let style = v.style(ui.Style { font: font_of(ink), color: .Some(ink.color) })
+    place(mut v, key, ui.Rect.new(right - wide, (h - line) / 2.0, wide, line), ui.StyleId.none()) { mut v =>
+        v.text_box("text", text, .Fixed { pt: wide }, .Fixed { pt: line }, style)
+    }
+    right - wide
+}
+
+/// How wide `text` is as `words` sets it.
+fn words_width(mut v: ui.View<Act>, text: str, ink: Ink) -> f32 { v.measure_text(one_line(text), font_of(ink)) }
+
+/// A button with only an icon. `label` is for screen readers.
+fn icon_button(mut v: ui.View<Act>, key: str, label: str, path: str, at: ui.Rect, size: f32, on: bool, look: Look, act: Act) {
+    let p = look.p
+    let ink = if !on { p.off } else if look.focused { p.second } else { mid(p.second, p.off) }
+    place(mut v, key, at, ui.StyleId.none()) { mut v =>
+        if on { hit(mut v, label, at.w, at.h, look, true, act) }
+        icon(mut v, "icon", path, ui.Rect.new((at.w - size) / 2.0, (at.h - size) / 2.0, size, size), ink)
+    }
+}
+
+/// The part of a control that takes the pointer and the keyboard, filling the open stack. Hover, press and the
+/// keyboard's ring are drawn here. `tint` off leaves the fill to the caller.
+fn hit(mut v: ui.View<Act>, label: str, w: f32, h: f32, look: Look, tint: bool, act: Act) {
+    press(mut v, label, w, h, look, tint, act)
+    ring(mut v, w, h)
+}
+
+/// `hit` without its ring, for a control that takes more than a click: what is asked for right after this is asked of
+/// it. `ring` comes after that.
+fn press(mut v: ui.View<Act>, label: str, w: f32, h: f32, look: Look, tint: bool, act: Act) {
+    let clear = ui.Color.clear()
+    let style = v.style(ui.Style {
+        bg: .Some(clear)
+        hover_bg: .Some(if tint { look.p.hover } else { clear })
+        pressed_bg: .Some(if tint { look.p.pressed } else { clear })
+        color: .Some(clear)
+        radius: 3.0
+    })
+    v.button_box("hit", one_line(label), .Fixed { pt: w }, .Fixed { pt: h }, style, act.clone())
+}
+
+/// Where the keyboard's ring shows for the `press` beside it. The toolkit draws it 3.5 outside a shape, so this one is
+/// that much inside, and the ring lands on the control's edge.
+fn ring(mut v: ui.View<Act>, w: f32, h: f32) {
+    let style = v.style(ui.Style { focus_for: v.scope_id().child("hit") })
+    place(mut v, "ring", ui.Rect.new(3.5, 3.5, w - 7.0, h - 7.0), style) { mut _v => }
+}
+
+/// A site's own icon, or a plain globe when it has none.
+fn site_icon(mut v: ui.View<Act>, key: str, image: ui.ImageId, x: f32, y: f32, look: Look) {
+    if image.is_none() {
+        icon(mut v, key, icons.GLOBE, ui.Rect.new(x + 1.0, y + 1.0, 14.0, 14.0), look.p.icon)
+        return
+    }
+    let ring = v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(look.p.icon_ring) })
+    if look.light > 0.0 { place(mut v, "ring-$key", ui.Rect.new(x - 1.0, y - 1.0, 18.0, 18.0), ring) { mut _v => } }
+    let round = v.style(ui.Style { radius: 2.0, clip_children: true })
+    place(mut v, key, ui.Rect.new(x, y, 16.0, 16.0), round) { mut v =>
+        v.image("image", ui.Size { w: 16.0, h: 16.0 }, image)
+        v.decorative()
+    }
+}
+
+fn mid(a: ui.Color, b: ui.Color) -> ui.Color { ui.Color.mix_srgb(a, b, 0.5) }
+
+/// The crimson fade and left edge of the selected row or pin, over the window color.
+fn glow(mut v: ui.View<Act>, w: f32, h: f32, look: Look) {
+    let p = look.p
+    sketch(mut v, "glow", ui.Rect.new(0.0, 0.0, w, h)) { mut c =>
+        ramp(mut c, ui.Rect.new(0.0, 0.0, w, h), .Right) { t => glow_at(p, t, look.focused) }
+        let edge = if look.focused { p.crimson } else { p.trim }
+        let a = ui.canvas.Pt.new(0.0, 0.0)
+        let b = ui.canvas.Pt.new(2.0, 0.0)
+        let d = ui.canvas.Pt.new(0.0, h)
+        let e = ui.canvas.Pt.new(2.0, h)
+        c.tri_solid(a, b, d, edge, 0)
+        c.tri_solid(b, d, e, edge, 0)
+    }
+}

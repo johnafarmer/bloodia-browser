@@ -1,0 +1,6 @@
+/// `engine.fake`: a stand-in for Ardia's engine, for tests only. No Chromium, no download.
+Package {
+    name: "engine.fake"
+    caps: []
+    ffi: Ffi { symbols: ["fake_engine_*"], linux: Link { c_sources: ["fake_engine.c"] } }
+}

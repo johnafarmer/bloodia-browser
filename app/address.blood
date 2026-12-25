@@ -1,0 +1,170 @@
+/// What typed or pasted text means: an address to open or words to search for. It follows Ardia 0.2.53's rules
+/// (`crates/ardia-omnibox/src/url.rs`), except that only `http:` and `https:` are ever opened.
+/// Ported from Rust and changed. Apache-2.0, see NOTICE.
+namespace app
+
+/// Where a search goes. Ardia's default too.
+pub const SEARCH_URL: str = "https://www.google.com/search?q="
+
+@derive(Eq, Show)
+pub enum Destination {
+    /// `url` holds the text as it was typed, with a scheme in front if it had none and spaces written as `%20`. The
+    /// engine decides what host that is.
+    Address { url: str }
+    Search { text: str }
+}
+
+/// `.None` when there is nothing to open: no text, or a lone `?`.
+pub fn destination(typed: str) -> Option<Destination> {
+    let text: str = trimmed(typed).to_owned()
+    if text.starts_with("?") {
+        let words: view str = trimmed(text[1..])
+        return if words.is_empty() { .None } else { .Some(.Search { text: words.to_owned() }) }
+    }
+    if text.is_empty() { return .None }
+    let .Some(url) = address(text) else { return .Some(.Search { text }) }
+    .Some(.Address { url })
+}
+
+pub fn search_url(text: str) -> str {
+    let url = SEARCH_URL.clone()
+    std.enc.push_percent(mut url, text, .Component)
+    url
+}
+
+/// `text` without white space around it, or the mark some programs put in front of copied text.
+fn trimmed(text: str) -> view str {
+    let (start, end, at): (u64, u64, u64) = (text.len(), text.len(), 0)
+    let seen = false
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        let next = at + c.len
+        if !is_blank(c.c) {
+            if !seen { start = at }
+            seen = true
+            end = next
+        }
+        at = next
+    }
+    text[start..end]
+}
+
+priv const BYTE_ORDER_MARK: u32 = 0xFEFF
+
+priv fn is_blank(c: u32) -> bool { c == BYTE_ORDER_MARK || std.text.is_whitespace(std.text.Char(c)) }
+
+/// Where the part after `http://` or `https://` starts, or 0 without one of them.
+fn after_web_scheme(url: str) -> u64 {
+    for scheme in ["https://", "http://"] { if starts_with_fold(url, scheme) { return scheme.len() } }
+    0
+}
+
+/// Ignores ASCII case, like every comparison here.
+fn starts_with_fold(text: str, start: str) -> bool {
+    if text.len() < start.len() { return false }
+    let a: [u8] = text
+    let b: [u8] = start
+    for i in 0..b.len { if std.text.ascii_lower(a[i]) != std.text.ascii_lower(b[i]) { return false } }
+    true
+}
+
+/// The end of the host and port at the front of `rest`, which has no scheme.
+fn host_end(rest: str) -> u64 { rest.skip_bytes(0, { b => b != '/' && b != '?' && b != '#' && b != '\\' }) }
+
+priv fn address(text: str) -> Option<str> {
+    let blank = false
+    for c in text.chars() {
+        // A browser drops these from an address, so what opens would not be what is seen.
+        if c < ' ' || (c >= 0x7F && c < 0xA0) { return .None }
+        if is_blank(c) { blank = true }
+    }
+    for scheme in ["https:", "http:"] {
+        if !starts_with_fold(text, scheme) { continue }
+        let rest: view str = text[text.skip_bytes(scheme.len(), { b => b == '/' })..]
+        let authority: view str = rest[0..host_end(rest)]
+        let host: view str = authority[if (try authority.rfind("@")).ok() is .Some(at) { at + 1 } else { 0 }..]
+        for c in authority.chars() { if is_blank(c) { return .None } }
+        return if host.is_empty() || host.starts_with(":") { .None } else { .Some(text.replace(" ", "%20")) }
+    }
+    if blank { return .None }
+    let scheme = bare_scheme(text)?
+    .Some("$scheme$text")
+}
+
+/// Names that mean a scheme before a colon, even when a port number follows.
+priv const SCHEMES: [str; 14] = [
+    "javascript", "vbscript", "data", "file", "blob", "filesystem", "about", "chrome", "view-source", "devtools"
+    "mailto", "tel", "sms", "ftp"
+]
+
+priv const LOCAL_ENDINGS: [str; 6] = [".local", ".localhost", ".test", ".internal", ".lan", ".home.arpa"]
+
+/// The scheme to put before text that has none, or `.None` when it is not an address.
+priv fn bare_scheme(text: str) -> Option<str> {
+    let end = host_end(text)
+    let authority: view str = text[0..end]
+    let digits = authority.rskip_bytes(authority.len(), { b => b >= '0' && b <= '9' })
+    let has_port = digits > 0 && digits < authority.len() && authority.byte(digits - 1) == ':'
+    let name_end = if has_port { digits - 1 } else { authority.len() }
+    // A dot may end a full name.
+    if name_end > 0 && authority.byte(name_end - 1) == '.' { name_end -= 1 }
+    let written: view str = authority[0..name_end]
+    let name: str = std.text.lower(written)
+    if has_port {
+        let port = std.num.parse_u64(authority[digits..]) ?? 0
+        if port == 0 || port > 65535 { return .None }
+        for other in SCHEMES { if name == other { return .None } }
+    }
+    let exact = name == "localhost" || is_ipv4(name) || is_ipv6(name)
+    if !exact && !is_host_name(name) { return .None }
+    let ending: view str = name[if (try name.rfind(".")).ok() is .Some(at) { at + 1 } else { name.len() }..]
+    let local = exact || ending.is_empty()
+    for suffix in LOCAL_ENDINGS { if name.ends_with(suffix) { local = true } }
+    let scheme = if local { "http://" } else { "https://" }
+    if exact || (!ending.is_empty() && (local || ending.starts_with("xn--") || is_public_ending(ending))) { return .Some(scheme) }
+
+    // Any other name is an address only when the rest looks like one.
+    let query = text.skip_bytes(end, { b => b != '?' && b != '#' })
+    let fragment = text.skip_bytes(query, { b => b != '#' })
+    let parts: u64 = 0
+    if query > end { parts += 1 }
+    if fragment > query + 1 { parts += 1 }
+    if text.len() > fragment + 1 { parts += 1 }
+    let folder = query > end && text.byte(query - 1) == '/'
+    if has_port || folder || parts > 1 { .Some(scheme) } else { .None }
+}
+
+priv fn is_ipv4(name: str) -> bool {
+    let parts = name.split(".")
+    if parts.len() != 4 { return false }
+    for part in parts {
+        if part.is_empty() || part.len() > 3 || !is_number(part) || (std.num.parse_u64(part) ?? 256) > 255 { return false }
+    }
+    true
+}
+
+priv fn is_ipv6(name: str) -> bool {
+    if !name.starts_with("[") || !name.ends_with("]") || !name.contains(":") { return false }
+    let inside: [u8] = name[1..name.len() - 1]
+    for b in inside { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || b == ':' || b == '.') { return false } }
+    true
+}
+
+priv fn is_number(text: str) -> bool { text.skip_bytes(0, { b => b >= '0' && b <= '9' }) == text.len() }
+
+priv fn is_host_name(name: str) -> bool {
+    let labels = name.split(".")
+    for label in labels { if !is_label(label) { return false } }
+    let last = labels[labels.len() - 1]
+    if labels.len() == 1 { !is_number(last) } else { last.byte(0) < '0' || last.byte(0) > '9' }
+}
+
+/// Letters of any script, digits and inner hyphens.
+fn is_label(text: str) -> bool {
+    if text.is_empty() || text.starts_with("-") || text.ends_with("-") { return false }
+    let bytes: [u8] = text
+    for b in bytes {
+        if !(std.text.is_ascii_lower(std.text.ascii_lower(b)) || (b >= '0' && b <= '9') || b == '-' || b >= 0x80) { return false }
+    }
+    true
+}

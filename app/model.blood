@@ -1,0 +1,269 @@
+/// Bloodia's windows, tabs, groups, pins and profiles, with no engine and no drawing.
+///
+/// Every change is a function on `Model` that returns what the engine must be told, in order. The rules are those of
+/// Ardia 0.2.53 with its default settings, less what Bloodia does not have: split view, nested groups and private windows.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub struct TabId { pub n: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct GroupId { pub n: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct WindowId { pub n: u64 }
+
+/// One page in the engine. A tab gets a new one each time its page is opened, so a late event from a closed page finds no
+/// tab, and the engine never sees a key twice in a run.
+@derive(Copy, Eq, Show)
+pub struct PageId { pub n: u64 }
+
+/// What the engine must be told. A page is shown before the one it replaces is hidden, so the window is never bare.
+@derive(Eq, Show)
+pub enum PageOp {
+    OpenWindow { window: WindowId }
+    CloseWindow { window: WindowId }
+    /// Makes a page, not shown yet, with the cookies of `profile` (see `ProfileId.engine_name`). `like` is a page whose
+    /// back and forward list the new one may copy. `adopt` is "" or the engine's id of a page it already made.
+    Open { page: PageId, window: WindowId, profile: ProfileId, url: str, like: Option<PageId>, adopt: str }
+    Load { page: PageId, url: str }
+    Mute { page: PageId, muted: bool }
+    Show { window: WindowId, page: PageId }
+    Hide { page: PageId }
+    Close { page: PageId }
+}
+
+@derive(Eq, Show)
+pub struct Tab {
+    pub id: TabId
+    /// The engine's committed address, the only one to show as where the person is. A new tab page has "", and so does a
+    /// tab whose first page is not there yet.
+    pub url: str = ""
+    /// Where the tab is going, until the engine commits it. Not to be shown as the tab's site.
+    pub asked: str = ""
+    pub title: str = ""
+    pub icon: str = ""
+    pub page: Option<PageId> = .None
+    pub opener: Option<TabId> = .None
+    pub group: Option<GroupId> = .None
+    pub pinned: bool = false
+    /// The address a pin goes back to when it is closed.
+    pub home: str = ""
+    pub loading: bool = false
+    pub can_go_back: bool = false
+    pub can_go_forward: bool = false
+    pub sounding: bool = false
+    pub muted: bool = false
+    pub failed: bool = false
+    /// Opened in the background and never looked at.
+    pub unseen: bool = false
+    /// When the tab was last selected, in milliseconds.
+    pub last_used: u64 = 0
+}
+
+@derive(Eq, Show)
+pub struct Group {
+    pub id: GroupId
+    pub name: str = ""
+    pub folded: bool = false
+}
+
+/// One profile's tabs in one window, in the order they are drawn: pins, then the rest, each group's tabs side by side.
+/// `selected` is in `tabs` whenever `tabs` is not empty.
+@derive(Eq, Show)
+pub struct TabList {
+    pub profile: ProfileId
+    pub tabs: Vec<Tab> = []
+    pub groups: Vec<Group> = []
+    pub selected: Option<TabId> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct WindowPlace {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub width: i32 = 1100
+    pub height: i32 = 760
+    pub maximized: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Window {
+    pub id: WindowId
+    pub shows: ProfileId
+    pub lists: Vec<TabList> = []
+    pub place: WindowPlace = WindowPlace {}
+    /// The page the engine was last told to show here.
+    pub visible: Option<PageId> = .None
+    /// Profiles whose last tab was closed here, so reopening still finds it.
+    pub emptied: Vec<ProfileId> = []
+}
+
+pub struct Model {
+    pub windows: Vec<Window>
+    pub profiles: Vec<Profile>
+    /// Oldest first.
+    pub closed: Vec<Closed>
+    /// Goes up with every change that belongs in the saved session.
+    pub revision: u64
+    next: u64
+    ops: Vec<PageOp>
+    closing: Vec<PageId>
+}
+
+/// A model with the default profile and no window.
+pub fn Model.new() -> Model {
+    Model { windows: [], profiles: [Profile.default()], closed: [], revision: 0, next: 1, ops: [], closing: [] }
+}
+
+/// Where a tab is: window, list and tab, as positions.
+@derive(Copy, Eq)
+struct Spot { w: u64, l: u64, t: u64 }
+
+fn Model.mint(mut m: Model) -> u64 {
+    let n = m.next
+    m.next += 1
+    n
+}
+
+fn Model.spot_where(m: Model, found: (Tab) -> bool) -> Option<Spot> {
+    for w in 0..m.windows.len() {
+        for l in 0..m.windows[w].lists.len() {
+            for t in 0..m.windows[w].lists[l].tabs.len() {
+                if found(m.windows[w].lists[l].tabs[t]) { return .Some(Spot { w, l, t }) }
+            }
+        }
+    }
+    .None
+}
+
+fn Model.spot(m: Model, tab: TabId) -> Option<Spot> { m.spot_where { t => t.id == tab } }
+
+fn Model.spot_of_page(m: Model, page: PageId) -> Option<Spot> { m.spot_where { t => t.page == .Some(page) } }
+
+fn Model.at(m: Model, s: Spot) -> view Tab { m.windows[s.w].lists[s.l].tabs[s.t] }
+
+fn Model.window_index(m: Model, window: WindowId) -> Option<u64> { m.windows.find_index { w => w.id == window } }
+
+pub fn Model.window(m: Model, window: WindowId) -> Option<view Window> {
+    let .Some(w) = m.window_index(window) else { return .None }
+    m.windows.get_view(w)
+}
+
+pub fn Model.tab(m: Model, tab: TabId) -> Option<view Tab> {
+    let .Some(s) = m.spot(tab) else { return .None }
+    m.windows[s.w].lists[s.l].tabs.get_view(s.t)
+}
+
+/// The tab an engine event is about.
+pub fn Model.tab_of_page(m: Model, page: PageId) -> Option<TabId> {
+    let .Some(s) = m.spot_of_page(page) else { return .None }
+    .Some(m.at(s).id)
+}
+
+pub fn Model.window_of(m: Model, tab: TabId) -> Option<WindowId> {
+    let .Some(s) = m.spot(tab) else { return .None }
+    .Some(m.windows[s.w].id)
+}
+
+/// The list the window shows now.
+pub fn Model.shown_list(m: Model, window: WindowId) -> Option<view TabList> {
+    let .Some(w) = m.window_index(window) else { return .None }
+    let .Some(l) = m.windows[w].list_index(m.windows[w].shows) else { return .None }
+    m.windows[w].lists.get_view(l)
+}
+
+pub fn Model.selected(m: Model, window: WindowId) -> Option<TabId> {
+    let .Some(list) = m.shown_list(window) else { return .None }
+    list.selected
+}
+
+fn Window.list_index(w: Window, profile: ProfileId) -> Option<u64> { w.lists.find_index { l => l.profile == profile } }
+
+/// The list of `profile` in window `w`, made if it is missing.
+fn Model.list_for(mut m: Model, w: u64, profile: ProfileId) -> u64 {
+    if m.windows[w].list_index(profile) is .Some(l) { return l }
+    m.windows[w].lists.push(TabList { profile })
+    m.windows[w].lists.len() - 1
+}
+
+/// Where the tab is, or where it goes when no page is there yet. Good for saving, copying and matching.
+pub fn Tab.address(t: Tab) -> str { if t.url.is_empty() { t.asked.clone() } else { t.url.clone() } }
+
+/// Whether Bloodia draws this address itself: the new tab page, which is "", and `bloodia:` pages.
+pub fn is_own_page(address: str) -> bool { address.is_empty() || address.starts_with("bloodia:") }
+
+fn Tab.is_new_tab_page(t: Tab) -> bool { t.page == .None && t.url.is_empty() && t.asked.is_empty() }
+
+/// A pin that was closed. It stays in the strip, and does not keep its window open.
+pub fn Tab.is_closed_pin(t: Tab) -> bool { t.pinned && t.page == .None }
+
+/// Points the tab at `address`. The page opens when the tab is shown.
+fn Tab.aim(mut t: Tab, address: str) {
+    let own = is_own_page(address)
+    t.url = if own { address.clone() } else { "" }
+    t.asked = if own { "" } else { address.clone() }
+    t.failed = false
+}
+
+/// The tab no longer has a page. What the page was doing goes with it.
+fn Tab.lose_page(mut t: Tab) {
+    let address = t.address()
+    t.aim(address)
+    t.page = .None
+    t.loading = false
+    t.can_go_back = false
+    t.can_go_forward = false
+    t.sounding = false
+}
+
+fn Model.open_page(mut m: Model, s: Spot, like: Option<PageId>, adopt: str) {
+    let page = PageId { n: m.mint() }
+    m.windows[s.w].lists[s.l].tabs[s.t].page = .Some(page)
+    let url = m.at(s).asked.clone()
+    let muted = m.at(s).muted
+    let window = m.windows[s.w].id
+    let profile = m.windows[s.w].lists[s.l].profile
+    m.ops.push(.Open { page, window, profile, url, like, adopt: adopt.clone() })
+    if muted { m.ops.push(.Mute { page, muted }) }
+}
+
+/// Takes the tab's page away from it, to be closed once its window shows something else.
+fn Model.close_page(mut m: Model, s: Spot) {
+    if m.at(s).page is .Some(page) { m.closing.push(page) }
+    m.windows[s.w].lists[s.l].tabs[s.t].lose_page()
+}
+
+/// Selects the tab and has its window show it. A page that could not be opened is tried again.
+fn Model.activate(mut m: Model, s: Spot, now: u64) {
+    m.windows[s.w].shows = m.windows[s.w].lists[s.l].profile
+    m.windows[s.w].lists[s.l].selected = .Some(m.at(s).id)
+    m.windows[s.w].lists[s.l].tabs[s.t].unseen = false
+    m.windows[s.w].lists[s.l].tabs[s.t].last_used = now
+    if m.at(s).page == .None { m.windows[s.w].lists[s.l].tabs[s.t].failed = false }
+}
+
+/// Ends a change that belongs in the session: opens and shows what the windows now need, and returns every operation.
+fn Model.finish(mut m: Model) -> Vec<PageOp> {
+    m.revision += 1
+    for w in 0..m.windows.len() {
+        let want: Option<PageId> = .None
+        if m.windows[w].list_index(m.windows[w].shows) is .Some(l) {
+            let selected = m.windows[w].lists[l].selected
+            if m.windows[w].lists[l].index_of(selected) is .Some(t) {
+                let s = Spot { w, l, t }
+                if m.at(s).page == .None && !m.at(s).asked.is_empty() && !m.at(s).failed { m.open_page(s, .None, "") }
+                want = m.at(s).page
+            }
+        }
+        let had = m.windows[w].visible
+        if want == had { continue }
+        m.windows[w].visible = want
+        if want is .Some(page) { m.ops.push(.Show { window: m.windows[w].id, page }) }
+        if had is .Some(page) {
+            if !m.closing.contains(page) { m.ops.push(.Hide { page }) }
+        }
+    }
+    for page in std.mem.take(mut m.closing) { m.ops.push(.Close { page }) }
+    std.mem.take(mut m.ops)
+}

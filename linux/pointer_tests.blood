@@ -1,0 +1,74 @@
+/// The pointer as Blood's `ui` hands it to a view: which button, where, and which way the wheel turned.
+namespace linux
+
+@derive(Copy, Eq, Show)
+priv enum Seen {
+    Click
+    Menu { x: f32, y: f32 }
+    Middle
+    Wheel { dx: f32, dy: f32 }
+}
+
+priv struct Log { seen: Vec<Seen> }
+
+/// A row that is also a left-click target, 20 points in from the window's corner.
+priv fn draw_row(_l: Log, mut v: ui.View<Seen>) {
+    v.col("window", ui.Box { h: .Fill, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.row("row", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) }) { mut _v => }
+        v.on_click(.Click)
+        v.on_input({ move e => match e.kind {
+            .Down { button: .Right, .. } => .Send(.Menu { x: e.rect.x + e.x, y: e.rect.y + e.y })
+            .Down { button: .Middle, .. } => .Send(.Middle)
+            .Wheel { dx, dy, .. } => .Send(.Wheel { dx, dy })
+            _ => .Pass
+        } })
+    }
+}
+
+priv fn send(sh: ui.Window, mut w: ui.Scene<Seen>, mut l: Log, kind: u32, mods: u32, a: i32, b: i32) needs { ui.WindowHost } {
+    let ev = ui.engine.HostEvent { kind, mods, a: a * 16, b: b * 16, t_ns: 0 }
+    let _ = sh.route_event_with(ev, mut w, mut l, draw_row, { mut l, move m, move cmds => l.seen.push(m); move cmds })
+}
+
+test "a right or middle press reaches a row with its place and never clicks it, and the wheel turns sideways" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.new<Seen>(300.0, 200.0)
+        let l = Log { seen: [] }
+        let _ = w.step_host_with(l, mut sh, draw_row)
+        for button in [1u32, 2, 0] {
+            send(sh, mut w, mut l, ui.engine.EV_DOWN, button << ui.engine.BUTTON_SHIFT, 50, 30)
+            send(sh, mut w, mut l, ui.engine.EV_UP, button << ui.engine.BUTTON_SHIFT, 50, 30)
+        }
+        send(sh, mut w, mut l, ui.engine.EV_SCROLL, 0, -24, 0)
+        assert l.seen == [Seen.Menu { x: 50.0, y: 30.0 }, Seen.Middle, Seen.Click, Seen.Wheel { dx: 24.0, dy: 0.0 }]
+        sh.close()
+    }
+}
+
+@tag("x11")
+test "each mouse button and sideways wheel turn reaches the row in a real X11 window" {
+    provide { std.Unsafe } { provide { ui.WindowHost, ui.NativeWindowHost, std.sys.SystemProcess } {
+        let sh = ui.Window.open(300.0, 200.0, "Pointer", .Dark, .Standard {})
+        let w = ui.Scene.new<Seen>(300.0, 200.0)
+        let l = Log { seen: [] }
+        let _ = w.step_host_with(l, mut sh, draw_row)
+        let xid = std.text.show<u64>(ui.NativeWindowHost.native_window(sh.host_handle()))
+        let mouse = std.sys.command("xdotool")
+        // Clicks go to the window by name, since another test's window may be on top.
+        let at = "--window $xid"
+        let script = "windowmap --sync $xid mousemove --sync $at 50 30 click $at 3 click $at 2 click $at 1 click $at 7 click $at 6"
+        for word in script.split(" ") { std.sys.arg(mut mouse, word) }
+        let ran = std.sys.Process.run_status(mouse)?
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+        let events = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+        for _turn in 0u64..100 {
+            if l.seen.len() >= 5 { break }
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+            let _ = sh.poll_inputs_with(20, mut into, mut w, mut l, ui.OutlineText {}, draw_row, { mut l, move m, move cmds => l.seen.push(m); move cmds })
+            let _ = w.step_host_with(l, mut sh, draw_row)
+        }
+        assert l.seen == [Seen.Menu { x: 50.0, y: 30.0 }, Seen.Middle, Seen.Click, Seen.Wheel { dx: 24.0, dy: 0.0 }, Seen.Wheel { dx: -24.0, dy: 0.0 }]
+        sh.close()
+    } }
+}

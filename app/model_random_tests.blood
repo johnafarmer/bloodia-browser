@@ -1,0 +1,180 @@
+/// Any run of changes leaves the model whole, and leaves the engine where the model says it is.
+namespace app
+
+/// What an engine that follows every operation would have.
+struct Engine { open: Vec<PageId> = [], shown: Vec<PageId> = [], windows: Vec<WindowId> = [] }
+
+fn Engine.follow(mut e: Engine, ops: Vec<PageOp>) {
+    for op in ops {
+        match op {
+            .OpenWindow { window } => e.windows.push(window)
+            .CloseWindow { window } => {
+                assert e.windows.contains(window)
+                e.windows.retain { w => w != window }
+            }
+            .Open { page, window, .. } => {
+                assert !e.open.contains(page) && e.windows.contains(window)
+                e.open.push(page)
+            }
+            .Load { page, .. } | .Mute { page, .. } => assert e.open.contains(page)
+            .Show { window, page } => {
+                assert e.open.contains(page) && !e.shown.contains(page) && e.windows.contains(window)
+                e.shown.push(page)
+            }
+            .Hide { page } => {
+                assert e.shown.contains(page)
+                e.shown.retain { p => p != page }
+            }
+            .Close { page } => {
+                assert e.open.contains(page)
+                e.open.retain { p => p != page }
+                e.shown.retain { p => p != page }
+            }
+        }
+    }
+}
+
+fn check_whole(m: Model, e: Engine) {
+    let tabs: Vec<TabId> = []
+    let pages: Vec<PageId> = []
+    let visible: Vec<PageId> = []
+    assert m.windows.len() == e.windows.len()
+    for w in m.windows {
+        assert w.list_index(w.shows).is_some()
+        if w.visible is .Some(page) { visible.push(page) }
+        for l in w.lists {
+            check_list(l)
+            if l.profile == w.shows {
+                assert !l.tabs.is_empty()
+                if l.index_of(l.selected) is .Some(t) { assert l.tabs[t].page == w.visible }
+            }
+            for t in l.tabs {
+                assert !tabs.contains(t.id)
+                tabs.push(t.id)
+                if t.page is .Some(page) { pages.push(page) }
+            }
+        }
+    }
+    for p in m.profiles {
+        for t in p.parked {
+            assert t.is_closed_pin() && !tabs.contains(t.id)
+            tabs.push(t.id)
+        }
+    }
+    assert pages.len() == e.open.len()
+    for page in pages { assert e.open.contains(page) }
+    assert visible.len() == e.shown.len()
+    for page in visible { assert e.shown.contains(page) }
+}
+
+fn check_list(l: TabList) {
+    assert l.tabs.is_empty() == l.selected.is_none()
+    if !l.tabs.is_empty() { assert l.index_of(l.selected).is_some() }
+    let unpinned = false
+    let ended: Vec<GroupId> = []
+    let last: Option<GroupId> = .None
+    for t in l.tabs {
+        assert !(t.pinned && (unpinned || t.group.is_some()))
+        if !t.pinned { unpinned = true }
+        assert t.pinned || t.home.is_empty()
+        if t.group != last {
+            if last is .Some(g) { ended.push(g) }
+            last = t.group
+        }
+        if t.group is .Some(g) {
+            assert !ended.contains(g)
+            assert (l.groups.find_index { x => x.id == g }).is_some()
+        }
+    }
+    for g in l.groups { assert (l.tabs.find_index { t => t.group == .Some(g.id) }).is_some() }
+}
+
+fn some_tab(m: Model, mut t: std.Tape) -> TabId {
+    let ids: Vec<TabId> = []
+    for w in m.windows { for l in w.lists { for tab in l.tabs { ids.push(tab.id) } } }
+    if ids.is_empty() { TabId { n: 0 } } else { ids[t.pick(ids.len())] }
+}
+
+fn some_group(m: Model, mut t: std.Tape) -> GroupId {
+    let ids: Vec<GroupId> = []
+    for w in m.windows { for l in w.lists { for g in l.groups { ids.push(g.id) } } }
+    if ids.is_empty() { GroupId { n: 0 } } else { ids[t.pick(ids.len())] }
+}
+
+fn some_page(m: Model, mut t: std.Tape) -> PageId {
+    let .Some(tab) = m.tab(some_tab(m, mut t)) else { return PageId { n: 0 } }
+    tab.page ?? PageId { n: 0 }
+}
+
+fn some_address(mut t: std.Tape) -> str { if t.pick(5) == 0 { "" } else { "https://${t.pick(9)}.test/" } }
+
+fn pins(m: Model) -> u64 {
+    let n: u64 = 0
+    for w in m.windows { for l in w.lists { for tab in l.tabs { if tab.pinned { n += 1 } } } }
+    for p in m.profiles { n += p.parked.len() }
+    n
+}
+
+const PIN: u64 = 16
+const UNPIN: u64 = 17
+const JOIN: u64 = 13
+
+fn change(mut m: Model, mut t: std.Tape, kind: u64, now: u64) -> Vec<PageOp> {
+    if m.windows.is_empty() && t.pick(3) > 0 { return m.open_window(m.profiles[t.pick(m.profiles.len())].id, some_address(mut t), now) }
+    let window = if m.windows.is_empty() { WindowId { n: 0 } } else { m.windows[t.pick(m.windows.len())].id }
+    let tab = some_tab(m, mut t)
+    match kind {
+        0 | 1 | 2 => {
+            let opener: Option<TabId> = if t.bool() { .Some(tab) } else { .None }
+            m.open(window, NewTab { url: some_address(mut t), opener, background: t.bool() }, now)
+        }
+        3 | 4 | 5 => m.close(tab, now)
+        6 | 7 => m.reopen(if t.bool() { .Some(window) } else { .None }, now)
+        8 | 9 => m.switch_to(tab, now)
+        10 => m.step(window, t.bool(), now)
+        11 => {
+            let before = some_tab(m, mut t)
+            let group: Option<GroupId> = if t.bool() { .Some(some_group(m, mut t)) } else { .None }
+            m.move_tab(tab, if t.bool() { .Some(before) } else { .None }, group)
+        }
+        12 => {
+            let (_, ops) = m.make_group([tab, some_tab(m, mut t), some_tab(m, mut t)], "g")
+            ops
+        }
+        JOIN => m.add_to_group(tab, some_group(m, mut t))
+        14 => m.leave_group(tab)
+        15 => {
+            let group = some_group(m, mut t)
+            let all = m.group_tabs(group)
+            if t.bool() { m.ungroup(group) } else if t.bool() { m.delete_group(group, now) } else { m.close_in_group(group, [id for id in all if t.bool()], all, now) }
+        }
+        PIN => m.pin(tab)
+        UNPIN => if t.bool() { m.unpin(tab) } else { m.fold_group(some_group(m, mut t), t.bool()) }
+        18 => m.duplicate(tab, now)
+        19 => m.navigate(tab, some_address(mut t))
+        20 => m.switch_profile(window, m.profiles[t.pick(m.profiles.len())].id, now)
+        21 => if t.bool() { m.close_window(window) } else { m.open_window(m.profiles[t.pick(m.profiles.len())].id, some_address(mut t), now) }
+        22 => m.mute(tab, t.bool())
+        _ => {
+            m.page_changed(some_page(m, mut t), .Committed { url: some_address(mut t), failed: t.pick(4) == 0 }, now)
+            []
+        }
+    }
+}
+
+test "any sequence of changes keeps every rule" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let m = Model.new()
+    assert m.make_profile("Work", 7)
+    let e = Engine {}
+    for now in 1..600 {
+        // Now and then two changes share a moment.
+        let kind = t.pick(24)
+        let before = pins(m)
+        let ops = change(mut m, mut t, kind, now / 2 + 1)
+        // Only a person unpins.
+        if kind != PIN && kind != UNPIN && kind != JOIN { assert pins(m) == before }
+        e.follow(ops)
+        check_whole(m, e)
+    }
+}

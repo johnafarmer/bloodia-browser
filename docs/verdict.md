@@ -1,0 +1,97 @@
+# Can a Blood app drive Ardia's engine?
+
+**Yes, on Linux and macOS.** Bloodia takes the place of Ardia's own app inside the unmodified engine of Ardia 0.2.53. It opens
+its own window, drawn by Blood's `ui`, with real web pages in it. Checked on December 25, 2026, in throwaway computers.
+
+| | Linux, X11 | Linux, Wayland | macOS, Apple Silicon |
+|---|---|---|---|
+| Where | Ubuntu 24.04, Xfwm4, software graphics | Sway and labwc, no screen, software graphics | macOS 26 virtual machine |
+| Tabs, windows, profiles, kept session | Works | Works | Works |
+| Panels over the page: command bar, menus, peeking sidebar | Works. The page behind the command bar is not dimmed | Works | Works |
+| Keyboard shared with the page | Works. Fast typing across a change of tab or a new tab arrives whole | Works | Works |
+| Left, right and middle button, sideways wheel | Works | Works | Works |
+| Processor use while nothing happens | 0% | 0% | Under 1% of a core for Bloodia itself |
+| Every shortcut in the table | 60 of 62 checks. Xfwm4 takes Ctrl+Alt+arrows for itself | 62 of 62 checks | Works |
+
+`tools/run` builds and starts Bloodia on each.
+
+## How fast it is
+
+Middle values, measured in the same throwaway computers. Memory is for the same five pages in both browsers.
+
+| | Linux, X11 | Linux, Wayland | macOS |
+|---|---|---|---|
+| Start to first window | 0.79 s | 0.80 s | 1.34 s |
+| Switch tabs | 57 ms | 34 ms | 45 ms |
+| Open the command bar | 73 ms | 91 ms | 37 ms |
+| Memory, Bloodia | 479 MiB | Not measured | 433 MB |
+| Memory, Ardia 0.2.53 | 696 MiB | Not measured | 550 MB |
+
+## Known faults
+
+- **X11:** if the whole browser stands still for more than 660 ms right after a key press, X repeats that key by itself. X does
+  so to any program that holds the keyboard the way Bloodia does.
+- **Every system:** a shortcut the page may take first, such as reload, reaches Bloodia only after the page has seen it. On X11
+  a key typed right behind it can get to the page before. On macOS, Ctrl+Tab is such a shortcut.
+- **Every system:** a page that is slow to answer can miss letters typed right after a change of tab. They wait at most 0.4
+  seconds for it.
+- **Linux:** a page's first load in a new tab can show white for 0.1 to 0.2 seconds in the dark theme. The engine gives no clear
+  sign that the page has drawn.
+- **Wayland:** closing the shown tab lets the desktop through for one frame.
+- **macOS:** at the first start macOS asks about notifications for "Bloodia" and "Chromium".
+- **macOS:** the engine keeps its key in the Mac's keychain under Ardia's name, which is still to change. Do not start the
+  bare app on a Mac that has Ardia.
+
+## The change to Blood's `ui`
+
+The patches against v0.0.22, in `patches/blood-ui/`, applied in this order. Each can go once Blood offers the same.
+
+| Patch | Lines added / removed | Adds |
+|---|---|---|
+| 0001, X11 | 44 / 0 | The window's id, its event descriptor, and leaving the keyboard to the page |
+| 0002, macOS | 16 / 2 | Drawing from a run loop someone else owns |
+| 0003, Wayland | 127 / 25 | A window on the engine's own display connection, with the page placed in it |
+| 0004, every system | 84 / 18 | Right click, middle click and, on Linux, sideways scroll |
+| 0007, macOS | 64 / 27 | Mouse and keys while the engine runs the loop, and the view Blood draws in |
+| 0007, X11 | 96 / 0 | The keyboard passed between Bloodia's controls and the page |
+| 0008, Wayland | 106 / 14 | Bloodia's controls over the page, and the keyboard passed between them |
+| 0009, Linux | 334 / 86 | Letters the font lacks, from the system's other fonts |
+| 0010, Linux | 134 / 45 | Emoji in colour |
+| 0011, X11 | 42 / 2 | Many pages in one window |
+| 0012, Wayland | 35 / 15 | Many pages in one window |
+| 0013, Linux | 353 / 13 | A window that draws its own title bar and borders |
+| 0014, X11 | 94 / 40 | Keys that stay whole and in order while the keyboard changes hands |
+| 0015, Wayland | 19 / 6 | Held keys that repeat, for shortcuts and for the page |
+| 0016, Wayland | 53 / 7 | A key let go in time does not repeat |
+| 0017, Wayland | 10 / 1 | The letter a key would type, so typing stays in order |
+| 0018, X11 | 12 / 2 | A click handled before the keys typed after it |
+| 0019, Linux | 533 / 48 | Wet drops and spreading films |
+| 0020, macOS | 276 / 9 | Wet drops and spreading films |
+
+## What Blood's `ui` lacks, and what it costs
+
+These affect Bloodia's own controls, not the web page. Sizes are estimates from reading the code.
+
+| Gap | Today | Rough size to close |
+|---|---|---|
+| Input methods | macOS has them. Linux has none: Wayland's code is off for want of two generated files, X11 has no code | Wayland: about 50 lines. X11: 2 to 3 files, 400 to 600 lines |
+| Screen readers | Linux: a stub, switched off. macOS: the window's controls are read, the page is not | Linux: 2 to 3 files, 1,000 to 1,800 lines. macOS: 3 to 5 files, 200 to 400 lines |
+| High-density screens on X11 | Always drawn at 100% | 2 files, 50 to 100 lines |
+| Smooth resize on Wayland | The page and the window can be a frame apart | 2 files, 100 to 180 lines |
+
+## What Bloodia refuses for now
+
+Permissions such as camera and location, full screen, downloads and extension installs.
+
+## Not tested
+
+Real graphics cards, macOS 15, a real Mac screen, GNOME and KDE, several monitors, long sessions, input methods and screen
+readers in use.
+
+## What this means
+
+- **Biggest worry:** both sides move fast and promise nothing. The Linux engine table has a version number to check; the macOS
+  classes have none. Blood is before 1.0. So both stay pinned, and each update means checking all of this again.
+- **Second worry:** the patches. Most of them replace something Blood's `ui` does not offer an app with a page inside it, and
+  each new version of Blood means fitting them again.
+- **Before anyone else can run it:** Ubuntu 24.04 blocks the engine's sandbox until the app ships its own AppArmor profile.

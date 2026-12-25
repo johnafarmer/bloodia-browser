@@ -1,0 +1,113 @@
+/// The command bar, the hidden sidebar, the theme menu and the notice, in every state.
+namespace skin.gallery
+
+priv fn rows_found(sites: [ui.ImageId], keys: Vec<str>) -> Vec<skin.Found> {
+    [
+        .Tab { title: "Trains to Wivenhoe", host: "nationalrail.co.uk", icon: sites[CLOCK] }
+        .Search { text: "wiven", engine: "Google" }
+        .Tab { title: "Walk: Wivenhoe to Colchester", host: "openstreetmap.org", icon: sites[PIN] }
+        .Page { title: "Wivenhoe", host: "en.wikipedia.org", icon: sites[GLOBE] }
+        .Page { title: "Birds of the Colne estuary", host: "essexwt.org.uk", icon: sites[FEATHER] }
+        .History { text: "wiven", keys: keys.clone() }
+    ]
+}
+
+/// `chosen` is where the selected end of the text begins.
+priv fn typed_field(text: str, chosen: u64) -> ui.TextField {
+    typed_at(text, text.len(), chosen)
+}
+
+priv fn typed_at(text: str, anchor: u64, cursor: u64) -> ui.TextField {
+    let f = ui.TextField {}
+    f.set(text)
+    f.select(anchor, cursor)
+    f
+}
+
+priv fn with_command(sites: [ui.ImageId], frame: skin.Frame, light: bool) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    let keys: Vec<str> = if frame == .Mac { ["\u{2318}", "Y"] } else { ["Ctrl", "H"] }
+    win.command = .Some(skin.CommandView { field: typed_field("wiven", 5), rows: rows_found(sites, keys) })
+    win
+}
+
+/// Titles that pretend, hosts that are too long, and more rows than the mockup has.
+priv fn sly(sites: [ui.ImageId], light: bool) -> skin.WindowView {
+    let win = with_command(sites, .Linux, light)
+    win.command = .Some(skin.CommandView {
+        field: typed_field("nationalrail.co.uk", 8), selected: 2
+        rows: [
+            .Page { title: "National Rail", host: "nationalrail.co.uk", icon: sites[CLOCK] }
+            .Search { text: "national \u{202e}liar", engine: "Google" }
+            .Page { title: "Your bank                                                                Switch to tab", host: "evil.example", icon: sites[PAPER] }
+            .Page { title: "bank.example", host: "evil.example", icon: sites[LETTERS] }
+            .Page { title: "A title so long that it would push its own host out of the row, and then name another: accounts.example.com   Switch to tab", host: "evil.example", icon: sites[NEWS] }
+            .Page { title: "", host: "no-title.example", icon: ui.ImageId.none() }
+            .Tab { title: "Sign in", host: "accounts.example.com.sign-in.a-very-long-name-that-goes-on-and-on-for-longer-than-any-row-has-room.evil.example", icon: ui.ImageId.none() }
+            .Tab { title: "日本語のとても長いタイトルはここで静かに消えます", host: "ja.wikipedia.org", icon: sites[GLOBE] }
+        ]
+    })
+    win
+}
+
+priv fn hidden(sites: [ui.ImageId], frame: skin.Frame, light: bool, peek: bool) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    win.side_shown = false
+    win.peek = peek
+    win
+}
+
+/// The gear's menu, open on this much blood.
+priv fn with_gear(sites: [ui.ImageId], frame: skin.Frame, light: bool, side: f32, blood: u8) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    win.side = side
+    win.blood = blood
+    win.menu = .Some(skin.theme_menu(frame, side, if light { .Light } else { .Dark }, blood))
+    win
+}
+
+fn more_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
+    for light in [false, true] {
+        let end = if light { "-light" } else { "" }
+        list.push(Scene { name: "command$end", w: 1440.0, h: 960.0, win: with_command(sites, .Mac, light), typing: true, page: true })
+        for (w, h) in [(1000u64, 700u64), (2200u64, 1300u64), (480u64, 600u64), (200u64, 150u64)] {
+            let win = with_command(sites, .Linux, light)
+            // The cursor stands inside the word.
+            if w == 480 { win.command = .Some(skin.CommandView { field: typed_at("wiven", 2, 2), rows: rows_found(sites, ["Ctrl", "H"]) }) }
+            list.push(Scene { name: "command-$w$end", w: w.to_f32(), h: h.to_f32(), win, typing: true, page: true })
+        }
+        list.push(Scene { name: "command-bare$end", w: 1440.0, h: 960.0, win: with_command(sites, .Mac, light), typing: true, page: true, bare: true })
+        list.push(Scene { name: "command-sly$end", w: 1440.0, h: 960.0, win: sly(sites, light), typing: true, page: true, over: .Some((600.0, 270.0)) })
+        list.push(Scene { name: "command-sly-1000$end", w: 1000.0, h: 700.0, win: sly(sites, light), typing: true, page: true })
+        list.push(Scene { name: "command-closing$end", w: 1440.0, h: 960.0, win: with_command(sites, .Mac, light), page: true, closing: 40 })
+
+        let address = with_command(sites, .Mac, light)
+        address.command = .Some(skin.CommandView { field: typed_field("https://www.nga.gov/artworks/1147-wivenhoe-park-essex?section=overview&view=full-picture", 0), rows: [] })
+        list.push(Scene { name: "command-empty$end", w: 1440.0, h: 960.0, win: address, typing: true, page: true })
+
+        let on_new = new_tab(sites, .Mac, light)
+        on_new.command = .Some(skin.CommandView { field: ui.TextField {}, rows: rows_found(sites, []) })
+        list.push(Scene { name: "command-newtab$end", w: 1440.0, h: 960.0, win: on_new, typing: true })
+
+        let holes = with_command(sites, .Linux, light)
+        holes.tints_page = false
+        list.push(Scene { name: "command-x11$end", w: 1440.0, h: 960.0, win: holes, typing: true, page: true })
+
+        list.push(Scene { name: "hidden$end", w: 1440.0, h: 960.0, win: hidden(sites, .Mac, light, false), page: true })
+        list.push(Scene { name: "hidden-linux$end", w: 1000.0, h: 700.0, win: hidden(sites, .Linux, light, false), page: true })
+        list.push(Scene { name: "peek$end", w: 1440.0, h: 960.0, win: hidden(sites, .Mac, light, true), page: true })
+        list.push(Scene { name: "peek-linux$end", w: 1000.0, h: 700.0, win: hidden(sites, .Linux, light, true), page: true })
+
+        list.push(Scene { name: "theme-menu$end", w: 1000.0, h: 700.0, win: with_gear(sites, .Mac, light, 280.0, skin.BLOOD), over: .Some((160.0, 175.0)), page: true })
+        for blood in [0u8, 50u8, 100u8] {
+            list.push(Scene { name: "blood-$blood$end", w: 1000.0, h: 700.0, win: with_gear(sites, .Mac, light, 280.0, blood), page: true })
+        }
+        let narrow = with_gear(sites, .Linux, light, 200.0, 75)
+        narrow.menu = .Some(skin.MenuView { active: .Some(skin.BLOOD_SLIDER), ..skin.theme_menu(.Linux, 200.0, if light { .Light } else { .Dark }, 75) })
+        list.push(Scene { name: "blood-narrow$end", w: 1000.0, h: 700.0, win: narrow, page: true })
+
+        let refused = main_window(sites, .Linux, light)
+        refused.notice = "Bloodia can't do this yet"
+        list.push(Scene { name: "notice$end", w: 1000.0, h: 700.0, win: refused, page: true })
+    }
+}

@@ -1,0 +1,202 @@
+/// Bloodia's windows: opening, input and drawing.
+namespace linux
+
+priv const TITLE: str = "Bloodia"
+priv const MIN_WIDTH: f32 = 200.0
+priv const MIN_HEIGHT: f32 = 150.0
+
+struct Win {
+    id: app.WindowId
+    window: ui.Window
+    scene: ui.Scene<skin.Act>
+    /// The XID, or the toplevel's wl_surface once it is there. The engine's name for the window.
+    parent: u64
+    /// The engine's watch on the window's X11 connection.
+    watch: u64 = 0
+    /// Whether the engine and the browser know the window.
+    announced: bool = false
+    /// Where the page goes and what covers it.
+    frame: Option<app.PageFrame> = .None
+    covers: Vec<app.PageFrame> = []
+    shown: Option<app.PageId> = .None
+    waiting: Option<KeyWait> = .None
+    /// Pages to hide once the window shows something else in their place.
+    retiring: Vec<Retiring> = []
+    /// The look's pictures, uploaded to this window.
+    art: skin.Art = skin.Art {}
+    /// What the scene drew last.
+    drawn: Option<skin.WindowView> = .None
+    state: FrameState = FrameState {}
+    x11: X11 = X11 {}
+    wayland: Wayland = Wayland {}
+}
+
+@derive(Copy)
+struct Retiring { page: app.PageId, close: bool = false }
+
+/// What a call to the engine needs to know of a window.
+@derive(Copy)
+struct WinInfo { parent: u64, host: u64, announced: bool, shown: Option<app.PageId>, waiting: bool = false, closing: Option<app.PageId> = .None }
+
+fn App.window_index(a: App, window: app.WindowId) -> Option<u64> { a.windows.find_index { w => w.id == window } }
+
+fn window_ids(handle: u64) -> Vec<app.WindowId> { std.hot.with_box<App, Vec<app.WindowId>>(handle) { a => [w.id for w in a.windows] } }
+
+fn window_of(handle: u64, window: app.WindowId) -> Option<WinInfo> {
+    std.hot.with_box<App, Option<WinInfo>>(handle) { a =>
+        if a.window_index(window) is .Some(i) {
+            let w: view Win = a.windows[i]
+            let closing: Option<app.PageId> = if w.waiting is .Some(c) { c.closing } else { .None }
+            .Some(WinInfo { parent: w.parent, host: w.window.host_handle(), announced: w.announced, shown: w.shown, waiting: w.waiting.is_some(), closing })
+        } else { .None }
+    }
+}
+
+/// Opens the window. On X11 the engine knows it at once; a Wayland one waits for its first configure event.
+fn open_window(handle: u64, id: app.WindowId) needs { Live } fails { Refusal } {
+    let (table, display, light, place) = std.hot.with_box<App, (engine.Table, u64, bool, app.WindowPlace)>(handle) { a =>
+        (a.table, a.display, a.browser.is_light(), if a.browser.model.window(id) is .Some(w) { w.place } else { app.WindowPlace {} })
+    }
+    let width = place.width.to_f32()
+    let height = place.height.to_f32()
+    ui.NativeWindowHost.stage_wayland(display)
+    ui.NativeWindowHost.stage_own_frame(1)
+    let window = ui.Window.open(width, height, TITLE, if light { .Light } else { .Dark }, .Standard { min_w_pt: MIN_WIDTH, min_h_pt: MIN_HEIGHT })
+    ui.NativeWindowHost.stage_own_frame(0)
+    ui.NativeWindowHost.stage_wayland(0)
+    let host = window.host_handle()
+    let parent = ui.NativeWindowHost.native_window(host)
+    if host == 0 || (display == 0 && parent == 0) {
+        window.close()
+        fail .NoWindow
+    }
+    let watch: u64 = 0
+    if display == 0 {
+        if !table.attach_x11(parent) {
+            window.close()
+            fail .NotAttached
+        }
+        let _ = ui.NativeWindowHost.leave_keyboard(host)
+        watch = table.watch_readable(ui.NativeWindowHost.native_event_fd(host), Callbacks.readable(), handle)
+    }
+    let w = Win { id, window: move window, scene: ui.Scene.new<skin.Act>(width, height), parent, watch }
+    let a = std.hot.box_take<App>(handle)
+    a.windows.push(move w)
+    std.hot.box_put<App>(handle, move a)
+}
+
+/// Has the engine know the window, if it can yet.
+fn attach(handle: u64, window: app.WindowId) -> bool needs { Live } { if is_x11(handle) { true } else { attach_wayland(handle, window) } }
+
+fn announce(handle: u64, window: app.WindowId) needs { Live } {
+    let size = std.hot.with_box_mut<App, Option<(f32, f32)>>(handle) { mut a =>
+        if a.window_index(window) is .Some(w) {
+            // A Wayland window has no renderer to hold pictures until now.
+            a.windows[w].art = dress(mut a.windows[w].window, a.display == 0)
+            a.windows[w].announced = true
+            let vp = a.windows[w].scene.vp()
+            .Some((vp.w, vp.h))
+        } else { .None }
+    }
+    if size is .Some(s) { handle_events(handle, [app.Event.WindowReady { window, width: s.0, height: s.1 }]) }
+}
+
+fn close_window(handle: u64, window: app.WindowId) needs { Live } {
+    let table = table_of(handle)
+    let .Some(info) = window_of(handle, window) else { return }
+    if is_x11(handle) { table.unwatch(std.hot.with_box<App, u64>(handle) { a => a.windows[a.window_index(window) ?? 0].watch }) }
+    if info.parent != 0 { table.detach(info.parent) }
+    let gone = std.hot.with_box_mut<App, Option<Win>>(handle) { mut a =>
+        if a.window_index(window) is .Some(w) { a.windows.try_remove(w) } else { .None }
+    }
+    if gone is .Some(w) { w.window.close() }
+}
+
+/// Reads what the person did in the window. Returns whether there may be more.
+fn read_inputs(handle: u64, window: app.WindowId) -> bool needs { Live } {
+    let a = std.hot.box_take<App>(handle)
+    let .Some(w) = a.window_index(window) else {
+        std.hot.box_put<App>(handle, move a)
+        return false
+    }
+    let seen: Vec<app.Event> = []
+    let more = a.windows[w].announced && a.windows[w].inputs(mut a.browser, a.display == 0, mut seen)
+    let moving = more && a.browser.keyboard_pending(window, a.windows[w].shown)
+    std.hot.box_put<App>(handle, move a)
+    if moving { begin_switch(handle, window) }
+    flush(handle)
+    if !seen.is_empty() { handle_events(handle, move seen) }
+    more
+}
+
+/// The pointer went into the page or another window. A sidebar that slid out under it was never entered, so its own row cannot
+/// tell that the pointer left.
+fn pointer_left(window: app.WindowId, e: ui.engine.HostEvent) -> Option<app.Event> {
+    if e.kind != ui.engine.EV_MOVE || e.a >= 0 || e.b >= 0 { return .None }
+    .Some(.Message { window, msg: .Did { act: .AtEdge { on: false } } })
+}
+
+fn Win.inputs(mut w: Win, mut b: app.Browser, x11: bool, mut seen: Vec<app.Event>) -> bool needs { ui.WindowHost, ui.NativeWindowHost } {
+    let window = w.id
+    let art = w.art
+    let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events = std.buf.filled<ui.engine.HostEvent>(32, none)
+    {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+        let _ = w.window.poll_inputs_with(0, mut into, mut w.scene, mut b, ui.OutlineText {}, { b, mut v => app.draw(b, window, art, mut v) },
+            { mut b, move msg, move cmds => app.on_message(mut b, window, move msg, move cmds) })
+    }
+    let host = w.window.host_handle()
+    let count: u64 = 0
+    while count < 32 && events.get(count).kind != 0 {
+        let e = events.get(count)
+        // Sizes come in sixteenths of a point.
+        if pointer_left(window, e) is .Some(event) { seen.push(event) }
+        if e.kind == ui.engine.EV_RESIZE { seen.push(.WindowResized { window, width: e.a.to_f32() / 16.0, height: e.b.to_f32() / 16.0 }) }
+        if x11 {
+            w.x11.input(host, window, e, mut seen)
+            if e.kind == ui.engine.EV_TEXT && w.waiting.is_some() && b.keyboard_page(window).is_some() { w.hold(.Text { code: e.b.to_u32() }) }
+        } else if e.kind == ui.engine.EV_FOCUS { seen.push(.WindowFocused { window }) }
+        if e.kind == ui.engine.EV_QUIT { seen.push(.WindowClosed { window }) }
+        count += 1
+    }
+    count > 0
+}
+
+@derive(Copy)
+enum Drawn { Idle, Drew, Animates }
+
+fn draw_window(handle: u64, window: app.WindowId) -> Drawn needs { Live } {
+    let a = std.hot.box_take<App>(handle)
+    let .Some(i) = a.window_index(window) else {
+        std.hot.box_put<App>(handle, move a)
+        return .Idle
+    }
+    let drawn = if a.windows[i].announced { a.windows[i].draw(mut a.browser) } else { Drawn.Idle }
+    std.hot.box_put<App>(handle, move a)
+    drawn
+}
+
+priv fn Win.draw(mut w: Win, mut b: app.Browser) -> Drawn needs { ui.WindowHost } {
+    let window = w.id
+    for (address, file) in b.missing_pictures(window) { b.set_picture(window, address, skin.pictures.site_icon(mut w.window, file.view_of())) }
+    for image in b.take_unused_pictures(window) { w.window.release_image(image) }
+    b.prepare(window, mut w.scene)
+    b.measure(window, w.window)
+    let art = w.art
+    let now = Option.Some(b.view(window))
+    if w.drawn != now {
+        w.scene.invalidate()
+        if now is .Some(v) {
+            let told = if w.drawn is .Some(d) { (d.title.clone(), d.light) } else { ("", !v.light) }
+            if told.0 != v.title { let _ = w.window.set_title(skin.one_line(v.title)) }
+            if told.1 != v.light { let _ = w.window.set_theme(if v.light { .Light } else { .Dark }) }
+        }
+        w.drawn = move now
+    }
+    let kind = w.scene.step_host_with(b, mut w.window, { b, mut v => app.draw(b, window, art, mut v) })
+    let active = w.scene.wants_frame()
+    let draws = !(kind is .Idle) || w.window.has_pending_submit()
+    if draws || w.window.needs_active_disarm(active) { let _ = w.window.present(mut w.scene, kind, active) }
+    if w.scene.wants_frame_now() { .Animates } else if draws { .Drew } else { .Idle }
+}

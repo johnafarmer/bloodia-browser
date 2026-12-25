@@ -1,0 +1,178 @@
+namespace skin
+
+/// The whole window. While a page shows, nothing is painted in `page_area`: the page is under it.
+pub fn draw(win: WindowView, art: Art, mut v: ui.View<Act>) {
+    let light = ui.clamp01(v.spring("light", if win.light { 1.0 } else { 0.0 }, DUSK))
+    // How much of the sidebar is beside the page, and how much is in sight. A peek moves only the second.
+    let beside = ui.clamp01(v.spring("side", if win.side_shown { 1.0 } else { 0.0 }, DRAWER))
+    let slid = ui.clamp01(v.spring("drawer", if win.side_shown || win.peek { 1.0 } else { 0.0 }, DRAWER))
+    let peeks = win.peek && !win.side_shown
+    // A hole cut in a page is there at once, so what fills it is too.
+    let out: f32 = if peeks && !win.tints_page { 1.0 } else { slid }
+    let over = out > beside
+    let look = Look { p: palette(light), art, light, focused: win.focused, w: v.width(), h: v.height(), side: win.side }
+    let edge = win.side * beside
+    v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        hot(mut v, win.keys)
+        if win.body is .Bare { fill(mut v, "bare", page_area(win.frame, look.w, look.h, win.page_side()), look.p.page) }
+        if win.body is .NewTab(_) {
+            fill(mut v, "ground", ui.Rect.new(0.0, 0.0, look.w, look.h), look.p.chrome)
+            engraving(mut v, plate(look.w, look.h, edge), look)
+        }
+        if out < 1.0 { sliver(mut v, win, look) }
+        if out > 0.0 && !over { drawer(mut v, win, out, false, look) }
+        if win.body is .NewTab(page) { new_tab(mut v, page, edge, look) }
+        if out > 0.0 && over { drawer(mut v, win, out, true, look) }
+        if win.frame == .Linux { title_bar(mut v, win.title, !win.is_new_tab(), look) }
+        if win.command is .Some(c) { command(mut v, win, c, look) }
+        if !win.notice.is_empty() { notice(mut v, win.notice, notice_box(page_area(win.frame, look.w, look.h, win.page_side())), look) }
+        if win.menu is .Some(m) { menu(mut v, m, win.keys, look) }
+    }
+}
+
+priv fn WindowView.is_new_tab(win: WindowView) -> bool { win.body is .NewTab(_) }
+
+/// Blood leaves the keys of what lies below a panel out, so every panel asks for them again.
+fn hot(mut v: ui.View<Act>, keys: Vec<Hot>) { for k in keys { v.key(k.key, k.mods, .Key { hot: k }) } }
+
+/// The field of the new tab page, for the app to give the keyboard to.
+pub fn address_field() -> ui.Id { ui.key("window").child("address").child("in").child("field") }
+
+/// The sidebar, `out` of the way in. Over the page it needs a ground of its own.
+priv fn drawer(mut v: ui.View<Act>, win: WindowView, out: f32, over: bool, look: Look) {
+    let at = ui.Rect.new(win.side * (out - 1.0), 0.0, win.side, look.h)
+    let clip = v.style(ui.Style { clip_children: true })
+    let solid = over || !win.is_new_tab()
+    place(mut v, "sidebar", at, clip) { mut v =>
+        if solid {
+            fill(mut v, "ground", ui.Rect.new(0.0, 0.0, win.side, look.h), look.p.chrome)
+            engraving(mut v, plate(look.w, look.h, win.side), look)
+        }
+        sidebar(mut v, win.frame, win.sidebar, win.side_shown, look)
+    }
+    if over { v.on_input() { move e => if e.kind is .Leave { .Send(.AtEdge { on: false }) } else { .Pass } } }
+    if solid { fill(mut v, "edge", ui.Rect.new(at.right(), top_of(win.frame), 1.0, look.h), look.p.edge) }
+}
+
+/// What stays of a hidden sidebar: a strip of its color and its edge line. Over the new tab page only the strip that
+/// feels the pointer is left.
+priv fn sliver(mut v: ui.View<Act>, win: WindowView, look: Look) {
+    let top = top_of(win.frame)
+    let at = ui.Rect.new(0.0, top, SLIVER + 1.0, look.h - top)
+    if !win.is_new_tab() {
+        fill(mut v, "sliver", at.with_w(SLIVER), look.p.chrome)
+        fill(mut v, "sliver-line", ui.Rect.new(SLIVER, top, 1.0, at.h), look.p.edge)
+    }
+    if win.side_shown || win.peek { return }
+    place(mut v, "at-edge", at, ui.StyleId.none()) { mut _v => }
+    v.on_input() { move e =>
+        match e.kind {
+            .Move => .Send(.AtEdge { on: true })
+            .Leave => .Send(.AtEdge { on: false })
+            _ => .Pass
+        }
+    }
+}
+
+/// One line at the page's foot. Nothing in it takes the pointer or the keyboard.
+priv fn notice(mut v: ui.View<Act>, text: str, at: ui.Rect, look: Look) {
+    let p = look.p
+    if !(at.w > 60.0) { return }
+    let style = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.overlay), border_w: 1.0, border: .Some(p.frame) })
+    place(mut v, "notice", at, style) { mut v =>
+        let inner = v.style(ui.Style { border_w: 1.0, border: .Some(p.line) })
+        place(mut v, "inner", ui.Rect.new(3.0, 3.0, at.w - 6.0, at.h - 6.0), inner) { mut _v => }
+        let ink = Ink { color: p.text, under: p.overlay, under_end: p.overlay }
+        let wide = std.num.min(words_width(mut v, text, ink).ceil(), at.w - 52.0)
+        // The diamond and the words stand in the middle together.
+        let x = ((at.w - wide - 20.0) / 2.0).round()
+        diamond(mut v, "mark", x + 4.5, at.h / 2.0, 7.0, p.trim, p.overlay)
+        words(mut v, "text", text, ui.Rect.new(x + 20.0, 0.0, wide + 16.0, at.h), ink)
+    }
+}
+
+priv fn engraving(mut v: ui.View<Act>, at: Plate, look: Look) {
+    // While the theme changes, the light picture comes in over the dark one.
+    if look.light < 1.0 { picture(mut v, "dark", at.at, look.art.dark, 1.0) }
+    picture(mut v, "light", at.at, look.art.light, look.light)
+    if at.dusk is .Some(x) {
+        veil(mut v, "right", ui.Rect.new(x, 0.0, at.at.right() - x, look.h), .Right, look.p.chrome, look.p.stone)
+    }
+}
+
+/// The Linux title bar. The engraving shows through it on the new tab page.
+priv fn title_bar(mut v: ui.View<Act>, title: str, solid: bool, look: Look) {
+    let p = look.p
+    if solid { fill(mut v, "bar-back", ui.Rect.new(0.0, 0.0, look.w, TITLE_BAR), p.chrome) }
+    fill(mut v, "bar-line", ui.Rect.new(0.0, TITLE_BAR - 1.0, look.w, 1.0), p.edge)
+    place(mut v, "bar", ui.Rect.new(0.0, 0.0, look.w - 110.0, TITLE_BAR - 1.0), ui.StyleId.none()) { mut _v => }
+    v.on_input() { move e =>
+        match e.kind {
+            .Down { button, clicks } if button == .Left => .Send(if clicks == 2 { .Maximize } else { .MoveWindow })
+            .Up { .. } | .Cancel => .Send(.LetGo)
+            _ => .Pass
+        }
+    }
+    let ink = Ink { color: if look.focused { p.second } else { p.off }, under: p.chrome, under_end: p.chrome }
+    // In the middle of the window, clear of the buttons on one side and as far from the edge on the other.
+    let room = std.num.max(look.w - 232.0, 0.0)
+    let wide = words_width(mut v, title, ink)
+    let shown = std.num.min(wide + 16.0, room)
+    words(mut v, "title", title, ui.Rect.new((look.w - std.num.min(wide, room)) / 2.0, 0.0, shown, TITLE_BAR - 1.0), ink)
+    let bright = Look { p: Palette { second: p.text, ..p }, ..look }
+    let at = ui.Rect.new(look.w - 38.0, 3.0, 32.0, 30.0)
+    icon_button(mut v, "minimize", "Minimize", icons.MINUS, at.offset(-68.0, 0.0), 15.0, true, bright, .Minimize)
+    icon_button(mut v, "maximize", "Maximize", icons.SQUARE, at.offset(-34.0, 0.0), 12.0, true, bright, .Maximize)
+    icon_button(mut v, "close", "Close", icons.CLOSE, at, 15.0, true, bright, .CloseWindow)
+}
+
+/// The new tab page: the moon, the address line and the recent pages, over the engraving.
+priv fn new_tab(mut v: ui.View<Act>, page: NewTabView, edge: f32, look: Look) {
+    let p = look.p
+    let at = new_tab_shape(look.w, look.h, edge)
+    picture(mut v, "moon", at.moon, look.art.moon, 1.0)
+    let line = at.line
+    let air = (line.h - 1.0 - at.text * 1.25) / 2.0
+    let field = v.style(ui.Style {
+        font: ui.Font.sized(at.text, FACE)
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.clear())
+        pressed_bg: .Some(ui.Color.clear())
+        color: .Some(if page.typed.is_empty() { p.second } else { p.bright })
+        caret_ink: .Some(p.caret)
+        // The cursor is as tall as what is left: 1.25 times the text.
+        pad: ui.Insets { left: 4.0, top: air, right: 4.0, bottom: air }
+    })
+    place(mut v, "address", line, ui.StyleId.none()) { mut v =>
+        let spec = ui.FieldSpec { w: .Fixed { pt: line.w }, h: .Fixed { pt: line.h - 1.0 }, style: field }
+        v.field("field", "Search or enter address", page.typed, spec) { move text => .Type { text } }
+        v.on_input() { move e => if e.kind is .Key { key: .Enter, .. } { .Send(.Go { mods: e.mods }) } else { .Pass } }
+    }
+    fill(mut v, "line", ui.Rect.new(line.x, line.bottom() - 1.0, line.w, 1.0), p.crimson)
+    diamond(mut v, "line-diamond", line.x + line.w / 2.0, line.bottom() - 0.5, 9.0, p.crimson, p.chrome)
+    for i in 0..page.recent.len() {
+        let .Some(row) = recent_row(look.w, look.h, edge, i) else { break }
+        recent(mut v, page.recent[i], row, at, look)
+    }
+}
+
+priv fn recent(mut v: ui.View<Act>, r: Recent, at: ui.Rect, shape: NewTabShape, look: Look) {
+    let p = look.p
+    let id = r.id
+    let key = "recent-$id"
+    let ink = Ink { size: shape.row_text, color: p.text, under: p.chrome, under_end: p.chrome }
+    let title = words_width(mut v, r.title, ink)
+    let wide = std.num.min(title, at.w - 27.0)
+    let all = at.w - 27.0
+    // The page is a picture here, so the row under the pointer brightens instead of getting a fill.
+    let over = v.hover_within(v.scope_id().child(key).child("in"))
+    place(mut v, key, at, ui.StyleId.none()) { mut v =>
+        hit(mut v, r.title, at.w, at.h, look, false, .PickRecent { id })
+        site_icon(mut v, "icon", r.icon, 0.0, (at.h - 16.0) / 2.0, look)
+        let lit = Ink { color: if over { p.bright } else { p.text }, ..ink }
+        words(mut v, "title", r.title, ui.Rect.new(27.0, 0.0, std.num.min(wide + 16.0, all), at.h), lit)
+        if shape.hosts && wide + 60.0 < all {
+            words(mut v, "host", r.host, ui.Rect.new(27.0 + wide + 11.0, 0.0, all - wide - 11.0, at.h), Ink { color: p.second, ..ink })
+        }
+    }
+}

@@ -1,0 +1,273 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index 9d6eba8..5d81e16 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -523,6 +523,13 @@ pub extern service MacUnsafeHost {
+
+ /// The native window behind a `WindowHost` handle, for a program whose event loop belongs to someone else.
+-/// Such a loop calls `WindowHost.poll` with no wait each time the event descriptor is readable.
++/// Call `WindowHost.poll` with no wait on X11 readability or after the owner reads the shared Wayland display.
+ pub extern service NativeWindowHost {
++    /// Borrow this display around Window.open (clear with 0). Its owner reads the socket and handles seat input.
++    fn stage_wayland(display: u64) = "blood_ui_stage_wayland"
++    /// After each read until configured, pump the private queue. Returns 1 with wl_surface, xdg_surface,
++    /// xdg_toplevel, 0 while waiting, or -1 on failure. After that, poll the window with no wait.
++    fn wayland_ready(host: u64, mut surfaces: [u64]) -> i32 = "blood_ui_wayland_ready"
++    /// Give one borrowed wl_surface a subsurface role above this window. Coordinates are surface-local.
++    fn wayland_child(host: u64, surface: u64, x: i32, y: i32) -> i32 = "blood_ui_wayland_child"
+     /// The X11 window id, or `0` for a window that is closed, headless or on Wayland.
+     fn native_window(host: u64) -> u64 = "blood_ui_native_window"
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index f390ff5..93a81eb 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -47,4 +47,10 @@ _Static_assert(EV_QUIT == UI_INBOX_EV_QUIT, "EV_QUIT must match UI_INBOX_EV_QUIT
+ static UiHostTable g_shells = UI_HOST_TABLE_INIT;
+
++static _Thread_local struct wl_display *staged_display;
++
++void blood_ui_stage_wayland(uint64_t display) {
++    staged_display = (struct wl_display *)(uintptr_t)display;
++}
++
+ #define BORROW_SHELL(var, host) UI_HOST_BORROW(LinuxShell, var, &g_shells, (host))
+
+@@ -852,5 +858,6 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
+         const char *wl = getenv("WAYLAND_DISPLAY");
+         const char *x = getenv("DISPLAY");
+-        ok = (wl && wl[0] && open_wayland(s)) || (x && x[0] && open_x11(s));
++        ok = staged_display ? open_wayland(s, staged_display)
++                            : (wl && wl[0] && open_wayland(s, NULL)) || (x && x[0] && open_x11(s));
+         if (!ok) fprintf(stderr, "ui linux: no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) display to open a window on\n");
+     }
+@@ -1745,5 +1752,8 @@ uint64_t blood_linux_set_visible(uint64_t host, uint64_t visible) {
+     bool want_visible = visible != 0;
+     if (!s || s->dead || s->kind == UI_SURFACE_HEADLESS || ui_shell_core_is_visible(&s->core) == want_visible) return 0;
++    // A borrowed display supports the initial show only. A remap would invalidate the shared shell objects.
++    if (s->wl_queue && !want_visible) return 0;
+     ui_shell_core_set_visible(&s->core, want_visible);
++    if (s->wl_queue) return 1;
+     if (s->kind == UI_SURFACE_XCB) {
+         x11_set_visible(s);
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 0c3e85d..35788d9 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -133,4 +133,8 @@ typedef struct LinuxShell {
+     // Wayland
+     struct wl_display    *wl_dpy;
++    struct wl_event_queue *wl_queue; // non-NULL only on a borrowed display
++    struct wl_callback *wl_sync;
++    struct wl_subcompositor *wl_subcomp;
++    struct wl_subsurface *wl_child;
+     struct wl_registry   *wl_reg;
+     struct wl_compositor *wl_comp;
+@@ -315,5 +319,5 @@ UI_LINUX_INTERNAL void     ui_linux_ime_queue_commit_locked(LinuxShell *s, const
+ UI_LINUX_INTERNAL void     sync_wayland_min_size(LinuxShell *s);
+ UI_LINUX_INTERNAL void     teardown_wayland(LinuxShell *s);
+-UI_LINUX_INTERNAL bool     open_wayland(LinuxShell *s);
++UI_LINUX_INTERNAL bool     open_wayland(LinuxShell *s, struct wl_display *display);
+ UI_LINUX_INTERNAL bool     wayland_wait(LinuxShell *s, uint64_t host, int timeout);
+ UI_LINUX_INTERNAL void     wayland_dispatch_pending(LinuxShell *s);
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index e9cc922..e14f282 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -892,5 +892,7 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+     WaylandRegistry *state = d;
+     LinuxShell *s = state->shell;
+-    if (s->is_panel && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
++    if (s->wl_queue && !s->wl_subcomp && strcmp(iface, wl_subcompositor_interface.name) == 0) {
++        s->wl_subcomp = wl_registry_bind(reg, name, &wl_subcompositor_interface, 1);
++    } else if (s->is_panel && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
+         state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
+     } else if (strcmp(iface, wl_compositor_interface.name) == 0 && !s->wl_comp) {
+@@ -919,5 +921,5 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+             }
+         }
+-    } else if (strcmp(iface, wl_seat_interface.name) == 0 && !s->wl_seat) {
++    } else if (strcmp(iface, wl_seat_interface.name) == 0 && !s->wl_seat && !s->wl_queue) {
+         uint32_t bind_ver = ver < 5u ? ver : 5u;
+         s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, bind_ver);
+@@ -1014,4 +1016,7 @@ static bool create_toplevel(LinuxShell *s, const char *app_id) {
+
+ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
++    if (s->wl_child) { wl_subsurface_destroy(s->wl_child); s->wl_child = NULL; }
++    if (s->wl_subcomp) { wl_subcompositor_destroy(s->wl_subcomp); s->wl_subcomp = NULL; }
++    if (s->wl_sync) { wl_callback_destroy(s->wl_sync); s->wl_sync = NULL; }
+     wl_clip_release(s);
+ #if UI_LINUX_HAS_TEXT_INPUT
+@@ -1053,5 +1058,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+     if (s->wl_reg) { wl_registry_destroy(s->wl_reg); s->wl_reg = NULL; }
+     free(reg);
+-    if (s->wl_dpy) { wl_display_disconnect(s->wl_dpy); s->wl_dpy = NULL; }
++    if (s->wl_queue) { wl_event_queue_destroy(s->wl_queue); s->wl_queue = NULL; }
++    else if (s->wl_dpy) wl_display_disconnect(s->wl_dpy);
++    s->wl_dpy = NULL;
+     if (s->xkb_st) { xkb_state_unref(s->xkb_st); s->xkb_st = NULL; }
+     if (s->xkb_map) { xkb_keymap_unref(s->xkb_map); s->xkb_map = NULL; }
+@@ -1060,17 +1067,5 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+ }
+
+-UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+-    uint32_t init_w = s->w_pt, init_h = s->h_pt;
+-    int32_t init_rate = s->rep_rate, init_delay = s->rep_delay_ms;
+-    s->wl_dpy = wl_display_connect(NULL);
+-    if (!s->wl_dpy) return false;
+-    (void)wl_clip_acquire(s);
+-    s->wl_reg = wl_display_get_registry(s->wl_dpy);
+-    if (!s->wl_reg) goto fail;
+-    WaylandRegistry *reg = calloc(1, sizeof(*reg));
+-    if (!reg) goto fail;
+-    reg->shell = s;
+-    if (wl_registry_add_listener(s->wl_reg, &reg_l, reg) < 0) { free(reg); goto fail; }
+-    if (wl_display_roundtrip(s->wl_dpy) < 0 || wl_display_roundtrip(s->wl_dpy) < 0) goto fail;
++static bool wayland_surface(LinuxShell *s, WaylandRegistry *reg) {
+     if (!s->wl_comp || (!reg->manager && !s->xdg_base)) goto fail;
+     int32_t sc = 1;
+@@ -1119,8 +1114,10 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+     }
+     wl_surface_commit(s->wl_surf);
+-    for (int i = 0; i < 50 && !s->configured; i++) {
+-        if (wl_display_roundtrip(s->wl_dpy) < 0 || reg->closed) goto fail;
+-    }
+-    if (!s->configured) goto fail;
++    return true;
++fail:
++    return false;
++}
++
++static bool wayland_renderer(LinuxShell *s) {
+     float es = effective_scale(s);
+     uint32_t gw = s->w_pt, gh = s->h_pt;
+@@ -1128,5 +1125,5 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+     UiSurface sd = { .kind = UI_SURFACE_WAYLAND, .display = s->wl_dpy, .wl_surface = s->wl_surf };
+     s->gpu = ui_gpu_create(&sd, gw, gh, es);
+-    if (!s->gpu) goto fail;
++    if (!s->gpu) return false;
+     s->kind = UI_SURFACE_WAYLAND;
+     // The size above assumed the largest limit; a smaller one can break its fit to buffer_scale.
+@@ -1139,4 +1136,53 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+     }
+     return true;
++}
++
++static void registry_ready(void *data, struct wl_callback *cb, uint32_t serial) {
++    (void)serial;
++    LinuxShell *s = data;
++    wl_callback_destroy(cb);
++    s->wl_sync = NULL;
++    if (!s->wl_subcomp || !wayland_surface(s, wayland_registry(s))) shell_die(s);
++}
++static const struct wl_callback_listener registry_ready_l = { .done = registry_ready };
++
++UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s, struct wl_display *display) {
++    uint32_t init_w = s->w_pt, init_h = s->h_pt;
++    int32_t init_rate = s->rep_rate, init_delay = s->rep_delay_ms;
++    if (display) {
++        // Put both new proxies on our queue from birth, without moving the owner's display proxy.
++        s->wl_queue = wl_display_create_queue(display);
++        if (!s->wl_queue) return false;
++        s->wl_dpy = display;
++        struct wl_display *wrapper = wl_proxy_create_wrapper(s->wl_dpy);
++        if (!wrapper) goto fail;
++        wl_proxy_set_queue((struct wl_proxy *)wrapper, s->wl_queue);
++        s->wl_reg = wl_display_get_registry(wrapper);
++        s->wl_sync = wl_display_sync(wrapper);
++        wl_proxy_wrapper_destroy(wrapper);
++        if (!s->wl_sync || wl_callback_add_listener(s->wl_sync, &registry_ready_l, s) < 0) goto fail;
++    } else {
++        s->wl_dpy = wl_display_connect(NULL);
++        if (!s->wl_dpy) return false;
++        (void)wl_clip_acquire(s);
++        s->wl_reg = wl_display_get_registry(s->wl_dpy);
++    }
++    if (!s->wl_reg) goto fail;
++    WaylandRegistry *reg = calloc(1, sizeof(*reg));
++    if (!reg) goto fail;
++    reg->shell = s;
++    if (wl_registry_add_listener(s->wl_reg, &reg_l, reg) < 0) { free(reg); goto fail; }
++    if (s->wl_queue) {
++        s->kind = UI_SURFACE_WAYLAND;
++        if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) goto fail;
++        return true;
++    }
++    if (wl_display_roundtrip(s->wl_dpy) < 0 || wl_display_roundtrip(s->wl_dpy) < 0) goto fail;
++    if (!wayland_surface(s, reg)) goto fail;
++    for (int i = 0; i < 50 && !s->configured; i++) {
++        if (wl_display_roundtrip(s->wl_dpy) < 0 || reg->closed) goto fail;
++    }
++    if (!s->configured) goto fail;
++    if (wayland_renderer(s)) return true;
+ fail:
+     teardown_wayland(s);
+@@ -1156,4 +1202,5 @@ fail:
+ // Waits for compositor input; false when the connection is gone and will never answer again.
+ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, uint64_t host, int timeout) {
++    if (s->wl_queue) return true;
+     // Read through prepare_read so no other reader of this display can lose an event.
+     int spins = 0;
+@@ -1183,8 +1230,37 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, uint64_t host, int timeout) {
+
+ UI_LINUX_INTERNAL void wayland_dispatch_pending(LinuxShell *s) {
+-    if (wl_display_dispatch_pending(s->wl_dpy) < 0 || wl_display_get_error(s->wl_dpy) != 0) shell_die(s);
++    int n = s->wl_queue ? wl_display_dispatch_queue_pending(s->wl_dpy, s->wl_queue)
++                        : wl_display_dispatch_pending(s->wl_dpy);
++    if (n < 0 || wl_display_get_error(s->wl_dpy) != 0) shell_die(s);
+     else if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+ }
+
++#ifdef UI_LINUX_SHELL_UNITY
++int32_t blood_ui_wayland_ready(uint64_t host, uint64_t *out, uint64_t cap) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->wl_queue || !out || cap < 3) return -1;
++    wayland_dispatch_pending(s);
++    if (s->dead) return -1;
++    if (!s->configured) return 0;
++    if (!s->gpu && !wayland_renderer(s)) return -1;
++    out[0] = (uintptr_t)s->wl_surf;
++    out[1] = (uintptr_t)s->xdg_surf;
++    out[2] = (uintptr_t)s->xdg_top;
++    return 1;
++}
++
++int32_t blood_ui_wayland_child(uint64_t host, uint64_t surface, int32_t x, int32_t y) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || !s->wl_subcomp || !s->configured || s->wl_child || !surface) return 0;
++    s->wl_child = wl_subcompositor_get_subsurface(s->wl_subcomp, (struct wl_surface *)(uintptr_t)surface, s->wl_surf);
++    if (!s->wl_child) return 0;
++    // New subsurfaces stack above the parent. Latch the position before the child can draw independently.
++    wl_subsurface_set_position(s->wl_child, x, y);
++    wl_subsurface_set_desync(s->wl_child);
++    wl_surface_commit(s->wl_surf);
++    return wl_display_flush(s->wl_dpy) >= 0 || errno == EAGAIN;
++}
++#endif
++
+ static void frame_done(void *d, struct wl_callback *cb, uint32_t t) {
+     (void)t;
+@@ -1201,4 +1277,6 @@ static const struct wl_callback_listener frame_l = { .done = frame_done };
+ // Asks to be told when the compositor has shown the next commit.
+ UI_LINUX_INTERNAL void wayland_request_frame(LinuxShell *s) {
++    // Otherwise an independently drawn child's old buffer enlarges the bounds again during a shrink.
++    if (s->wl_queue) xdg_surface_set_window_geometry(s->xdg_surf, 0, 0, s->w_pt, s->h_pt);
+     if (s->is_panel && !s->xdg_top) {
+         WaylandRegistry *reg = wayland_registry(s);
+@@ -1220,4 +1298,5 @@ UI_LINUX_INTERNAL void wayland_drop_frame(LinuxShell *s) {
+ UI_LINUX_INTERNAL bool wayland_frame_ready(LinuxShell *s) {
+     if (atomic_load_explicit(&s->dead, memory_order_acquire) || ui_shell_core_is_closing(&s->core)) return false;
++    if (s->wl_queue && s->frame_cb) s->frame_skipped = true;
+     uint64_t deadline = mono_ns() + WL_FRAME_WAIT_NS;
+     while (s->frame_cb && !s->frame_skipped) {
+@@ -1342,4 +1421,5 @@ UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor ne
+
+ UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t nbytes) {
++    if (s && s->wl_queue) return 0;
+     if (!s || !s->wl_dpy || (nbytes > 0u && !text) || nbytes > WL_CLIP_MAX) return 0uLL;
+     if (wl_display_get_error(s->wl_dpy) != 0) { shell_die(s); return 0uLL; }
+@@ -1400,4 +1480,5 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t
+
+ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap) {
++    if (s && s->wl_queue) return 0;
+     if (!s || !s->wl_dpy) return 0uLL;
+     if (wl_display_get_error(s->wl_dpy) != 0) { shell_die(s); return 0uLL; }

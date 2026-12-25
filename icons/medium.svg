@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>Bloodia · Moonlit Lancet</title>
+  <rect x=".4" y=".4" width="31.2" height="31.2" rx="6.8" fill="#070709"
+        stroke="#d8cfc8" stroke-opacity=".41" stroke-width=".8"/>
+  <path fill="#d8cfc8" fill-rule="evenodd"
+        d="M7 27V15Q7 9 16 2.5Q25 9 25 15V27H26V29H6V27Z
+           M10 27H15V17Q15 14.5 12.5 13Q10 14.5 10 17Z
+           M22 27H17V17Q17 14.5 19.5 13Q22 14.5 22 17Z"/>
+  <path fill="#070709" d="M8 16Q8 10 16 4Q24 10 24 16Q23 10.7 16 5.3Q9 10.7 8 16Z"/>
+  <circle cx="16" cy="10.5" r="3.6" fill="#070709"/>
+  <circle cx="16" cy="10.5" r="2.55" fill="#b8292f"/>
+  <path fill="#d8cfc8" d="M14.4 17Q16 16.4 17.6 17V18H14.4Z"/>
+</svg>

@@ -1,0 +1,109 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index d02b794..44e76df 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -537,9 +537,13 @@ pub extern service NativeWindowHost {
+         child_press: std.ffi.CFn<fn(u64) -> ()>) = "blood_ui_wayland_dispatch"
+     /// Cancel an unfinished compose sequence and key repeat when keyboard ownership changes.
+     fn wayland_reset_keys(host: u64) = "blood_ui_wayland_reset_keys"
+-    /// Give one borrowed wl_surface a subsurface role below this window. Coordinates are surface-local.
++    /// Give a borrowed wl_surface a subsurface role below this window, above the children it has. Coordinates are
++    /// surface-local. Returns 0 on failure, and with eight children.
+     fn wayland_child(host: u64, surface: u64, x: i32, y: i32) -> i32 = "blood_ui_wayland_child"
+-    /// One child frame followed by any covers, each x,y,width,height in surface coordinates.
++    /// Take the role back, which unmaps the child. Call it before the surface's owner destroys the surface.
++    fn wayland_drop_child(host: u64, surface: u64) = "blood_ui_wayland_drop_child"
++    /// The frame of the newest child followed by any covers, each x,y,width,height in surface coordinates. Empty when
++    /// all input belongs to this window.
+     fn wayland_region(host: u64, rects: [i32]) = "blood_ui_wayland_region"
+     /// The X11 window id, or `0` for a window that is closed, headless or on Wayland.
+     fn native_window(host: u64) -> u64 = "blood_ui_native_window"
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 5d9d2f2..67b2a88 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -135,7 +135,8 @@ typedef struct LinuxShell {
+     struct wl_event_queue *wl_queue; // non-NULL only on a borrowed display
+     struct wl_callback *wl_sync;
+     struct wl_subcompositor *wl_subcomp;
+-    struct wl_subsurface *wl_child;
++    struct wl_subsurface *wl_child[8]; // the newest last
++    uint32_t wl_children;
+     bool wl_resize_pending, wl_over_child;
+     void (*wl_child_press)(uint64_t);
+     uint64_t wl_key_context;
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index 0a5592f..33c4f9d 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -549,7 +549,7 @@ UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind) {
+ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
+     (void)p;
+     LinuxShell *s = d;
+-    s->wl_over_child = sf && s->wl_child && wl_subsurface_get_user_data(s->wl_child) == sf;
++    s->wl_over_child = sf && s->wl_children && wl_subsurface_get_user_data(s->wl_child[s->wl_children - 1]) == sf;
+     if (sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
+     s->ptr_serial = ser;
+     s->ptr_inside = true;
+@@ -1042,7 +1042,7 @@ static bool create_toplevel(LinuxShell *s, const char *app_id) {
+ }
+ 
+ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+-    if (s->wl_child) { wl_subsurface_destroy(s->wl_child); s->wl_child = NULL; }
++    while (s->wl_children) wl_subsurface_destroy(s->wl_child[--s->wl_children]);
+     if (s->wl_subcomp) { wl_subcompositor_destroy(s->wl_subcomp); s->wl_subcomp = NULL; }
+     if (s->wl_sync) { wl_callback_destroy(s->wl_sync); s->wl_sync = NULL; }
+     wl_clip_release(s);
+@@ -1301,27 +1301,42 @@ void blood_ui_wayland_reset_keys(uint64_t host) {
+ 
+ int32_t blood_ui_wayland_child(uint64_t host, uint64_t surface, int32_t x, int32_t y) {
+     BORROW_SHELL(s, host);
+-    if (!s || s->dead || !s->wl_subcomp || !s->configured || s->wl_child || !surface) return 0;
+-    s->wl_child = wl_subcompositor_get_subsurface(s->wl_subcomp, (struct wl_surface *)(uintptr_t)surface, s->wl_surf);
+-    if (!s->wl_child) return 0;
++    if (!s || s->dead || !s->wl_subcomp || !s->configured || s->wl_children == 8 || !surface) return 0;
++    struct wl_subsurface *child =
++        wl_subcompositor_get_subsurface(s->wl_subcomp, (struct wl_surface *)(uintptr_t)surface, s->wl_surf);
++    if (!child) return 0;
++    s->wl_child[s->wl_children++] = child;
+     // Commit the initial stacking and position before the engine maps the page.
+-    wl_subsurface_set_user_data(s->wl_child, (void *)(uintptr_t)surface);
+-    wl_subsurface_place_below(s->wl_child, s->wl_surf);
+-    wl_subsurface_set_position(s->wl_child, x, y);
+-    wl_subsurface_set_desync(s->wl_child);
++    wl_subsurface_set_user_data(child, (void *)(uintptr_t)surface);
++    wl_subsurface_place_below(child, s->wl_surf);
++    wl_subsurface_set_position(child, x, y);
++    wl_subsurface_set_desync(child);
+     wl_surface_commit(s->wl_surf);
+     return wl_display_flush(s->wl_dpy) >= 0 || errno == EAGAIN;
+ }
+ 
++void blood_ui_wayland_drop_child(uint64_t host, uint64_t surface) {
++    BORROW_SHELL(s, host);
++    if (!s) return;
++    for (uint32_t i = 0; i < s->wl_children; i++) {
++        if ((uintptr_t)wl_subsurface_get_user_data(s->wl_child[i]) != surface) continue;
++        wl_subsurface_destroy(s->wl_child[i]);
++        s->wl_children--;
++        memmove(&s->wl_child[i], &s->wl_child[i + 1], (s->wl_children - i) * sizeof s->wl_child[0]);
++        if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
++        return;
++    }
++}
++
+ // Surface coordinates stay logical at every buffer scale. Only the covers take input over the child.
+ void blood_ui_wayland_region(uint64_t host, const int32_t *rects, uint64_t count) {
+     BORROW_SHELL(s, host);
+-    if (!s || s->dead || !s->wl_child || !rects || count < 4 || count % 4) return;
++    if (!s || s->dead || !s->wl_queue || !s->configured || count % 4 || (count && !rects)) return;
+     struct wl_region *region = wl_compositor_create_region(s->wl_comp);
+     if (!region) { shell_die(s); return; }
+     wl_region_add(region, 0, 0, s->w_pt, s->h_pt);
+-    wl_subsurface_set_position(s->wl_child, rects[0], rects[1]);
+-    if (rects[2] > 0 && rects[3] > 0)
++    if (count && s->wl_children) wl_subsurface_set_position(s->wl_child[s->wl_children - 1], rects[0], rects[1]);
++    if (count && rects[2] > 0 && rects[3] > 0)
+         wl_region_subtract(region, rects[0], rects[1], rects[2], rects[3]);
+     for (uint64_t i = 4; i < count; i += 4) {
+         if (rects[i+2] > 0 && rects[i+3] > 0)

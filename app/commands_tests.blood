@@ -1,0 +1,112 @@
+namespace app
+
+/// `keys` as a person writes them, such as "ctrl+shift+t".
+fn chord(keys: str) -> Chord {
+    let c = Chord { key: "" }
+    for part in keys.split("+") {
+        match part {
+            "ctrl" => c.ctrl = true
+            "alt" => c.alt = true
+            "shift" => c.shift = true
+            "cmd" => c.cmd = true
+            _ => c.key = part.clone()
+        }
+    }
+    c
+}
+
+fn command(system: System, keys: str) -> Option<Command> {
+    match shortcut_for(system, chord(keys)) { .Some(s) => .Some(s.command), .None => .None }
+}
+
+fn page_first(system: System, keys: str) -> bool { shortcut_for(system, chord(keys)) is .Some(s) && s.page_first }
+
+/// Every key in both columns must ask for the command.
+fn same(linux: str, mac: str, wanted: Command) -> bool {
+    for keys in linux.split(" ") { if command(.Linux, keys) != .Some(wanted) { return false } }
+    for keys in mac.split(" ") { if command(.Mac, keys) != .Some(wanted) { return false } }
+    true
+}
+
+test "tabs have Ardia's keys" {
+    assert same("ctrl+t", "cmd+t", .NewTab)
+    assert same("ctrl+w", "cmd+w", .CloseTab)
+    assert same("ctrl+shift+k", "cmd+shift+k", .CloseAllTabs)
+    assert same("ctrl+shift+t", "cmd+shift+t", .ReopenClosedTab)
+    assert same("ctrl+shift+] ctrl+PageDown ctrl+alt+Down", "cmd+shift+] cmd+} ctrl+PageDown cmd+alt+Down", .NextTab)
+    assert same("ctrl+shift+[ ctrl+PageUp ctrl+alt+Up", "cmd+shift+[ cmd+{ ctrl+PageUp cmd+alt+Up", .PreviousTab)
+    assert same("ctrl+Tab", "ctrl+Tab", .SwitchRecentTab { back: false })
+    assert same("ctrl+shift+Tab", "ctrl+shift+Tab", .SwitchRecentTab { back: true })
+    assert same("ctrl+shift+PageUp", "ctrl+shift+PageUp", .MoveTabUp)
+    assert same("ctrl+shift+PageDown", "ctrl+shift+PageDown", .MoveTabDown)
+    assert same("ctrl+1", "cmd+1", .SelectTab { index: 0 })
+    assert same("ctrl+8", "cmd+8", .SelectTab { index: 7 })
+    assert same("ctrl+9", "cmd+9", .SelectLastTab)
+}
+
+test "pins, groups, windows and profiles have Ardia's keys" {
+    assert same("ctrl+alt+shift+d", "cmd+alt+shift+d", .TogglePin)
+    assert same("ctrl+alt+t ctrl+cmd+c", "cmd+alt+t ctrl+cmd+c", .NewTabInGroup)
+    assert same("ctrl+cmd+n ctrl+cmd+p", "ctrl+cmd+n ctrl+cmd+p", .NewGroupWithTab)
+    assert same("ctrl+cmd+w", "ctrl+cmd+w", .CloseGroup)
+    assert same("ctrl+n", "cmd+n", .NewWindow)
+    assert same("ctrl+shift+w", "cmd+shift+w", .CloseWindow)
+    assert same("ctrl+alt+Right", "cmd+alt+Right", .NextProfile)
+    assert same("ctrl+alt+Left", "cmd+alt+Left", .PreviousProfile)
+    assert same("ctrl+shift+m", "cmd+shift+m", .OpenProfileMenu)
+    assert same("alt+1", "ctrl+1", .SwitchProfile { index: 0 })
+    assert same("alt+9", "ctrl+9", .SwitchProfile { index: 8 })
+}
+
+test "the page, the command bar and the app have Ardia's keys" {
+    assert same("ctrl+[ alt+Left", "cmd+[ cmd+Left", .Back)
+    assert same("ctrl+] alt+Right", "cmd+] cmd+Right", .Forward)
+    assert same("ctrl+r F5", "cmd+r", .Reload)
+    assert same("ctrl+shift+r shift+F5", "cmd+shift+r", .ForceReload)
+    assert same("ctrl+.", "cmd+.", .Stop)
+    assert same("ctrl+l F6 alt+d", "cmd+l ctrl+F5", .OpenCommandBar)
+    assert same("ctrl+s ctrl+shift+l ctrl+shift+f", "cmd+s cmd+shift+l cmd+shift+f", .ToggleSidebar)
+    assert same("ctrl+,", "cmd+,", .OpenSettings)
+    assert same("ctrl+shift+q", "cmd+q", .Quit)
+}
+
+test "a key that is no shortcut on this system is left alone" {
+    for keys in ["t", "ctrl+0", "ctrl+q", "cmd+t", "ctrl+cmd+t", "ctrl+f", "ctrl+c", "ctrl+z", "F7", "Escape", ""] {
+        assert command(.Linux, keys) == .None
+    }
+    for keys in ["t", "cmd+0", "ctrl+t", "F5", "F6", "alt+d", "alt+Left", "cmd+a", "cmd+c", "cmd+f", "cmd+h", "cmd+m"] {
+        assert command(.Mac, keys) == .None
+    }
+}
+
+test "a page gets the keys Ardia lets it have first, and never the ones that hold the window together" {
+    for keys in ["ctrl+r", "F5", "alt+Left", "ctrl+]", "ctrl+.", "ctrl+shift+k", "ctrl+alt+t", "ctrl+shift+PageUp", "ctrl+shift+m"] {
+        assert page_first(.Linux, keys)
+    }
+    for keys in ["ctrl+t", "ctrl+w", "ctrl+l", "ctrl+1", "ctrl+9", "alt+1", "ctrl+n", "ctrl+shift+w", "ctrl+shift+t", "ctrl+,", "ctrl+alt+Left", "ctrl+PageUp"] {
+        assert !page_first(.Linux, keys)
+        assert command(.Linux, keys) is .Some(_)
+    }
+    // These differ by system.
+    for keys in ["ctrl+s", "ctrl+Tab"] { assert !page_first(.Linux, keys) }
+    for keys in ["cmd+s", "ctrl+Tab"] { assert page_first(.Mac, keys) }
+    assert !page_first(.Linux, "ctrl+shift+q")
+    assert !page_first(.Mac, "cmd+q")
+}
+
+test "every listed key is there once, does its command, and Blood knows it" {
+    for system in [System.Linux, System.Mac] {
+        let keys = shortcuts(system)
+        for i in 0..keys.len() {
+            assert shortcut_for(system, keys[i].0) is .Some(s) && s.command == keys[i].1
+            let .Some(hot) = keys[i].0.to_hot() else { assert false; return }
+            assert Chord.from_hot(hot) == keys[i].0
+            for j in 0..i { assert keys[i].0 != keys[j].0 }
+        }
+    }
+}
+
+test "a menu shows a command's first key" {
+    assert keys_of(.Linux, .TogglePin) == "Ctrl+Alt+Shift+D"
+    assert keys_of(.Mac, .CloseTab) == "\u{2318}W"
+}

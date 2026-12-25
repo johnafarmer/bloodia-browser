@@ -1,0 +1,225 @@
+/// The command bar over a window, and the address line of its new tab page. Both find things by `suggest`.
+namespace app
+
+struct Bar {
+    open: bool = false
+    /// It is fading. It takes nothing any more.
+    closing: bool = false
+    field: ui.TextField = ui.TextField {}
+    /// The text without its completion.
+    typed: str = ""
+    listed: Suggestions = Suggestions { rows: [], completion: "" }
+    selected: u64 = 0
+    /// The bar asks for a name and lists nothing.
+    asks: Option<Naming> = .None
+}
+
+@derive(Copy, Eq, Show)
+enum Naming { NewProfile, Profile { id: ProfileId }, Group { id: GroupId } }
+
+/// The new tab page's address line, and the rows below it.
+struct Home {
+    /// The tab it was last greeted for.
+    tab: Option<TabId> = .None
+    typed: str = ""
+    rows: Vec<Suggestion> = []
+}
+
+priv const HOME_ROWS: u64 = 8
+
+/// Opens the bar on the page's address, or empty over the new tab page and while the window still shows another page.
+fn Browser.open_bar(mut b: Browser, s: u64) {
+    let window = b.screens[s].id
+    let address: str = ""
+    let shown = b.screens[s].shown
+    if b.model.selected(window) is .Some(id) { if b.model.tab(id) is .Some(t) { if !is_own_page(t.address()) && (shown.is_none() || shown == t.page) { address = clip(t.address(), MAX_SAVED_ADDRESS) } } }
+    let listed = b.find(window, address, true)
+    b.raise_bar(s, Bar { open: true, typed: address, listed: move listed })
+}
+
+/// Opens the bar to ask for a name, with the one there is.
+fn Browser.ask_name(mut b: Browser, s: u64, what: Naming) {
+    let .Some(name) = b.name_of(what) else { return }
+    b.raise_bar(s, Bar { open: true, typed: name, asks: .Some(what) })
+}
+
+/// The name it has now. `None` when it is gone.
+fn Browser.name_of(b: Browser, what: Naming) -> Option<str> {
+    match what {
+        .NewProfile => .Some("")
+        .Profile { id } => if b.model.profile(id) is .Some(p) { .Some(p.name.clone()) } else { .None }
+        .Group { id } => b.model.group_name(id)
+    }
+}
+
+priv fn Browser.raise_bar(mut b: Browser, s: u64, move bar: Bar) {
+    b.close_menu(s)
+    bar.field.set(bar.typed)
+    bar.field.select_all()
+    b.screens[s].chrome.bar = move bar
+    b.screens[s].chrome.bar_gone = .None
+    b.screens[s].chrome.bars += 1
+}
+
+fn Browser.close_bar(mut b: Browser, s: u64) {
+    if !b.screens[s].chrome.bar.open { return }
+    b.screens[s].chrome.bar.open = false
+    b.screens[s].chrome.bar.closing = true
+    b.screens[s].chrome.bar_gone = .Some(b.clock + skin.COMMAND_FADE_MS)
+}
+
+/// What `typed` finds in the window. Other windows' tabs are not offered, and the history stays where it is.
+priv fn Browser.find(b: Browser, window: WindowId, typed: str, no_completion: bool) -> Suggestions {
+    let none = Suggestions { rows: [], completion: "" }
+    let .Some(list) = b.model.shown_list(window) else { return none }
+    let .Some(p) = b.model.profile(list.profile) else { return none }
+    let order = [(list.tabs[i].last_used, i) for i in 0..list.tabs.len() if !list.tabs[i].is_closed_pin()]
+    order.sort_by() { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+    let tabs = [list.tabs[o.1].offered() for o in order]
+    let current: Option<u64> = if list.selected is .Some(id) { .Some(id.n) } else { .None }
+    suggest(Asked { typed: typed.clone(), no_completion, current, now: b.clock }, tabs, p.history.pages)
+}
+
+priv fn Tab.offered(t: Tab) -> OpenTab { OpenTab { id: t.id.n, title: t.title.clone(), url: t.address() } }
+
+fn Browser.edit_bar(mut b: Browser, s: u64, change: ui.FieldChange) {
+    if !b.screens[s].chrome.bar.open { return }
+    let clean = change.clone()
+    if change.operation is .Paste { clean.text = skin.pasted_line(change.text) }
+    let _ = b.screens[s].chrome.bar.field.apply_change(clean)
+    let text = b.screens[s].chrome.bar.field.value.clone()
+    if b.screens[s].chrome.bar.asks.is_some() { b.screens[s].chrome.bar.typed = text; return }
+    if change.operation is .Select {
+        // Moving the cursor takes the completion in.
+        b.screens[s].chrome.bar.typed = text
+        b.screens[s].chrome.bar.listed.completion = ""
+        return
+    }
+    let one = !change.text.is_empty() && std.text.decode_char(change.text, 0).len == change.text.len()
+    let typing = one && (change.operation is .Type || change.operation is .Commit)
+    b.list_for(s, text, !typing || b.screens[s].chrome.bar.field.selection.caret != text.len())
+}
+
+/// Lists what `typed` finds, and puts its completion in the field, selected.
+priv fn Browser.list_for(mut b: Browser, s: u64, typed: str, no_completion: bool) {
+    let listed = b.find(b.screens[s].id, typed, no_completion)
+    if !listed.completion.is_empty() {
+        let whole = "$typed${listed.completion}"
+        b.screens[s].chrome.bar.field.set(whole)
+        b.screens[s].chrome.bar.field.select(whole.len(), typed.len())
+    }
+    b.screens[s].chrome.bar.typed = typed.clone()
+    b.screens[s].chrome.bar.listed = move listed
+    b.screens[s].chrome.bar.selected = 0
+}
+
+fn Browser.press_bar_key(mut b: Browser, s: u64, chord: Chord) {
+    if !b.screens[s].chrome.bar.open { return }
+    if b.screens[s].chrome.bar.asks is .Some(what) {
+        if chord.key == "Enter" { b.name_it(s, what) }
+        return
+    }
+    let step = {
+        let bar: view Bar = b.screens[s].chrome.bar
+        bar_key(System.current(), chord, bar.typed, bar.listed, bar.selected)
+    }
+    if step is .Some(x) { b.take_step(s, x) }
+}
+
+/// A click on a row does what Enter does there.
+fn Browser.pick_found(mut b: Browser, s: u64, row: u64) {
+    if !b.screens[s].chrome.bar.open || row >= b.screens[s].chrome.bar.listed.rows.len() { return }
+    b.screens[s].chrome.bar.selected = row
+    b.press_bar_key(s, Chord { key: "Enter" })
+}
+
+priv fn Browser.take_step(mut b: Browser, s: u64, step: BarStep) {
+    match step {
+        .Stay => {}
+        .Select { row } => b.screens[s].chrome.bar.selected = row
+        .Fill { text } => {
+            b.screens[s].chrome.bar.field.set(text)
+            b.list_for(s, text, true)
+        }
+        .SwitchTo { tab } => {
+            b.close_bar(s)
+            b.carry(b.model.switch_to(TabId { n: tab }, b.tick()))
+        }
+        .Open { url, place } => {
+            b.close_bar(s)
+            b.open_at(b.screens[s].id, url, place)
+        }
+    }
+}
+
+priv fn Browser.open_at(mut b: Browser, window: WindowId, url: str, place: Place) {
+    let now = b.tick()
+    match place {
+        .Here => if b.model.selected(window) is .Some(tab) { b.carry(b.model.navigate(tab, url)) }
+        .NewTab => b.carry(b.model.open(window, NewTab { url: url.clone() }, now))
+        .NewWindow => {
+            let profile = if b.model.window(window) is .Some(w) { w.shows } else { DEFAULT_PROFILE }
+            b.carry(b.model.open_window(profile, url, now))
+        }
+    }
+}
+
+/// Takes the name that was asked for. An empty one changes nothing.
+priv fn Browser.name_it(mut b: Browser, s: u64, what: Naming) {
+    let name = skin.one_line(b.screens[s].chrome.bar.typed)
+    if name.is_empty() { return }
+    b.close_bar(s)
+    match what {
+        .Group { id } => b.carry(b.model.rename_group(id, name))
+        .Profile { id } => { let _ = b.model.rename_profile(id, name) }
+        .NewProfile => {
+            let id = b.next_random()
+            if id != 0 && b.model.make_profile(name, id) { b.carry(b.model.switch_profile(b.screens[s].id, ProfileId { n: id }, b.tick())) }
+        }
+    }
+}
+
+/// Clears the address line for a new tab page that has just come up, and lists the latest pages below it.
+fn Browser.greet(mut b: Browser, s: u64) {
+    let window = b.screens[s].id
+    let selected = b.model.selected(window)
+    if selected is .Some(id) { if b.model.tab(id) is .Some(t) { if !t.is_new_tab_page() { selected = .None } } }
+    if b.screens[s].chrome.home.tab == selected { return }
+    let rows = if selected.is_some() { b.latest(window) } else { [] }
+    b.screens[s].chrome.home = Home { tab: selected, rows: move rows }
+}
+
+priv fn Browser.latest(b: Browser, window: WindowId) -> Vec<Suggestion> {
+    let rows: Vec<Suggestion> = []
+    let .Some(w) = b.model.window(window) else { return rows }
+    let .Some(p) = b.model.profile(w.shows) else { return rows }
+    let i = p.history.pages.len()
+    while i > 0 && rows.len() < HOME_ROWS {
+        i -= 1
+        rows.push(.Page { title: p.history.pages[i].title.clone(), url: p.history.pages[i].address.clone() })
+    }
+    rows
+}
+
+/// The address line has no completion, so Enter searches unless the text is an address.
+fn Browser.type_home(mut b: Browser, s: u64, text: str) {
+    let was = b.screens[s].chrome.home.typed.len()
+    let typed = if text.len() > was + 4 { skin.pasted_line(text) } else { text.clone() }
+    let window = b.screens[s].id
+    let rows = if trimmed(typed).is_empty() { b.latest(window) } else { b.find(window, typed, true).rows }
+    b.screens[s].chrome.home.typed = typed
+    b.screens[s].chrome.home.rows = move rows
+}
+
+/// Enter in the address line takes the first row, once something is typed. A click takes its own row.
+fn Browser.pick_home(mut b: Browser, s: u64, row: Option<u64>, mods: ui.Mods) {
+    if row.is_none() && trimmed(b.screens[s].chrome.home.typed).is_empty() { return }
+    let at = row ?? 0
+    if at >= b.screens[s].chrome.home.rows.len() { return }
+    let step = {
+        let home: view Home = b.screens[s].chrome.home
+        let listed = Suggestions { rows: home.rows.clone(), completion: "" }
+        bar_key(System.current(), Chord.from_hot(skin.Hot { key: .Enter, mods }), home.typed, listed, at)
+    }
+    if step is .Some(x) { b.take_step(s, x) }
+}

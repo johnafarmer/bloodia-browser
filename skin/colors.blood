@@ -1,0 +1,102 @@
+namespace skin
+
+/// Every color the window uses. `look/README.md` gives each one's use and contrast.
+pub struct Palette {
+    pub chrome: ui.Color
+    /// Where a web page goes, while there is none.
+    pub page: ui.Color
+    pub overlay: ui.Color
+    /// Under the pointer, and while pressed.
+    pub hover: ui.Color
+    pub pressed: ui.Color
+    pub line: ui.Color
+    pub edge: ui.Color
+    pub frame: ui.Color
+    pub trim: ui.Color
+    pub text: ui.Color
+    pub bright: ui.Color
+    pub second: ui.Color
+    /// Secondary text on a selected row.
+    pub second_lit: ui.Color
+    pub quiet: ui.Color
+    pub icon: ui.Color
+    pub off: ui.Color
+    pub crimson: ui.Color
+    pub caret: ui.Color
+    pub amber: ui.Color
+    pub amber_text: ui.Color
+    /// The selected row's fade: `glow` over `chrome`, from `glow_from` at the left to `glow_to` at the right.
+    pub glow: ui.Color
+    pub glow_from: f32
+    pub glow_to: f32
+    /// The line around a site's icon, clear in dark.
+    pub icon_ring: ui.Color
+    /// A middle tone of the engraving, which its fades are tuned for.
+    pub stone: ui.Color
+}
+
+/// The one color table, dark then light. `light` is 0 for dark, 1 for light, and between them while the theme changes.
+pub fn palette(light: f32) -> Palette {
+    Palette {
+        chrome: tone(0x050506, 0xe3dcd4, light)
+        page: tone(page_rgb(false), page_rgb(true), light)
+        overlay: tone(0x0f0c0e, 0xf1ece6, light)
+        hover: tone(0x141013, 0xdad1c9, light)
+        pressed: tone(0x20181c, 0xd5cbc2, light)
+        line: tone(0x241c20, 0xcbbfb6, light)
+        edge: tone(0x43353b, 0xa8998f, light)
+        frame: tone(0x6e5a5e, 0x8d7a75, light)
+        trim: tone(0x8c5a5c, 0x8c5a5c, light)
+        text: tone(0xd8cfc8, 0x2a2123, light)
+        bright: tone(0xefe7e1, 0x140e10, light)
+        second: tone(0x9c8d88, 0x5f5251, light)
+        second_lit: tone(0xb3a49e, 0x4a3e3d, light)
+        quiet: tone(0x8f827d, 0x665957, light)
+        icon: tone(0x8f8081, 0x665957, light)
+        off: tone(0x574c4c, 0xa4978f, light)
+        crimson: tone(0xb8292f, 0xa8232a, light)
+        caret: tone(0xd94848, 0xa8232a, light)
+        amber: tone(0xe89c3d, 0x8f5300, light)
+        amber_text: tone(0xf6be70, 0x7d4700, light)
+        glow: tone(0x9e1b22, 0x9e1b22, light)
+        glow_from: mix(0.32, 0.20, light)
+        glow_to: mix(0.06, 0.04, light)
+        icon_ring: tone(0x1c1517, 0x1c1517, light).with_alpha(0.32 * light)
+        stone: tone(0x8a857c, 0x5a5048, light)
+    }
+}
+
+/// `Palette.page` for the engine, which paints it behind pages.
+pub fn page_rgb(light: bool) -> u32 { if light { 0xe3dcd4 } else { 0x070709 } }
+
+priv fn tone(dark: u32, light: u32, t: f32) -> ui.Color {
+    ui.Color.mix_srgb(ui.Color.from_rgb(dark, 1.0), ui.Color.from_rgb(light, 1.0), t)
+}
+
+/// What dims the window behind the command bar, in both modes, and how much.
+const SCRIM: u32 = 0x050506
+const SCRIM_ALPHA: f32 = 0.5
+
+/// The dimming over our own paint, and over a page. The system lays our window over the page and blends the color
+/// numbers, so there the number is right as it is.
+fn scrim(over_page: bool) -> ui.Color {
+    let c = ui.Color.from_rgb(SCRIM, 1.0)
+    c.with_alpha(if over_page { SCRIM_ALPHA } else { cover_alpha(c, ui.Color.from_rgb(0xffffff, 1.0), SCRIM_ALPHA) })
+}
+
+fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// The selected row's color at `t` of the way across it. A window without the keyboard shows half the glow.
+fn glow_at(p: Palette, t: f32, focused: bool) -> ui.Color {
+    let strength: f32 = if focused { 1.0 } else { 0.5 }
+    ui.Color.over_srgb(p.chrome, p.glow, mix(p.glow_from, p.glow_to, t) * strength)
+}
+
+/// The opacity that makes `cover` over `ink` look `a` covered. The window blends light, not the color numbers the
+/// look was drawn with, so the same number would fade too early on dark and too late on light.
+fn cover_alpha(cover: ui.Color, ink: ui.Color, a: f32) -> f32 {
+    let span = ink.g - cover.g
+    if a <= 0.0 { return 0.0 }
+    if a >= 1.0 || span.abs() < 0.001 { return a }
+    ui.clamp01((ink.g - ui.Color.over_srgb(ink, cover, a).g) / span)
+}

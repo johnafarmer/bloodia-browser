@@ -1,0 +1,7 @@
+/// `engine`: Ardia's C table (v2, 104 bytes) in Blood types.
+Package {
+    name: "engine"
+    caps: []
+    test_deps: [Dep { name: "engine.fake", allow_ffi: true }]
+    ffi: Ffi { symbols: ["@indirect", "engine_test_*"] }
+}

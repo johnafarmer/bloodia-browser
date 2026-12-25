@@ -1,0 +1,336 @@
+/// The engine reads the shared socket. Blood owns each transparent toplevel and a private event queue. A page is a
+/// subsurface below Blood's surface, and holds that place only while it is shown.
+namespace linux
+
+fn attach_wayland(handle: u64, window: app.WindowId) -> bool needs { Live } {
+    let .Some(w) = window_of(handle, window) else { return false }
+    let surfaces: [u64; 3] = [0, 0, 0]
+    let status = ui.NativeWindowHost.wayland_ready(w.host, mut surfaces)
+    if status == 0 { return false }
+    let display = std.hot.with_box<App, u64>(handle) { a => a.display }
+    if status < 0 || !table_of(handle).attach_wayland(display, surfaces[0], surfaces[1], surfaces[2]) {
+        std.sys.Stdio.eprintln("bloodia: could not configure or attach the Wayland window")
+        handle_events(handle, [app.Event.WindowFailed { window }])
+        return false
+    }
+    let parent = surfaces[0]
+    let first = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        if a.window_index(window) is .Some(i) { a.windows[i].parent = parent }
+        let first = !a.watching
+        a.watching = true
+        first
+    }
+    if first { watch_pages(handle) }
+    true
+}
+
+fn watch_pages(handle: u64) needs { Live } { request(handle, "wayland.watchPages", "{}", 0, .Watch) }
+
+fn view_id(text: str) -> u64 {
+    let id = try { std.json.Cursor.new(text).field("handle")?.as_str()? } catch { std.json.Bad { .. } => return 0 }
+    std.num.parse_u64(id) ?? 0
+}
+
+fn view_answered(handle: u64, page: app.PageId, text: str) needs { Live } {
+    let view = view_id(text)
+    if view == 0 {
+        std.sys.Stdio.eprintln("bloodia: the engine named no Wayland surface for a page")
+        close_page(handle, page)
+        handle_events(handle, [app.Event.PageChanged { page, change: .NotOpened }])
+        return
+    }
+    std.hot.with_box_mut<App, ()>(handle) { mut a => if a.page_index(page) is .Some(p) { a.pages[p].view = view } }
+    handle_events(handle, [app.Event.PageOpened { page }])
+}
+
+fn bounds(f: app.PageFrame) -> str { "\"x\":${f.x},\"y\":${f.y},\"width\":${f.width},\"height\":${f.height}" }
+
+/// How long an old page may stay below a new one that has not drawn anything.
+priv const RETIRE_US: u64 = 500000
+
+/// Blood places eight pages in a window. One is for the page that comes and one for the page it replaces.
+priv const MAX_RETIRING: u64 = 6
+
+fn show_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
+    let oldest = std.hot.with_box_mut<App, Option<Retiring>>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return .None }
+        if a.windows[w].retiring.len() > MAX_RETIRING { a.windows[w].retiring.try_remove(0) } else { .None }
+    }
+    if oldest is .Some(r) { let_go(handle, window, r) }
+    let found = std.hot.with_box_mut<App, Option<(u64, u64, u64, app.PageFrame, bool)>>(handle) { mut a =>
+        let (.Some(w), .Some(p)) = (a.window_index(window), a.page_index(page)) else { return .None }
+        let .Some(frame) = a.windows[w].frame else { return .None }
+        a.pages[p].generation += 1
+        .Some((a.windows[w].window.host_handle(), a.pages[p].view, a.pages[p].generation, frame, a.windows[w].retiring.is_empty()))
+    }
+    let .Some((host, view, generation, frame, alone)) = found else { return }
+    // A page that comes back before it was hidden still has its place, below the page that covered it.
+    ui.NativeWindowHost.wayland_drop_child(host, view)
+    if ui.NativeWindowHost.wayland_child(host, view, frame.x.to_i32(), frame.y.to_i32()) == 0 {
+        std.sys.Stdio.eprintln("bloodia: could not attach a page's Wayland surface")
+        return
+    }
+    let parent = parent_of(handle, page)
+    request(handle, "page.attached", "{\"view\":\"$view\",\"generation\":\"$generation\",\"attached\":true}", parent, .Nothing)
+    request(handle, "tab.show", "{\"key\":\"${page_key(page)}\",\"visible\":true,${bounds(frame)}}", parent, .Nothing)
+    place_wayland(handle, window)
+    if !alone { return }
+    let _ = table_of(handle).post_task(RETIRE_US, Callbacks.retire(), handle)
+}
+
+/// The page keeps its surface and loses its place in the window.
+fn detach_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
+    if is_x11(handle) { return }
+    let found = std.hot.with_box<App, Option<(u64, u64, u64)>>(handle) { a =>
+        let (.Some(w), .Some(p)) = (a.window_index(window), a.page_index(page)) else { return .None }
+        .Some((a.windows[w].window.host_handle(), a.pages[p].view, a.pages[p].generation))
+    }
+    let .Some((host, view, generation)) = found else { return }
+    request(handle, "page.attached", "{\"view\":\"$view\",\"generation\":\"$generation\",\"attached\":false}", parent_of(handle, page), .Nothing)
+    ui.NativeWindowHost.wayland_drop_child(host, view)
+}
+
+/// The page's surface is about to go. A subsurface must go before its surface.
+fn drop_surface(handle: u64, page: app.PageId) needs { ui.NativeWindowHost } {
+    let (host, view) = std.hot.with_box_mut<App, (u64, u64)>(handle) { mut a =>
+        let .Some(p) = a.page_index(page) else { return (0, 0) }
+        let .Some(w) = a.window_index(a.pages[p].window) else { return (0, 0) }
+        let view = a.pages[p].view
+        a.pages[p].view = 0
+        (a.windows[w].window.host_handle(), view)
+    }
+    if view != 0 { ui.NativeWindowHost.wayland_drop_child(host, view) }
+}
+
+/// Has the engine size and draw the page for its place.
+fn place_wayland(handle: u64, window: app.WindowId) needs { Live } {
+    cover_wayland(handle, window)
+    let found = std.hot.with_box_mut<App, Option<(u64, str)>>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return .None }
+        let (.Some(page), .Some(f)) = (a.windows[w].shown, a.windows[w].frame) else { return .None }
+        let .Some(p) = a.page_index(page) else { return .None }
+        a.placements += 1
+        let clip = "\"clipX\":0,\"clipY\":0,\"clipWidth\":${f.width},\"clipHeight\":${f.height}"
+        .Some((a.windows[w].parent, "{\"view\":\"${a.pages[p].view}\",${bounds(f)},$clip,\"seq\":\"${a.placements}\"}"))
+    }
+    if found is .Some(call) { request(handle, "page.place", call.1, call.0, .Nothing) }
+}
+
+/// Leaves the page's place out of the window's input, but for the covers. The whole window takes input without a page.
+fn cover_wayland(handle: u64, window: app.WindowId) needs { Live } {
+    let (host, rects) = std.hot.with_box<App, (u64, Vec<i32>)>(handle) { a =>
+        let .Some(w) = a.window_index(window) else { return (0, []) }
+        let rects = if a.windows[w].shown.is_some() && a.windows[w].frame is .Some(f) { input_rects(f, a.windows[w].covers) } else { [] }
+        (a.windows[w].window.host_handle(), rects)
+    }
+    if host != 0 { ui.NativeWindowHost.wayland_region(host, rects.view_of()) }
+}
+
+priv fn input_rects(frame: app.PageFrame, covers: Vec<app.PageFrame>) -> Vec<i32> {
+    let rects = [frame.x.to_i32(), frame.y.to_i32(), frame.width.to_i32(), frame.height.to_i32()]
+    for f in covers {
+        rects.push(f.x.to_i32())
+        rects.push(f.y.to_i32())
+        rects.push(f.width.to_i32())
+        rects.push(f.height.to_i32())
+    }
+    rects
+}
+
+@derive(Copy, Eq)
+enum Keyboard { Page, Taking, Window }
+
+/// On a keyboard transfer the app starts routing to the new owner at once. Chromium still needs to see every claim before
+/// it lets go.
+@derive(Copy)
+struct Wayland {
+    keyboard: Keyboard = .Window
+    claimed: bool = false
+    /// The page that has the keyboard, or 0.
+    view: u64 = 0
+    /// The new page cannot receive native keys already read for another page or the controls.
+    moved: bool = false
+}
+
+fn focus_page_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
+    let view = std.hot.with_box<App, u64>(handle) { a => if a.page_index(page) is .Some(p) { a.pages[p].view } else { 0 } }
+    let reset = std.hot.with_box_mut<App, u64>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return 0 }
+        let had = a.windows[w].wayland.keyboard
+        if had == .Page && a.windows[w].wayland.view != view && a.windows[w].wayland.claimed { a.windows[w].wayland.moved = true }
+        a.windows[w].wayland.view = view
+        if had == .Page { return 0 }
+        // Escape and the next letters can be in one batch that began with the controls.
+        if a.inside { a.windows[w].wayland.moved = true }
+        a.windows[w].wayland.keyboard = .Page
+        a.windows[w].window.host_handle()
+    }
+    if reset != 0 { ui.NativeWindowHost.wayland_reset_keys(reset) }
+    request(handle, "keyboard.native", "{\"view\":\"$view\"}", parent_of(handle, page), .Nothing)
+}
+
+fn focus_window_wayland(handle: u64, window: app.WindowId) needs { Live } {
+    let (reset, taking) = std.hot.with_box_mut<App, (u64, bool)>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return (0, true) }
+        let had = a.windows[w].wayland.keyboard
+        if had == .Page { a.windows[w].wayland.keyboard = if a.inside || a.windows[w].wayland.claimed { .Taking } else { .Window } }
+        (if had == .Page { a.windows[w].window.host_handle() } else { 0 }, a.windows[w].wayland.keyboard == .Taking)
+    }
+    if reset != 0 { ui.NativeWindowHost.wayland_reset_keys(reset) }
+    if !taking { release_keyboard(handle, window) }
+}
+
+priv fn release_keyboard(handle: u64, window: app.WindowId) needs { Live } {
+    if window_of(handle, window) is .Some(w) { request(handle, "keyboard.native", "{\"view\":null}", w.parent, .Nothing) }
+}
+
+/// Claims must reach Chromium before this returns.
+fn dispatch_wayland(handle: u64) needs { Live } {
+    for window in window_ids(handle) {
+        let .Some(w) = window_of(handle, window) else { continue }
+        if w.announced { dispatch_window(handle, window, w.host) }
+    }
+}
+
+priv fn dispatch_window(handle: u64, window: app.WindowId, host: u64) needs { Live } {
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.reading = window }
+    ui.NativeWindowHost.wayland_dispatch(host, handle, Callbacks.key(), Callbacks.child_press())
+    drain_inputs(handle, window)
+    // The reader can enqueue a press during dispatch, before Chromium sees it. Releasing
+    // immediately leaves an unmatched claim, which can eat a later press from a virtual
+    // keyboard reusing the same time and code. Finish on the first dispatch without a claim.
+    let release = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return false }
+        let release = a.windows[w].wayland.keyboard == .Taking && !a.windows[w].wayland.claimed
+        if release { a.windows[w].wayland.keyboard = .Window }
+        a.windows[w].wayland.claimed = false
+        a.windows[w].wayland.moved = false
+        release
+    }
+    if release { release_keyboard(handle, window) }
+}
+
+/// A press may follow a click, a shortcut or Escape in the same dispatch. Apply those inputs
+/// before deciding who gets this key, leaving rendering to the next turn.
+fn drain_inputs(handle: u64, window: app.WindowId) needs { Live } { while read_inputs(handle, window) {} }
+
+fn reading(handle: u64) -> app.WindowId { std.hot.with_box<App, app.WindowId>(handle) { a => a.reading } }
+
+/// A key by XKB's name, with Blood's modifiers.
+fn chord_of(name: str, mods: u32) -> app.Chord {
+    app.Chord { key: chord_key(name), ctrl: mods & 1 != 0, shift: mods & 2 != 0, alt: mods & 4 != 0, cmd: mods & 8 != 0 }
+}
+
+/// XKB's names for the keys that Bloodia names otherwise. A shifted bracket is still that key.
+priv fn chord_key(name: str) -> str {
+    match name {
+        "Prior" => "PageUp"
+        "Next" => "PageDown"
+        "period" | "greater" => "."
+        "comma" | "less" => ","
+        "bracketleft" | "braceleft" => "["
+        "bracketright" | "braceright" => "]"
+        _ => name.clone()
+    }
+}
+
+fn wayland_key(handle: u64, time: u32, key: u32, mods: u32, name: str) -> i32 needs { Live } {
+    let window = reading(handle)
+    drain_inputs(handle, window)
+    let chord = chord_of(name, mods)
+    let moved = std.hot.with_box<App, bool>(handle) { a =>
+        let .Some(w) = a.window_index(window) else { return false }
+        a.windows[w].wayland.moved && a.windows[w].waiting.is_none()
+    }
+    if moved { begin_switch(handle, window) }
+    // A close is deferred until dispatch returns. A field opened behind it already owns the following keys.
+    let pending = std.hot.with_box<App, bool>(handle) { a =>
+        let .Some(w) = a.window_index(window) else { return false }
+        if a.windows[w].waiting.is_none() || a.windows[w].wayland.keyboard != .Page { return false }
+        a.ops.find_index({ op => op is .FocusWindow { window: id } && id == window }).is_some()
+    }
+    if pending { focus_window_wayland(handle, window) }
+    let (owner, claim, held) = std.hot.with_box_mut<App, (Keyboard, bool, bool)>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return (.Page, false, false) }
+        let owner = a.windows[w].wayland.keyboard
+        let holding = owner == .Page || (a.windows[w].waiting.is_some() && a.browser.keyboard_page(window).is_some())
+        let held = holding && hold_wayland(mut a.windows[w], key, mods, name)
+        let claim = (held && owner != .Window) || owner == .Taking || (owner == .Page && (a.windows[w].wayland.moved || a.browser.takes_key(window, chord)))
+        if claim { a.windows[w].wayland.claimed = true }
+        (owner, claim, held)
+    }
+    if claim { request(handle, "keyboard.claim", "{\"time\":$time,\"key\":$key}", 0, .Nothing) }
+    if held { return 0 }
+    let shortcut = app.shortcut_for(.Linux, chord)
+    if owner != .Page {
+        if shortcut is .Some(k) && !k.command.repeats() { return 3 }
+        return 1
+    }
+    if !claim { return 0 }
+    // A later shortcut can open a field. Give the page its earlier typing first.
+    finish_wait(handle, window, false)
+    handle_events(handle, [app.Event.KeyPressed { window, chord }])
+    // Bloodia took the press. The scene can run its repeats like any other shortcut.
+    if shortcut is .Some(k) && k.command.repeats() { return 2 }
+    0
+}
+
+/// Chromium owns the display loop. Wake it for Blood's next repeat even when no frame or input is due.
+fn schedule_repeat(handle: u64) needs { Live } {
+    let at = std.hot.with_box_mut<App, u64>(handle) { mut a =>
+        let next: u64 = 0
+        for w in a.windows {
+            let t = ui.NativeWindowHost.wayland_repeat_at(w.window.host_handle())
+            if t != 0 && (next == 0 || t < next) { next = t }
+        }
+        if next == a.repeat_at { return 0 }
+        a.repeat_at = next
+        next
+    }
+    if at != 0 {
+        let now = ui.WindowHost.now_ns()
+        let _ = table_of(handle).post_task((at - std.num.min(now, at) + 999) / 1000, Callbacks.turn(), handle)
+    }
+}
+
+fn child_pressed(handle: u64) needs { Live } {
+    let window = reading(handle)
+    drain_inputs(handle, window)
+    handle_events(handle, [app.Event.PagePressed { window }])
+}
+
+/// The watch answers once, possibly inline. Re-arm on the loop so a backlog cannot recurse.
+fn page_notice(handle: u64, text: str) needs { Live } {
+    if refused(text) { return }
+    let (event, view) = notice(text)
+    let window = std.hot.with_box<App, Option<app.WindowId>>(handle) { a =>
+        let .Some(p) = a.pages.find_index { p => p.view == view && view != 0 } else { return .None }
+        let .Some(w) = a.window_index(a.pages[p].window) else { return .None }
+        if a.windows[w].shown == .Some(a.pages[p].id) { .Some(a.windows[w].id) } else { .None }
+    }
+    if window is .Some(id) {
+        match event {
+            "focused" => {
+                handle_events(handle, [app.Event.PagePressed { window: id }])
+                // The engine gives the page the keyboard only when Bloodia hands it over.
+                handle_events(handle, [app.Event.WindowFocused { window: id }])
+            }
+            "committed" => retire(handle, id, true)
+            _ => {}
+        }
+    }
+    let _ = table_of(handle).post_task(0, Callbacks.watch_pages(), handle)
+}
+
+priv fn notice(text: str) -> (str, u64) {
+    try {
+        let item = std.json.Cursor.new(text)
+        (item.str_or("event", "")?, std.num.parse_u64(item.str_or("page", "")?) ?? 0)
+    } catch { std.json.Bad { .. } => ("", 0) }
+}
+
+test "Wayland subtracts the page and adds covers in logical points" {
+    let frame = app.PageFrame { x: 281.0, y: 36.0, width: 519.0, height: 564.0 }
+    assert input_rects(frame, []) == [281, 36, 519, 564]
+    assert input_rects(frame, [app.PageFrame { x: 300.0, y: 50.0, width: 360.0, height: 100.0 }]) == [281, 36, 519, 564, 300, 50, 360, 100]
+}

@@ -1,0 +1,17 @@
+namespace skin.pictures
+
+test "ink is cut out of its paper, and paper is clear" {
+    // Two rows of three: paper, black, grey, and the same the other way round.
+    let row: Vec<u8> = []
+    for g in [PAPER, 0u8, 0x80u8, 0x80u8, 0u8, PAPER] { for v in [g, g, g, 255u8] { row.push(v) } }
+    let cut = ink_of(row, 3, Cut { x: 1, w: 2, h: 2 })
+    assert cut.len() == 16
+    assert cut[3] == 255 && cut[11] == 255 && cut[15] == 0
+    assert cut[7] > 128 && cut[7] < 255
+}
+
+test "a cut that is not all in the picture gives nothing" {
+    let row: Vec<u8> = [0, 0, 0, 255]
+    assert ink_of(row, 1, Cut { x: 0, w: 2, h: 1 }).is_empty()
+    assert ink_of(row, 1, Cut { x: 0, w: 1, h: 2 }).is_empty()
+}

@@ -1,0 +1,102 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index 45be074..7cd5d07 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -551,7 +551,10 @@ pub extern service NativeWindowHost {
+     fn leave_keyboard(host: u64) -> u64 = "blood_ui_leave_keyboard"
+     /// Focus this X11 window's controls. A press handed back to a native child emits EV_BLUR with a = 1.
+     fn take_keyboard(host: u64) -> u64 = "blood_ui_take_keyboard"
+-    /// Sequence native child key presses through the owner's event loop.
++    /// Before the owner maps another native child: put it above those here, and have the screen keep what it shows until
++    /// the child draws. `parked` is the x and y at which the owner keeps children that were never here on the root window.
++    fn replace_child(host: u64, parked: i32) = "blood_ui_replace_child"
++    /// Sequence native child key presses through the owner's event loop. Call it after each new child is mapped.
+     fn order_child_keys(host: u64) = "blood_ui_order_child_keys"
+     /// Resume X11 after applying focus changes. A return of 1 needs replay_child_key on the native loop.
+     fn resume_keyboard(host: u64) -> u64 = "blood_ui_resume_keyboard"
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 93b5a8c..03a93f2 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2334,6 +2334,36 @@ uint64_t blood_ui_resume_keyboard(uint64_t host) {
+     xcb_flush(s->xcb);
+     return 0;
+ }
++// Without a background the screen keeps what was there until the window draws, instead of going black.
++static void x11_keep_pixels(LinuxShell *s, xcb_window_t window) {
++    xcb_change_window_attributes(s->xcb, window, XCB_CW_BACK_PIXMAP, &(uint32_t){ XCB_BACK_PIXMAP_NONE });
++}
++void blood_ui_replace_child(uint64_t host, int32_t parked) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->kind != UI_SURFACE_XCB) return;
++    x11_keep_pixels(s, s->xwin);
++    xcb_query_tree_reply_t *tree = xcb_query_tree_reply(s->xcb, xcb_query_tree(s->xcb, s->xwin), NULL);
++    for (int i = 0; tree && i < xcb_query_tree_children_length(tree); i++) {
++        xcb_window_t child = xcb_query_tree_children(tree)[i];
++        if (child == s->x11_keyboard) continue;
++        xcb_configure_window(s->xcb, child, XCB_CONFIG_WINDOW_STACK_MODE, &(uint32_t){ XCB_STACK_MODE_BELOW });
++        x11_keep_pixels(s, child);
++    }
++    free(tree);
++    tree = xcb_query_tree_reply(s->xcb, xcb_query_tree(s->xcb, s->xroot), NULL);
++    int n = tree ? xcb_query_tree_children_length(tree) : 0;
++    xcb_get_geometry_cookie_t *asked = calloc((size_t)n + 1u, sizeof *asked);
++    for (int i = 0; asked && i < n; i++) asked[i] = xcb_get_geometry(s->xcb, xcb_query_tree_children(tree)[i]);
++    for (int i = 0; asked && i < n; i++) {
++        xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(s->xcb, asked[i], NULL);
++        if (g && g->x == parked && g->y == parked) x11_keep_pixels(s, xcb_query_tree_children(tree)[i]);
++        free(g);
++    }
++    free(asked);
++    free(tree);
++    // The children's owner uses another connection. A round trip puts this before what it does next.
++    free(xcb_get_input_focus_reply(s->xcb, xcb_get_input_focus(s->xcb), NULL));
++}
+ void blood_ui_order_child_keys(uint64_t host) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || s->kind != UI_SURFACE_XCB) return;
+@@ -2346,6 +2376,8 @@ void blood_ui_order_child_keys(uint64_t host) {
+                          XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_SYNC);
+     }
+     free(tree);
++    // A child mapped while the controls have the keyboard missed the grab made when they took it.
++    if (s->x11_controls) x11_child_buttons(s, true);
+     xcb_flush(s->xcb);
+ }
+ void blood_ui_replay_child_key(uint64_t host) {
+@@ -2737,6 +2769,7 @@ int32_t blood_ui_native_event_fd(uint64_t host) { (void)host; return -1; }
+ uint64_t blood_ui_leave_keyboard(uint64_t host) { (void)host; return 0u; }
+ uint64_t blood_ui_take_keyboard(uint64_t host) { (void)host; return 0u; }
+ uint64_t blood_ui_resume_keyboard(uint64_t host) { (void)host; return 0u; }
++void blood_ui_replace_child(uint64_t host, int32_t parked) { (void)host; (void)parked; }
+ void blood_ui_order_child_keys(uint64_t host) { (void)host; }
+ void blood_ui_replay_child_key(uint64_t host) { (void)host; }
+ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 30009a0..5d9d2f2 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -215,6 +215,7 @@ typedef struct LinuxShell {
+     xcb_atom_t        wm_protocols, wm_delete, net_state, net_full, net_above, net_workarea;
+     xcb_atom_t wm_take_focus;
+     xcb_window_t x11_keyboard, x11_pending_key;
++    bool x11_controls;
+     uint32_t          x11_last_rel_time;
+     uint8_t           x11_last_rel_detail;
+     bool              x11_has_rel;
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index 9f39813..2256090 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1244,7 +1244,10 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             // A keyboard grab (a menu, a WM drag) or the pointer's own focus moves no window focus.
+             const xcb_focus_in_event_t *fe = (const xcb_focus_in_event_t *)ev;
+             if (!s->no_key && fe->mode == XCB_NOTIFY_MODE_NORMAL && fe->detail != XCB_NOTIFY_DETAIL_POINTER) {
+-                if (fe->event == s->x11_keyboard) x11_child_buttons(s, type == XCB_FOCUS_IN);
++                if (fe->event == s->x11_keyboard) {
++                    s->x11_controls = type == XCB_FOCUS_IN;
++                    x11_child_buttons(s, s->x11_controls);
++                }
+                 set_focus(s, type == XCB_FOCUS_IN);
+             }
+         } else if (type == XCB_MOTION_NOTIFY) {

@@ -1,0 +1,144 @@
+/// The sidebar above its tab list: the header, the profile, the address line and the pinned tabs.
+namespace skin
+
+/// Draws into the open stack, whose left edge is the sidebar's. `shown` is false while it is only out over the page.
+fn sidebar(mut v: ui.View<Act>, frame: Frame, s: SidebarView, shown: bool, look: Look) {
+    let at = parts(frame, look.side, s.pins.len())
+    shade(mut v, s, at.list, look)
+    header(mut v, frame, s.header, shown, at, look)
+    profile(mut v, s.profile, at.profile, look)
+    address(mut v, s, at.address, look)
+    pins(mut v, s.pins, at.pins, look)
+    tabs(mut v, frame, s, at.list, look)
+}
+
+priv fn header(mut v: ui.View<Act>, frame: Frame, h: HeaderView, shown: bool, at: Parts, look: Look) {
+    // The macOS header sits 2 lower, level with the system's window buttons.
+    let y = at.header + (at.header_h - 30.0) / 2.0 + (if frame == .Mac { 2.0 } else { 0.0 })
+    let last = look.side - 39.0
+    let panel_x = if frame == .Mac { last - 96.0 } else { 9.0 }
+    icon_button(mut v, "sidebar", if shown { "Hide the sidebar" } else { "Keep the sidebar open" }, icons.PANEL, button_spot(panel_x, y), 16.0, true, look, .ToggleSidebar)
+    icon_button(mut v, "back", "Back", icons.BACK, button_spot(last - 32.0 * 2.0, y), 16.0, h.back, look, .Back)
+    icon_button(mut v, "forward", "Forward", icons.FORWARD, button_spot(last - 32.0 * 1.0, y), 16.0, h.forward, look, .Forward)
+    if h.loading {
+        icon_button(mut v, "stop", "Stop", icons.CLOSE, button_spot(last, y), 15.0, true, look, .Stop)
+    } else {
+        icon_button(mut v, "reload", "Reload", icons.RELOAD, button_spot(last, y), 15.0, true, look, .Reload)
+    }
+}
+
+priv fn button_spot(x: f32, y: f32) -> ui.Rect { ui.Rect.new(x, y, 30.0, 30.0) }
+
+priv fn profile(mut v: ui.View<Act>, name: str, y: f32, look: Look) {
+    let p = look.p
+    let middle = y + 21.0
+    let ink = Ink { size: 25.0, color: if look.focused { p.bright } else { p.second }, under: p.chrome, under_end: p.chrome }
+    // The name, its arrow, and then the two buttons.
+    let room = look.side - 80.0 - 18.0 - 22.0
+    let wide = std.num.min(words_width(mut v, name, ink), room)
+    place(mut v, "profile", ui.Rect.new(SIDE, y + 3.0, wide + 34.0, 36.0), ui.StyleId.none()) { mut v =>
+        hit(mut v, name, wide + 34.0, 36.0, look, true, .OpenProfiles)
+    }
+    // Two more, so the last letter of a name that fits is not under the fade.
+    words(mut v, "name", name, ui.Rect.new(18.0, middle - 20.0, if wide < room { wide + 16.0 } else { room }, 40.0), ink)
+    icon(mut v, "open", icons.DOWN, ui.Rect.new(18.0 + wide + 7.0, middle - 5.0, 15.0, 15.0), p.second)
+    // Downloads and site controls do nothing yet.
+    icon(mut v, "downloads", icons.DOWNLOAD, ui.Rect.new(look.side - 69.0, middle - 8.0, 16.0, 16.0), p.off)
+    icon_button(mut v, "settings", "Settings", icons.SETTINGS, button_spot(look.side - 39.0, middle - 15.0), 16.0, true, look, .OpenSettings)
+}
+
+priv fn address(mut v: ui.View<Act>, s: SidebarView, y: f32, look: Look) {
+    let p = look.p
+    let w = look.side - SIDE * 2.0
+    fill(mut v, "address-top", ui.Rect.new(SIDE, y, w, 1.0), p.edge)
+    fill(mut v, "address-foot", ui.Rect.new(SIDE, y + ADDRESS_H - 1.0, w, 1.0), p.edge)
+    let x = SIDE + 7.0
+    let empty = s.host.is_empty()
+    let reach = if empty { w } else { w - 32.0 }
+    let under = v.hover_within(v.scope_id().child("address").child("in"))
+    place(mut v, "address", ui.Rect.new(SIDE, y + 1.0, reach, ADDRESS_H - 2.0), ui.StyleId.none()) { mut v =>
+        hit(mut v, if empty { "Search or enter address" } else { s.host }, reach, ADDRESS_H - 2.0, look, true, .EditAddress)
+    }
+    let back = if under { p.hover } else { p.chrome }
+    if empty {
+        icon(mut v, "search", icons.SEARCH, ui.Rect.new(x, y + 11.0, 14.0, 14.0), p.icon)
+        words(mut v, "hint", "Search or enter address", ui.Rect.new(x + 23.0, y + 1.0, w - 37.0, 34.0), Ink { color: p.quiet, under: back, under_end: back })
+        return
+    }
+    let (sign, ink) = match s.safety {
+        .Secure => (icons.LOCK, p.icon)
+        .Open => (icons.UNLOCKED, p.amber)
+        .Local => (icons.GLOBE, p.icon)
+    }
+    icon(mut v, "safety", sign, ui.Rect.new(x, y + 11.5, 13.0, 13.0), ink)
+    let bright = Ink { color: if look.focused { p.bright } else { p.second }, under: back, under_end: back }
+    host(mut v, s.host, ui.Rect.new(x + 22.0, y + 1.0, w - 14.0 - 22.0 - 23.0, 34.0), bright)
+    icon(mut v, "controls", icons.CONTROLS, ui.Rect.new(look.side - SIDE - 23.0, y + 11.0, 14.0, 14.0), p.off)
+}
+
+/// A host's end says whose site it is, so one that is too long loses its start.
+fn host(mut v: ui.View<Act>, name: str, at: ui.Rect, ink: Ink) {
+    if !(at.w > 0.0) { return }
+    let wide = words_width(mut v, name, ink).ceil() + 1.0
+    if wide + 16.0 <= at.w {
+        words(mut v, "host", name, at, ink)
+        return
+    }
+    let clip = v.style(ui.Style { clip_children: true })
+    let style = v.style(ui.Style { font: font_of(ink), color: .Some(ink.color) })
+    place(mut v, "host", at, clip) { mut v =>
+        place(mut v, "line", ui.Rect.new(std.num.min(at.w - wide, 0.0), (at.h - 24.0) / 2.0, wide, 24.0), ui.StyleId.none()) { mut v =>
+            v.text_box("text", one_line(name), .Fixed { pt: wide }, .Fixed { pt: 24.0 }, style)
+        }
+        if wide > at.w { veil(mut v, "fade", ui.Rect.new(0.0, 0.0, 16.0, at.h), .Left, ink.under, ink.color) }
+    }
+}
+
+priv fn pins(mut v: ui.View<Act>, list: Vec<Pin>, y: f32, look: Look) {
+    let p = look.p
+    let n = list.len()
+    let columns = pin_columns(look.side, n)
+    for i in 0..n {
+        let pin = list[i]
+        let id = pin.id
+        let cell = pin_cell(look.side, n, i)
+        let at = ui.Rect.new(SIDE + cell.x, y + cell.y, cell.w, PIN_H - 1.0)
+        place(mut v, "pin-$id", at, ui.StyleId.none()) { mut v =>
+            if pin.selected { glow(mut v, at.w, at.h, look) }
+            press(mut v, pin.title, at.w, at.h, look, !pin.selected, .PickPin { id })
+            drags(mut v, id)
+            pin_menu(mut v, id)
+            ring(mut v, at.w, at.h)
+            site_icon(mut v, "icon", pin.icon, (at.w - 16.0) / 2.0, (at.h - 16.0) / 2.0, look)
+        }
+    }
+    // The rules lie over the cells, and the diamonds over the rules.
+    for row in 0..pin_rows(look.side, n) {
+        fill(mut v, "pins-$row", ui.Rect.new(SIDE, y + (row + 1).to_f32() * PIN_H - 1.0, look.side - SIDE * 2.0, 1.0), p.edge)
+    }
+    for i in 0..n {
+        if i % columns == columns - 1 { continue }
+        let cell = pin_cell(look.side, n, i)
+        fill(mut v, "rule-$i", ui.Rect.new((SIDE + cell.right()).round() - 1.0, y + cell.y, 1.0, PIN_H), p.edge)
+    }
+    for i in 0..n {
+        if i % columns == columns - 1 { continue }
+        let cell = pin_cell(look.side, n, i)
+        diamond(mut v, "diamond-$i", (SIDE + cell.right()).round() - 0.5, y + cell.bottom() - 0.5, 7.0, p.trim, p.chrome)
+    }
+}
+
+priv fn pin_menu(mut v: ui.View<Act>, id: u64) {
+    v.on_input() { move e =>
+        if asks_menu(e) { .Send(.AskPinMenu { id, x: e.rect.x + e.x, y: e.rect.y + e.y }) }
+        else if asks_close(e) { .Send(.CloseTab { id }) }
+        else { .Pass }
+    }
+}
+
+/// A right click, or on macOS a click with Control. `ui` calls the Super key of Linux `ctrl`, and that one means nothing.
+fn asks_menu(e: ui.InputEvent) -> bool {
+    e.kind is .Down { button, .. } && (button == .Right || (button == .Left && e.mods.ctrl && std.os.target() is .MacOs))
+}
+
+fn asks_close(e: ui.InputEvent) -> bool { e.kind is .Down { button, .. } && button == .Middle }

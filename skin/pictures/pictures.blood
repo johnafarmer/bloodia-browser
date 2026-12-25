@@ -1,0 +1,99 @@
+namespace skin.pictures
+
+@derive(Show)
+pub struct Missing { pub path: str }
+
+/// Gives the window its font and pictures from a copy of `look/` at `dir`: call it once for each window opened.
+/// `ui` takes a font only as a file, so the folder has to stay where it is while the window is open.
+pub fn load(mut sh: ui.Window, dir: str) -> skin.Art needs { ui.WindowHost, std.sys.Fs } fails { Missing } {
+    for (face, name, weight) in [(skin.FACE, "Regular", 0u8), (skin.FACE_BOLD, "Bold", 3u8)] {
+        let path = "$dir/fonts/LibertinusSans-$name.ttf"
+        if !sh.font(face, path, weight) { fail Missing { path } }
+    }
+    skin.Art {
+        dark: picture(mut sh, "$dir/assets/engraving-dark.jpg")?
+        light: picture(mut sh, "$dir/assets/engraving-light.webp")?
+        abbey_dark: picture(mut sh, "$dir/assets/abbey-window.jpg")?
+        abbey_light: abbey(mut sh, "$dir/assets/engraving-light.webp")?
+        moon: picture(mut sh, "$dir/assets/moon.png")?
+    }
+}
+
+priv fn picture(mut sh: ui.Window, path: str) -> ui.ImageId needs { ui.WindowHost, std.sys.Fs } fails { Missing } {
+    let bytes = std.sys.Fs.read(path) catch { _ => fail Missing { path: path.clone() } }
+    let id = upload(mut sh, bytes, 2048)
+    if id.is_none() { fail Missing { path: path.clone() } }
+    id
+}
+
+/// The abbey's window for the light command bar: the same part of the light engraving that `abbey-window.jpg` is of the
+/// dark one, as ink with nothing behind it. The bar is paler than the engraving's paper, which would show as a box.
+priv fn abbey(mut sh: ui.Window, path: str) -> ui.ImageId needs { ui.WindowHost, std.sys.Fs } fails { Missing } {
+    let bytes = std.sys.Fs.read(path) catch { _ => fail Missing { path: path.clone() } }
+    let .Ok(img) = try decode(bytes, 2048) else { fail Missing { path: path.clone() } }
+    let cut = ink_of(img.pixels, img.w.to_u64(), ABBEY)
+    let id = sh.upload_image(cut.view_of(), ABBEY.w, ABBEY.h)
+    if id.is_none() { fail Missing { path: path.clone() } }
+    id
+}
+
+@derive(Copy)
+struct Cut { pub x: u64, pub w: u64, pub h: u64 }
+
+/// From the engraving's top edge.
+const ABBEY: Cut = Cut { x: 1150, w: 250, h: 404 }
+
+/// The engraving's paper and its darkest ink, by their green.
+const PAPER: u8 = 0xdc
+const INK: u8 = 0x1e
+
+/// A part of an engraving as ink whose strength is how dark the paper is there. `pixels` is RGBA, `across` wide. A part
+/// that is not all in the picture gives nothing.
+fn ink_of(pixels: [u8], across: u64, cut: Cut) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if cut.x + cut.w > across || cut.h * across * 4 > pixels.len() { return out }
+    let paper = ui.Color.srgb(PAPER, PAPER, PAPER, 1.0).g
+    let ink = ui.Color.srgb(INK, INK, INK, 1.0).g
+    for y in 0..cut.h {
+        for x in cut.x..cut.x + cut.w {
+            let green = pixels[(y * across + x) * 4 + 1]
+            // The window blends light, not color numbers. The first few shades are the file's own noise.
+            let shade = if green + 6 >= PAPER { 0.0 } else { (paper - ui.Color.srgb(green, green, green, 1.0).g) / (paper - ink) }
+            out.push(0x2a)
+            out.push(0x1e)
+            out.push(0x20)
+            out.push((ui.clamp01(shade) * 255.0).round().to_u8())
+        }
+    }
+    out
+}
+
+/// The side of the images made from sites' icons: sharp at 16 points on a screen of double density.
+const ICON_SIDE: u32 = 32
+
+/// The most pixels a site's icon may have, since any website picks the number.
+const ICON_PIXELS: u64 = 1024 * 1024
+
+/// A site's icon, the PNG that the engine keeps of it. Anything that is no picture gives none.
+pub fn site_icon(mut sh: ui.Window, bytes: [u8]) -> ui.ImageId needs { ui.WindowHost } {
+    let .Ok(img) = try decode_icon(bytes) else { return ui.ImageId.none() }
+    sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+}
+
+priv fn decode_icon(bytes: [u8]) -> image.Image fails { image.Error } {
+    fit(image.decode(bytes, image.Caps { max_pixels: ICON_PIXELS })?, ICON_SIDE)?
+}
+
+/// Decodes and uploads a picture, made smaller when a side is over `most`.
+priv fn upload(mut sh: ui.Window, bytes: [u8], most: u32) -> ui.ImageId needs { ui.WindowHost } {
+    let .Ok(img) = try decode(bytes, most) else { return ui.ImageId.none() }
+    sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+}
+
+priv fn decode(bytes: [u8], most: u32) -> image.Image fails { image.Error } {
+    fit(image.decode(bytes, image.Caps.default())?, most)?
+}
+
+priv fn fit(move img: image.Image, most: u32) -> image.Image fails { image.Error } {
+    if img.w > most || img.h > most { image.resize(img, most, most)? } else { img }
+}

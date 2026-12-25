@@ -1,0 +1,315 @@
+diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
+index 7957acd..9a0ef1a 100644
+--- a/pkg/ui/linux/shaders.wgsl.inc
++++ b/pkg/ui/linux/shaders.wgsl.inc
+@@ -502,6 +502,18 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
+             coverage_scale = coverage_scale * clamp(edge * (64.0 / f32(feather)), 0.0, 1.0);
+         }
+     }
++    // A glyph with colours of its own: four pictures side by side, premultiplied sRGB and alpha.
++    if (pol == 3u) {
++        if (any(in.cell >= in.size)) { discard; }
++        let next = vec2<f32>(in.size.x / f32(textureDimensions(atlas).x), 0.0);
++        let a = textureSampleLevel(atlas, atlas_samp, in.uv + 3.0 * next, 0.0).r;
++        if (a <= 0.002) { discard; }
++        let r = textureSampleLevel(atlas, atlas_samp, in.uv, 0.0).r / a;
++        let g = textureSampleLevel(atlas, atlas_samp, in.uv + next, 0.0).r / a;
++        let b = textureSampleLevel(atlas, atlas_samp, in.uv + 2.0 * next, 0.0).r / a;
++        let own = vec3<f32>(txb_srgb_decode(min(r, 1.0)), txb_srgb_decode(min(g, 1.0)), txb_srgb_decode(min(b, 1.0)));
++        return vec4<f32>(own, 1.0) * (a * in.color.a * coverage_scale);
++    }
+     var cov = textureSampleLevel(atlas, atlas_samp, in.uv, 0.0).r;
+     if (in.frac.x > 0.0 || in.frac.y > 0.0) {
+         // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
+diff --git a/pkg/ui/linux/text_fallback.h b/pkg/ui/linux/text_fallback.h
+index 0bb7760..c8e7867 100644
+--- a/pkg/ui/linux/text_fallback.h
++++ b/pkg/ui/linux/text_fallback.h
+@@ -7,6 +7,7 @@
+ #include <ft2build.h>
+ #include FT_FREETYPE_H
+ #include <hb.h>
++#include <hb-ot.h>
+ #include "../ui_ime.h"
+ 
+ #define UI_FALLBACK_CACHE 1024u
+@@ -21,7 +22,23 @@ static FcFontSet      *g_ui_fallback_set;
+ // Direct-mapped by character. Character 0 marks an empty place.
+ static UiFallbackPick  g_ui_fallback_picks[UI_FALLBACK_CACHE];
+ 
+-// The first face on the list that has character cp, or UI_FALLBACK_NONE when the system has none.
++// The first face on the list that has character cp and is drawn the way 'color' says.
++static inline uint32_t ui_fallback_search(uint32_t cp, bool color) {
++    for (int i = 0; g_ui_fallback_set && i < g_ui_fallback_set->nfont; i++) {
++        FcPattern *p = g_ui_fallback_set->fonts[i];
++        FcCharSet *has = NULL;
++        FcBool outline = FcFalse, colored = FcFalse;
++        if (FcPatternGetBool(p, FC_OUTLINE, 0, &outline) != FcResultMatch) continue;
++        if (FcPatternGetBool(p, FC_COLOR, 0, &colored) != FcResultMatch) colored = FcFalse;
++        // Outlines of one colour or bitmaps of many: FreeType draws no other kind by itself.
++        if ((colored != FcFalse) != color || (outline != FcFalse) == color) continue;
++        if (FcPatternGetCharSet(p, FC_CHARSET, 0, &has) == FcResultMatch && FcCharSetHasChar(has, cp)) return (uint32_t)i;
++    }
++    return UI_FALLBACK_NONE;
++}
++
++// The face that draws character cp, or UI_FALLBACK_NONE when the system has none. Pictographs
++// (U+1F000 on) take a face with colours first, everything else one without.
+ static inline uint32_t ui_fallback_face(uint32_t cp) {
+     if (cp == 0u) return UI_FALLBACK_NONE;
+     pthread_mutex_lock(&g_ui_fallback_mu);
+@@ -41,19 +58,10 @@ static inline uint32_t ui_fallback_face(uint32_t cp) {
+     }
+     UiFallbackPick *pick = &g_ui_fallback_picks[(cp * 0x9E3779B1u) >> 22];
+     if (pick->cp != cp) {
+-        *pick = (UiFallbackPick){ .cp = cp, .face = UI_FALLBACK_NONE };
+-        for (int i = 0; g_ui_fallback_set && i < g_ui_fallback_set->nfont; i++) {
+-            FcPattern *p = g_ui_fallback_set->fonts[i];
+-            FcCharSet *has = NULL;
+-            FcBool outline = FcFalse, color = FcFalse;
+-            // The atlas holds coverage alone, so bitmaps and colours have nothing to give it.
+-            if (FcPatternGetBool(p, FC_OUTLINE, 0, &outline) != FcResultMatch || !outline) continue;
+-            if (FcPatternGetBool(p, FC_COLOR, 0, &color) == FcResultMatch && color) continue;
+-            if (FcPatternGetCharSet(p, FC_CHARSET, 0, &has) == FcResultMatch && FcCharSetHasChar(has, cp)) {
+-                pick->face = (uint32_t)i;
+-                break;
+-            }
+-        }
++        bool color = cp >= 0x1F000u && cp <= 0x1FFFFu;
++        uint32_t found = ui_fallback_search(cp, color);
++        if (found == UI_FALLBACK_NONE) found = ui_fallback_search(cp, !color);
++        *pick = (UiFallbackPick){ .cp = cp, .face = found };
+     }
+     uint32_t face = pick->face;
+     pthread_mutex_unlock(&g_ui_fallback_mu);
+@@ -71,6 +79,23 @@ static inline const char *ui_fallback_file(uint32_t face, int *index) {
+     return (const char *)file;
+ }
+ 
++// Sizes a face of bitmaps, which come in few sizes: its largest, with advances for the size asked
++// for. Answers how much smaller than that bitmap a glyph is drawn, or 0 when the face has none.
++static inline float ui_fallback_size_bitmaps(FT_Face ft, uint32_t px_q4) {
++    int best = 0;
++    for (int i = 1; i < ft->num_fixed_sizes; i++) {
++        if (ft->available_sizes[i].y_ppem > ft->available_sizes[best].y_ppem) best = i;
++    }
++    if (ft->num_fixed_sizes <= 0 || ft->available_sizes[best].y_ppem <= 0 || FT_Select_Size(ft, best) != 0) return 0.0f;
++    return (float)px_q4 * 16.0f / (float)ft->available_sizes[best].y_ppem;
++}
++
++// Such a face's advances come from its tables: FreeType's are the bitmap's.
++static inline void ui_fallback_scale_advances(hb_font_t *hb, uint32_t px_q4) {
++    hb_ot_font_set_funcs(hb);
++    hb_font_set_scale(hb, (int)(px_q4 * 16u), (int)(px_q4 * 16u));
++}
++
+ // Characters that change their neighbours and draw nothing themselves.
+ static inline bool ui_fallback_invisible(uint32_t cp) {
+     return (cp >= 0x200Bu && cp <= 0x200Fu) || (cp >= 0x2060u && cp <= 0x206Fu) ||
+diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
+index 9877766..9ad7104 100644
+--- a/pkg/ui/linux/text_linux.c
++++ b/pkg/ui/linux/text_linux.c
+@@ -41,6 +41,8 @@ _Static_assert(SHAPE_CACHE_MAX_GLYPHS <= SHAPE_CAP, "SHAPE_CACHE_MAX_GLYPHS must
+ #define GLYPH_MAX_PX 256u
+ // The faces for characters a run's own face lacks (text_fallback.h) take the slots after the last registrable one.
+ #define FALLBACK_SLOT UI_FACE_SLOTS
++// GlyphInst.clip_ix: both backdrop bits together mark a glyph with colours of its own (raster_color).
++#define UI_GLYPH_COLOR 0xC0000000u
+ 
+ // Where a face slot's glyphs come from: a font file and the face inside it.
+ typedef struct {
+@@ -58,6 +60,8 @@ typedef struct {
+     float      descent_px;
+     float      line_px;
+     float      cap_px;
++    // For a face of coloured bitmaps, how much smaller they are drawn. Zero for outlines.
++    float      shrink;
+     uint64_t   last_use;
+     bool       used;
+ } SizedFont;
+@@ -312,16 +316,22 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+     if (f->used) drop_font(f);
+     FT_Face face = NULL;
+     if (FT_New_Face(t->ft, path, index, &face) != 0) return NULL;
++    float shrink = 0.0f;
+     if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
+-        FT_Done_Face(face);
+-        return NULL;
++        shrink = slot >= FALLBACK_SLOT ? ui_fallback_size_bitmaps(face, px_q4) : 0.0f;
++        if (!(shrink > 0.0f)) {
++            FT_Done_Face(face);
++            return NULL;
++        }
+     }
+     hb_font_t *hb = hb_ft_font_create_referenced(face);
+     if (!hb) {
+         FT_Done_Face(face);
+         return NULL;
+     }
++    if (shrink > 0.0f) ui_fallback_scale_advances(hb, px_q4);
+     f->key = key;
++    f->shrink = shrink;
+     f->ft = face;
+     f->hb = hb;
+     f->ascent_px = (float)face->size->metrics.ascender / 64.0f;
+@@ -348,6 +358,62 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+     return f;
+ }
+ 
++// Finds room for a glyph of gw by gh in the atlas, or asks for a new one.
++static bool atlas_room(UiText *t, uint32_t gw, uint32_t gh, uint32_t *ax, uint32_t *ay) {
++    if (t->shelf_x + gw + 1u >= UI_ATLAS_DIM) {
++        t->shelf_x = 1u;
++        t->shelf_y += t->shelf_h + 1u;
++        t->shelf_h = 0u;
++    }
++    if (t->shelf_y + gh + 1u >= UI_ATLAS_DIM) {
++        // Never wipe here: glyphs this frame already placed name these texels.
++        t->atlas_full = true;
++        return false;
++    }
++    *ax = t->shelf_x;
++    *ay = t->shelf_y;
++    t->shelf_x += gw + 1u;
++    if (gh > t->shelf_h) t->shelf_h = gh;
++    if (*ay < t->dirty_y0) t->dirty_y0 = *ay;
++    if (*ay + gh > t->dirty_y1) t->dirty_y1 = *ay + gh;
++    return true;
++}
++
++// A coloured bitmap made smaller, each pixel the mean of those it covers. The atlas holds one byte a
++// texel, so it lies there as four pictures side by side: red, green, blue and alpha.
++static bool raster_color(UiText *t, SizedFont *f, uint32_t gid, GlyphEntry *e) {
++    if (FT_Load_Glyph(f->ft, gid, FT_LOAD_COLOR) != 0) return true;
++    const FT_Bitmap *bm = &f->ft->glyph->bitmap;
++    if (bm->pixel_mode != FT_PIXEL_MODE_BGRA || !bm->buffer || bm->pitch < 0 || bm->width == 0u || bm->rows == 0u) return true;
++    float w = ceilf((float)bm->width * f->shrink), h = ceilf((float)bm->rows * f->shrink);
++    if (!(w >= 1.0f && h >= 1.0f && w <= (float)GLYPH_MAX_PX && h <= (float)GLYPH_MAX_PX)) return true;
++    uint32_t gw = (uint32_t)w, gh = (uint32_t)h, ax, ay;
++    if (!atlas_room(t, gw * 4u, gh, &ax, &ay)) return false;
++    for (uint32_t y = 0; y < gh; y++) {
++        uint32_t y0 = y * bm->rows / gh, y1 = (y + 1u) * bm->rows / gh;
++        if (y1 <= y0) y1 = y0 + 1u;
++        for (uint32_t x = 0; x < gw; x++) {
++            uint32_t x0 = x * bm->width / gw, x1 = (x + 1u) * bm->width / gw;
++            if (x1 <= x0) x1 = x0 + 1u;
++            uint32_t sum[4] = { 0 }, n = (x1 - x0) * (y1 - y0);
++            for (uint32_t sy = y0; sy < y1; sy++) {
++                const uint8_t *px = bm->buffer + (size_t)sy * (size_t)bm->pitch + (size_t)x0 * 4u;
++                for (uint32_t sx = x0; sx < x1; sx++, px += 4) for (uint32_t c = 0; c < 4u; c++) sum[c] += px[c];
++            }
++            uint8_t *out = t->atlas + (size_t)(ay + y) * UI_ATLAS_DIM + ax + x;
++            // FreeType's order is blue, green, red, alpha.
++            out[0] = (uint8_t)(sum[2] / n);
++            out[gw] = (uint8_t)(sum[1] / n);
++            out[2u * gw] = (uint8_t)(sum[0] / n);
++            out[3u * gw] = (uint8_t)(sum[3] / n);
++        }
++    }
++    e->x = (uint16_t)ax; e->y = (uint16_t)ay; e->w = (uint16_t)gw; e->h = (uint16_t)gh;
++    e->bx = (int16_t)lrintf((float)f->ft->glyph->bitmap_left * f->shrink);
++    e->by = (int16_t)lrintf((float)f->ft->glyph->bitmap_top * f->shrink);
++    return true;
++}
++
+ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin) {
+     // slot and size 38 bits | glyph 24 | subpixel bin 2.
+     uint64_t key = ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
+@@ -361,6 +427,12 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+     // 64 occupied probes is a saturated map, not a missing glyph: start over.
+     if (ix == GLYPH_CAP) { t->atlas_full = true; return NULL; }
+     GlyphEntry *e = &t->glyphs[ix];
++    if (f->shrink > 0.0f) {
++        GlyphEntry made = { .key = key, .used = true };
++        if (!raster_color(t, f, gid, &made)) return NULL;
++        *e = made;
++        return e;
++    }
+ 
+     FT_Vector delta = { (FT_Pos)(subbin * 16u), 0 };
+     FT_Set_Transform(f->ft, NULL, &delta);
+@@ -376,27 +448,14 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+         *e = (GlyphEntry){ .key = key, .used = true };
+         return e;
+     }
+-    if (t->shelf_x + gw + 1u >= UI_ATLAS_DIM) {
+-        t->shelf_x = 1u;
+-        t->shelf_y += t->shelf_h + 1u;
+-        t->shelf_h = 0u;
+-    }
+-    if (t->shelf_y + gh + 1u >= UI_ATLAS_DIM) {
+-        // Never wipe here: glyphs this frame already placed name these texels.
+-        t->atlas_full = true;
+-        return NULL;
+-    }
+-    uint32_t ax = t->shelf_x, ay = t->shelf_y;
++    uint32_t ax, ay;
++    if (!atlas_room(t, gw, gh, &ax, &ay)) return NULL;
+     for (uint32_t r = 0; r < gh; r++) {
+         // A negative pitch is FreeType's bottom-up flow: the buffer holds the last row first, so
+         // top row r sits (gh - 1 - r) rows of |pitch| bytes past the buffer, never before it.
+         size_t row = (size_t)(bm->pitch >= 0 ? r : gh - 1u - r) * stride;
+         memcpy(t->atlas + (size_t)(ay + r) * UI_ATLAS_DIM + ax, bm->buffer + row, gw);
+     }
+-    t->shelf_x += gw + 1u;
+-    if (gh > t->shelf_h) t->shelf_h = gh;
+-    if (ay < t->dirty_y0) t->dirty_y0 = ay;
+-    if (ay + gh > t->dirty_y1) t->dirty_y1 = ay + gh;
+     *e = (GlyphEntry){
+         .key = key,
+         .x = (uint16_t)ax, .y = (uint16_t)ay, .w = (uint16_t)gw, .h = (uint16_t)gh,
+@@ -531,7 +590,8 @@ typedef struct {
+ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
+     if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;
+     float fl = floorf(gx);
+-    uint32_t subbin = (uint32_t)floorf((gx - fl) * 4.0f) & 3u;
++    bool color = f->shrink > 0.0f;
++    uint32_t subbin = color ? 0u : (uint32_t)floorf((gx - fl) * 4.0f) & 3u;
+     const GlyphEntry *e = raster(t, f, gid, subbin);
+     if (!e || e->w == 0 || e->h == 0) return;
+     float inv = 1.0f / (float)UI_ATLAS_DIM;
+@@ -551,7 +611,7 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+     g->size = (blood_f16x2){ (_Float16)e->w, (_Float16)e->h };
+     g->uv_pos = (blood_f16x2){ (_Float16)((float)e->x * inv), (_Float16)((float)e->y * inv) };
+     g->uv_size = (blood_f16x2){ (_Float16)((float)e->w * inv), (_Float16)((float)e->h * inv) };
+-    g->clip_ix = em->clip_ix;
++    g->clip_ix = em->clip_ix | (color ? UI_GLYPH_COLOR : 0u);
+ }
+ 
+ // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index 7e8cdd4..c8d70ce 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -2350,19 +2350,10 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff,
+     }
+     FT_Face ft_face = NULL;
+     if (FT_New_Face(g_measure.ft, ff->path, ff->face_ix, &ft_face) != 0) return NULL;
++    bool bitmaps = false;
+     if (FT_Set_Char_Size(ft_face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
+-        bool selected = false;
+-        if (ft_face->num_fixed_sizes > 0 && ft_face->available_sizes) {
+-            int best = 0;
+-            double want_px = (double)px_q4 * 0.25;
+-            double best_diff = fabs((double)ft_face->available_sizes[0].height - want_px);
+-            for (int si = 1; si < ft_face->num_fixed_sizes; si++) {
+-                double d = fabs((double)ft_face->available_sizes[si].height - want_px);
+-                if (d < best_diff) { best_diff = d; best = si; }
+-            }
+-            selected = FT_Select_Size(ft_face, best) == 0;
+-        }
+-        if (!selected) {
++        bitmaps = ui_fallback_size_bitmaps(ft_face, px_q4) > 0.0f;
++        if (!bitmaps) {
+             FT_Done_Face(ft_face);
+             return NULL;
+         }
+@@ -2372,6 +2363,7 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff,
+         FT_Done_Face(ft_face);
+         return NULL;
+     }
++    if (bitmaps) ui_fallback_scale_advances(hb, px_q4);
+     memcpy(slot->path, ff->path, sizeof(slot->path));
+     slot->path_hash = ff->path_hash;
+     slot->face_ix = ff->face_ix;

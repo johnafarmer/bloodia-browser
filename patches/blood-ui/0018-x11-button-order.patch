@@ -1,0 +1,40 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index 3397ee9..50a8943 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -575,7 +575,7 @@ pub extern service NativeWindowHost {
+     /// Without, the program used it. Returns `1` when there was one.
+     fn resume_keyboard(host: u64, give: u64) -> u64 = "blood_ui_resume_keyboard"
+     /// Give the held press to the native child that has the keyboard. Returns `1`, and holds on, while the controls still
+-    /// have it.
++    /// have it, or `2` when a button press must be dispatched first.
+     fn replay_child_key(host: u64) -> u64 = "blood_ui_replay_child_key"
+     /// Set around Window.open for a Linux window that draws its own title bar. Its edges resize it, also over a native
+     /// child, and those presses never reach the scene.
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index e9fcb8f..277a602 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2434,11 +2434,21 @@ uint64_t blood_ui_replay_child_key(uint64_t host) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !s->x11_held) return 0u;
+     x11_catch_up(s);
++    // A window manager can replay an earlier button press during the round trip above.
++    // Let the app handle that click before it chooses the destination of this key.
++    bool pressed = false;
++    pthread_mutex_lock(&s->mu);
++    for (uint32_t i = s->head; i != s->tail; i = (i + 1u) % INBOX_CAP) {
++        if (s->inbox[i].kind == EV_DOWN) { pressed = true; break; }
++    }
++    pthread_mutex_unlock(&s->mu);
++    if (pressed) return 2u;
+     // The replay goes to whichever window has the keyboard then.
+     if (s->x11_controls) return 1u;
+     s->x11_held = false;
+     xcb_allow_events(s->xcb, XCB_ALLOW_REPLAY_KEYBOARD, XCB_CURRENT_TIME);
+-    xcb_flush(s->xcb);
++    // Finish the replay before the engine unmaps the page that held the press on another connection.
++    x11_catch_up(s);
+     return 0u;
+ }
+ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }

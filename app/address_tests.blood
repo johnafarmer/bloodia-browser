@@ -1,0 +1,55 @@
+namespace app
+
+/// The address that opens, or "" when the text is searched for.
+fn opens(typed: str) -> str { if destination(typed) is .Some(.Address { url }) { url.clone() } else { "" } }
+
+fn searches(typed: str) -> bool { destination(typed) == .Some(Destination.Search { text: typed.clone() }) }
+
+test "a host with a public ending is an address, and gets https" {
+    for text in ["example.com", "GitHub.com/a", "example.com.", "example.com?q=1", "example.co.uk:8443/x", "docs.new", "münchen.de", "яндекс.рф", "例え.xn--q9jyb4c"] {
+        assert opens(text) == "https://$text"
+    }
+}
+
+test "a local host or a number address gets http" {
+    for text in ["localhost", "LOCALHOST", "localhost:3000/a?b#c", "192.168.1.1", "10.0.0.1:80/x", "[::1]", "[::1]:80", "printer.local", "nas.home.arpa", "box:8080", "box/", "box/a?b=1"] {
+        assert opens(text) == "http://$text"
+    }
+}
+
+test "http and https text opens as it was typed" {
+    for text in ["http://example.com", "https://example.com/A?b=C#d", "HTTPS://Example.com", "https:example.com", "http://intranet", "https://user@example.com/"] {
+        assert opens(text) == text
+    }
+    assert opens(" \t https://example.com/a b \n") == "https://example.com/a%20b"
+    assert opens("\u{feff}example.com\u{a0}") == "https://example.com"
+}
+
+test "other text is a search" {
+    for text in [
+        "cats", "two words", "example.com is down", "node.js", "foo.zzzz", "foo.zzzz/x", "foo/bar", "tcp/ip", "10:30", "8080", "1.2.3"
+        "256.1.1.1", "box:99999", "box:0", "a..com", "-a.com", "what?", "c#", "[1]", "/etc/passwd", "//example.com", "me@example.com"
+        "https://", "http:", "https://:80", "https://two words.com", "https://exa\nmple.com", "caf\u{e9}"
+    ] { assert searches(text) }
+}
+
+test "no other scheme is ever opened, however it is written" {
+    for text in [
+        "javascript:alert(1)", "JavaScript:alert(1)", "java\nscript:alert(1)", "javascript:1", "javascript://example.com/%0aalert(1)"
+        "data:text/html,<script>alert(1)</script>", "data:80", "file:///etc/passwd", "file:80", "vbscript:x", "blob:https://example.com/1"
+        "about:blank", "chrome://settings", "view-source:https://example.com", "mailto:a@example.com", "tel:911", "ftp://example.com"
+        "bloodia:settings", "steam://run/1", "javascript:https://example.com"
+    ] { assert searches(text) }
+    assert destination("  javascript:alert(1)") == .Some(Destination.Search { text: "javascript:alert(1)" })
+    assert destination("\u{1}javascript:alert(1)") is .Some(.Search { .. })
+}
+
+test "a question mark in front always searches" {
+    assert destination("?example.com") == .Some(Destination.Search { text: "example.com" })
+    assert destination("? a b ") == .Some(Destination.Search { text: "a b" })
+    for text in ["", "  ", "?", "? "] { assert destination(text) == .None }
+}
+
+test "a search is written so that no part of it becomes another part of the address" {
+    assert search_url("a b&c=d#e+é") == "https://www.google.com/search?q=a%20b%26c%3Dd%23e%2B%C3%A9"
+}

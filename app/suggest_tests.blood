@@ -1,0 +1,148 @@
+namespace app
+
+priv const NOW: u64 = 100 * 86400000
+
+fn page(title: str, url: str, count: u64, days_ago: u64) -> Visited {
+    Visited { title: title.clone(), address: url.clone(), last: NOW - days_ago * 86400000, count }
+}
+
+fn tab(id: u64, title: str, url: str) -> OpenTab { OpenTab { id, title: title.clone(), url: url.clone() } }
+
+fn asked(typed: str) -> Asked { Asked { typed: typed.clone(), now: NOW } }
+
+/// One line for each row: "tab 2", the address of a page, or "? words" for a search.
+fn lines(s: Suggestions) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in s.rows {
+        out.push(match row { .Tab { id, .. } => "tab $id", .Page { url, .. } => url.clone(), .Search { text, .. } => "? $text" })
+    }
+    out
+}
+
+fn visited() -> Vec<Visited> {
+    [
+        page("GitHub", "https://github.com/", 20, 0)
+        page("blood: a language", "https://github.com/anomalyco/blood", 8, 1)
+        page("Gitea", "https://gitea.example/", 1, 60)
+        page("The cat in art", "https://www.museum.test/art/cat", 2, 3)
+    ]
+}
+
+test "the start of a visited host is completed, with the search right below" {
+    let s = suggest(asked("gi"), [], visited())
+    assert s.completion == "thub.com"
+    assert lines(s) == ["https://github.com/", "? gi", "https://github.com/anomalyco/blood", "https://gitea.example/"]
+    assert s.rows[0] == Suggestion.Page { title: "GitHub", url: "https://github.com/" }
+    assert suggest(asked("GIT"), [], visited()).completion == "hub.com"
+    assert suggest(asked("https://gi"), [], visited()).completion == "thub.com"
+    assert suggest(asked("mus"), [], visited()).completion == "eum.test"
+}
+
+test "a path is completed once a slash is typed" {
+    let s = suggest(asked("github.com/a"), [], visited())
+    assert s.completion == "nomalyco/blood"
+    assert lines(s)[0] == "https://github.com/anomalyco/blood"
+}
+
+test "nothing is completed after a deletion, a paste, a blank or a second word" {
+    let s = suggest(Asked { no_completion: true, ..asked("git") }, [], visited())
+    assert s.completion == ""
+    assert lines(s)[0] == "? git"
+    let s = suggest(asked("git "), [], visited())
+    assert s.completion == ""
+    assert lines(s)[0] == "? git"
+    assert suggest(asked("git hub"), [], visited()).completion == ""
+}
+
+test "a typed address opens as typed and is named from the history" {
+    let s = suggest(asked("GitHub.com"), [], visited())
+    assert s.rows[0] == Suggestion.Page { title: "GitHub", url: "https://github.com/" }
+    assert s.completion == ""
+    let s = suggest(asked("new.example.com/A"), [], visited())
+    assert lines(s) == ["https://new.example.com/A", "? new.example.com/A"]
+    assert s.rows[0] == Suggestion.Page { title: "", url: "https://new.example.com/A" }
+}
+
+test "a page whose title fits well goes before the search, others after it" {
+    assert lines(suggest(asked("the cat"), [], visited())) == ["https://www.museum.test/art/cat", "? the cat"]
+    assert lines(suggest(asked("in art"), [], visited())) == ["? in art", "https://www.museum.test/art/cat"]
+    assert lines(suggest(asked("zebra"), [], visited())) == ["? zebra"]
+}
+
+test "case does not matter, in any script" {
+    let history = [page("M\u{dc}NCHEN heute", "https://news.test/m", 1, 0)]
+    assert lines(suggest(asked("m\u{fc}nchen"), [], history))[0] == "https://news.test/m"
+}
+
+test "an open page is offered as its tab, once" {
+    let tabs = [tab(1, "Mail", "https://mail.test/"), tab(2, "GitHub", "https://github.com/"), tab(3, "GitHub", "https://github.com/")]
+    let s = suggest(asked("gith"), tabs, visited())
+    assert lines(s) == ["tab 2", "? gith", "https://github.com/anomalyco/blood"]
+    assert s.completion == "ub.com"
+    assert lines(suggest(asked("github.com"), tabs, visited()))[0] == "tab 2"
+    assert lines(suggest(asked("mail"), tabs, []))[0] == "tab 1"
+}
+
+test "another open page of the completed site goes first, and then nothing is completed" {
+    let s = suggest(asked("gith"), [tab(7, "Issues", "https://github.com/issues")], visited())
+    assert lines(s)[0..3].to_vec() == ["tab 7", "https://github.com/", "? gith"]
+    assert s.completion == ""
+}
+
+test "the tab on screen is never one to switch to" {
+    let tabs = [tab(1, "GitHub", "https://github.com/"), tab(2, "Mail", "https://mail.test/")]
+    let s = suggest(Asked { current: .Some(1), ..asked("github.com") }, tabs, visited())
+    assert lines(s)[0] == "https://github.com/"
+    assert lines(suggest(Asked { current: .Some(1), ..asked("") }, tabs, [])) == ["tab 2"]
+}
+
+test "with nothing typed the open tabs come first, then the latest pages" {
+    let tabs = [tab(4, "Mail", "https://mail.test/"), tab(5, "", ""), tab(6, "GitHub", "https://github.com/")]
+    assert lines(suggest(asked("  "), tabs, visited())) == [
+        "tab 4", "tab 6", "https://github.com/anomalyco/blood", "https://www.museum.test/art/cat", "https://gitea.example/"
+    ]
+}
+
+test "a page is listed once however many places in it were visited, and the list has a limit" {
+    let history: Vec<Visited> = [page("Guide", "https://docs.test/guide", 1, 0)]
+    for i in 0..30 { history.push(page("Guide", "https://docs.test/guide#part$i", 1, 0)) }
+    assert lines(suggest(asked("guide"), [], history)).len() == 2
+    for i in 0..30 { history.push(page("Guide $i", "https://docs.test/$i", 1, 0)) }
+    assert suggest(asked("guide"), [], history).rows.len() == MAX_SUGGESTIONS
+    assert suggest(asked(""), [], history).rows.len() == MAX_SUGGESTIONS
+}
+
+test "often and lately visited pages go first" {
+    let history = [page("Cat one", "https://a.test/", 1, 80), page("Cat two", "https://b.test/", 9, 80), page("Cat three", "https://c.test/", 9, 0)]
+    assert lines(suggest(asked("cat"), [], history)) == ["https://c.test/", "? cat", "https://b.test/", "https://a.test/"]
+}
+
+test "a scheme that is not the web's is searched for and never listed" {
+    let history = [page("javascript: tricks", "javascript:alert(1)", 50, 0), page("data", "data:text/html,x", 50, 0)]
+    for text in ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd"] {
+        assert lines(suggest(asked(text), [], history)) == ["? $text"]
+    }
+    assert suggest(asked(""), [], history).rows.is_empty()
+}
+
+test "a tab named as typed goes first, however much a page that fits less was used" {
+    let tabs = [tab(1, "Fixture two", "http://127.0.0.1:8765/two"), tab(2, "Fixture three", "http://127.0.0.1:8765/three")]
+    let typed = Asked { current: .Some(2), ..asked("Fixture two") }
+    let used = [page("A fixture", "https://x.test/two", 900, 0)]
+    assert lines(suggest(typed, tabs, [])) == ["tab 1", "? Fixture two"]
+    assert lines(suggest(typed, tabs, used))[0..2].to_vec() == ["tab 1", "? Fixture two"]
+    // Ardia takes text put in at once for a paste, and then only an address goes before the search.
+    let pasted = Asked { no_completion: true, ..typed }
+    assert lines(suggest(pasted, tabs, used))[0] == "? Fixture two"
+}
+
+test "a question mark only searches" {
+    assert lines(suggest(asked("?github.com"), [], visited())) == ["? github.com"]
+    assert suggest(asked("?"), [], visited()).rows.is_empty()
+    assert lines(suggest(asked("https://"), [], visited())) == ["? https://"]
+}
+
+test "how often a page was seen counts the same above and below the counts worked out ahead" {
+    let history = [page("Cat one", "https://a.test/", 63, 0), page("Cat two", "https://b.test/", 64, 0), page("Cat three", "https://c.test/", 65, 0)]
+    assert lines(suggest(asked("cat"), [], history)) == ["https://c.test/", "? cat", "https://b.test/", "https://a.test/"]
+}

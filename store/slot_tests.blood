@@ -1,0 +1,136 @@
+namespace store
+
+fn text(body: str) -> Option<str> { .Some(body.clone()) }
+
+fn slot() -> Slot { Slot { path: "/d/session", kind: "session" } }
+
+fn value(l: Loaded<str>) -> str { l.value.clone() ?? "nothing" }
+
+fn load_text(s: Slot) -> Loaded<str> needs { std.sys.Fs } { s.load<str>({ b => text(b) }) }
+
+test "the latest state comes back, and the one before it is kept" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        let empty = load_text(slot())
+        assert empty.value == .None && empty.writable && !empty.damaged
+        slot().save("one")?
+        slot().save("two")?
+        assert value(load_text(slot())) == "two"
+        std.sys.Fs.remove("/d/session")?
+        assert value(load_text(slot())) == "one"
+        assert !std.sys.Fs.exists("/d/session.new")?
+    }
+}
+
+test "a file cut short anywhere gives the state before it" {
+    let whole = seal("session", "{\"n\": 2}")
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        for cut in 0..whole.len() {
+            std.sys.Fs.write("/d/session.previous", seal("session", "one"))?
+            std.sys.Fs.write("/d/session", whole.slice(0, cut))?
+            let l = load_text(slot())
+            assert value(l) == "one" && l.damaged && l.writable
+            assert std.sys.Fs.read("/d/session.damaged")? == whole.slice(0, cut)
+            // The next save must not push the damaged file over the good one.
+            slot().save("three")?
+            assert value(load_text(slot())) == "three"
+            assert unseal("session", std.sys.Fs.read("/d/session.previous")?) == Opened.Whole { body: "one" }
+        }
+    }
+}
+
+test "every flipped bit gives the state before it, never a wrong one" {
+    let whole = seal("session", "{\"n\": 2}")
+    for at in 0..whole.len() {
+        for bit in 0..8 {
+            let bad = whole.clone()
+            bad[at] = bad[at] ^ (1u64 << bit).to_u8()
+            assert unseal("session", bad) == Opened.Damaged
+        }
+    }
+}
+
+test "random damage to a file on disk loads the new or the previous state" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        for _ in 0..50 {
+            std.sys.Fs.write("/d/session.previous", seal("session", "previous"))?
+            let bytes = seal("session", "new")
+            for _ in 0..t.pick(4) { bytes[t.pick(bytes.len())] = t.pick(256).to_u8() }
+            let intact = bytes == seal("session", "new")
+            std.sys.Fs.write("/d/session", bytes)?
+            assert value(load_text(slot())) == (if intact { "new" } else { "previous" })
+        }
+    }
+}
+
+test "both copies damaged is a fresh start with both kept aside" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/session", "x")?
+        std.sys.write_text("/d/session.previous", "y")?
+        let l = load_text(slot())
+        assert l.value == .None && l.writable && l.damaged
+        assert std.sys.Fs.read_text("/d/session.damaged")? == "x"
+        assert std.sys.Fs.read_text("/d/session.previous.damaged")? == "y"
+    }
+}
+
+test "a file from a newer Bloodia is refused and left as it is" {
+    let inner = "session 2\nfuture"
+    let newer = std.bytes.of_str("bloodia ${sum(std.bytes.of_str(inner))}\n$inner")
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/session", newer)?
+        std.sys.Fs.write("/d/session.previous", seal("session", "one"))?
+        let l = load_text(slot())
+        assert l.value == .None && !l.writable && !l.damaged
+        assert std.sys.Fs.read("/d/session")? == newer
+        // The same behind a damaged latest file, which then stays too.
+        std.sys.write_text("/d/session", "x")?
+        std.sys.Fs.write("/d/session.previous", newer)?
+        assert !load_text(slot()).writable
+        assert std.sys.Fs.read("/d/session.previous")? == newer && std.sys.Fs.exists("/d/session")?
+    }
+}
+
+test "a body the reader cannot use, another kind of file, and a link count as damage" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        slot().save("one")?
+        slot().save("two")?
+        let l = slot().load<str>({ b => if b == "two" { .None } else { .Some(b.clone()) } })
+        assert value(l) == "one" && l.damaged
+        std.sys.Fs.write("/d/session", seal("history", "h"))?
+        assert load_text(slot()).damaged
+        std.sys.Fs.write("/d/other", seal("session", "planted"))?
+        std.sys.Fs.symlink("/d/other", "/d/session")?
+        assert value(load_text(slot())) != "planted"
+    }
+}
+
+layer SecondSave: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/"))?
+        slot().save("one")?
+        slot().save("two")?
+    }
+    fn run() fails { std.sys.IoError } { slot().save("three")? }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let l = load_text(slot())
+        let good = value(l) == "two" || value(l) == "three"
+        // And the next save works from whatever was left.
+        slot().save("four")?
+        good && !l.damaged && value(load_text(slot())) == "four"
+    }
+}
+
+test "a power cut before or after any step of a save leaves the new or the previous state" {
+    provide { std.sim.SimDisk, std.sys.SimFs, SecondSave } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.passed() && sweep.edges() >= 5
+    }
+}

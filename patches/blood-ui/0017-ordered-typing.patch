@@ -1,0 +1,44 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index d6cf62d..cbd24ad 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -526,6 +526,8 @@ pub extern service MacUnsafeHost {
+ pub extern service NativeWindowHost {
+     /// Borrow this display around Window.open (clear with 0). Its owner alone reads the socket.
+     fn stage_wayland(display: u64) = "blood_ui_stage_wayland"
++    /// The scalar a press would type in the current layout, or zero.
++    fn wayland_scalar(host: u64, key: u32) -> u32 = "blood_ui_wayland_scalar"
+     /// After each read until configured, pump the private queue. Returns 1 with wl_surface, xdg_surface,
+     /// xdg_toplevel, 0 while waiting, or -1 on failure. After that use wayland_dispatch.
+     fn wayland_ready(host: u64, mut surfaces: [u64]) -> i32 = "blood_ui_wayland_ready"
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 6730c68..8012e3b 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2344,7 +2344,9 @@ uint64_t blood_ui_resume_keyboard(uint64_t host, uint64_t give) {
+     s->x11_held = false;
+     if (give) x11_give_key(s, &s->x11_key, false);
+     xcb_ungrab_keyboard(s->xcb, XCB_CURRENT_TIME);
+-    xcb_flush(s->xcb);
++    // Finish releasing a shortcut before another connection can unmap the window that held it.
++    if (!give) x11_catch_up(s);
++    else xcb_flush(s->xcb);
+     return 1u;
+ }
+ uint64_t blood_ui_holds_key(uint64_t host) {
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index 23a2264..88fb6d9 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -1294,6 +1294,11 @@ int32_t blood_ui_wayland_ready(uint64_t host, uint64_t *out, uint64_t cap) {
+     return 1;
+ }
+ 
++uint32_t blood_ui_wayland_scalar(uint64_t host, uint32_t key) {
++    BORROW_SHELL(s, host);
++    return s && s->xkb_st ? xkb_state_key_get_utf32(s->xkb_st, key + 8u) : 0;
++}
++
+ // The owner decides which presses belong to us before it replays the batch. Polling during
+ // the decision drains earlier input without dispatching the queue recursively.
+ void blood_ui_wayland_dispatch(uint64_t host, uint64_t context,

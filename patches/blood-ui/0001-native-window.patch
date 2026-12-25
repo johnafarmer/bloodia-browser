@@ -1,0 +1,109 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index 139ab5d..9d6eba8 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -521,6 +521,19 @@ pub extern service MacUnsafeHost {
+     fn set_external_texture(host: u64, slot: u64, kind: u64, object: u64, flags: u64) -> u64 = "blood_mac_set_external_texture"
+ }
+ 
++/// The native window behind a `WindowHost` handle, for a program whose event loop belongs to someone else.
++/// Such a loop calls `WindowHost.poll` with no wait each time the event descriptor is readable.
++pub extern service NativeWindowHost {
++    /// The X11 window id, or `0` for a window that is closed, headless or on Wayland.
++    fn native_window(host: u64) -> u64 = "blood_ui_native_window"
++    /// The X11 connection's file descriptor, or `-1` when `native_window` is `0`.
++    fn native_event_fd(host: u64) -> i32 = "blood_ui_native_event_fd"
++    /// For a window whose keyboard belongs to a view inside it. The window manager then never focuses the window
++    /// itself, which would blur the view on every click: `EV_FOCUS` arrives instead, and the program focuses the view.
++    /// Returns `1` when applied, `0` off X11.
++    fn leave_keyboard(host: u64) -> u64 = "blood_ui_leave_keyboard"
++}
++
+ /// Queries the linked platform host's capability bitmask without opening a window.
+ @budget(max_heap_allocs: 0)
+ pub fn host_capabilities() -> ui.Capabilities needs { ui.WindowHost } {
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 7577119..f390ff5 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2283,6 +2283,18 @@ uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) {
+     BORROW_SHELL(s, host);
+     return s && !s->dead && s->kind == UI_SURFACE_XCB && x11_set_panel_origin(s, x, y);
+ }
++uint64_t blood_ui_native_window(uint64_t host) {
++    BORROW_SHELL(s, host);
++    return s && !s->dead && s->kind == UI_SURFACE_XCB ? s->xwin : 0u;
++}
++int32_t blood_ui_native_event_fd(uint64_t host) {
++    BORROW_SHELL(s, host);
++    return s && !s->dead && s->kind == UI_SURFACE_XCB ? xcb_get_file_descriptor(s->xcb) : -1;
++}
++uint64_t blood_ui_leave_keyboard(uint64_t host) {
++    BORROW_SHELL(s, host);
++    return s && !s->dead && s->kind == UI_SURFACE_XCB && x11_leave_keyboard(s);
++}
+ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
+ int32_t  blood_ui_launch_prev_pid(uint64_t host) { (void)host; return 0; }
+ uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t msl_len) {
+@@ -2661,6 +2673,9 @@ uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, uint64_t xy_cap) {
+     (void)host; (void)xy_out; (void)xy_cap; return 0u;
+ }
+ uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) { (void)host; (void)x; (void)y; return 0u; }
++uint64_t blood_ui_native_window(uint64_t host) { (void)host; return 0u; }
++int32_t blood_ui_native_event_fd(uint64_t host) { (void)host; return -1; }
++uint64_t blood_ui_leave_keyboard(uint64_t host) { (void)host; return 0u; }
+ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
+ int32_t  blood_ui_launch_prev_pid(uint64_t host) { (void)host; return 0; }
+ uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t msl_len) {
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 17cd2bd..0c3e85d 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -205,6 +205,7 @@ typedef struct LinuxShell {
+     bool              x11_positioned;
+     uint16_t          xscr_w, xscr_h;
+     xcb_atom_t        wm_protocols, wm_delete, net_state, net_full, net_above, net_workarea;
++    xcb_atom_t wm_take_focus;
+     uint32_t          x11_last_rel_time;
+     uint8_t           x11_last_rel_detail;
+     bool              x11_has_rel;
+@@ -341,6 +342,7 @@ UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
+ UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
+ UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
++UI_LINUX_INTERNAL bool x11_leave_keyboard(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
+ 
+ #endif // UI_LINUX_HAS_SHELL
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index 3d807a5..42d0ed9 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1168,6 +1168,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
+                 && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_delete) {
+                 ui_linux_push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = mono_ns() });
++            } else if (s->wm_take_focus != XCB_ATOM_NONE && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_take_focus) {
++                ui_linux_push(s, (HostEvent){ .kind = EV_FOCUS, .t_ns = mono_ns() });
+             }
+         } else if (type == XCB_CONFIGURE_NOTIFY) {
+             const xcb_configure_notify_event_t *cn = (const xcb_configure_notify_event_t *)ev;
+@@ -1541,6 +1543,18 @@ UI_LINUX_INTERNAL void x11_set_title(LinuxShell *s) {
+     xcb_flush(s->xcb);
+ }
+ 
++// ICCCM 4.1.7, the globally active model: the window manager sends WM_TAKE_FOCUS and never sets the focus itself.
++UI_LINUX_INTERNAL bool x11_leave_keyboard(LinuxShell *s) {
++    xcb_atom_t protocols[2] = { s->wm_delete, intern(s->xcb, "WM_TAKE_FOCUS") };
++    if (s->wm_protocols == XCB_ATOM_NONE || protocols[0] == XCB_ATOM_NONE || protocols[1] == XCB_ATOM_NONE) return false;
++    uint32_t hints[9] = { 1u }; // InputHint, with input = 0
++    s->wm_take_focus = protocols[1];
++    xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, XCB_ATOM_WM_HINTS, XCB_ATOM_WM_HINTS, 32, 9, hints);
++    xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, s->wm_protocols, XCB_ATOM_ATOM, 32, 2, protocols);
++    xcb_flush(s->xcb);
++    return true;
++}
++
+ UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s) {
+     if (!s->xcb) return 0;
+     // _NET_WM_STATE_TOGGLE (2) of the fullscreen state, sent to the root as the EWMH asks.

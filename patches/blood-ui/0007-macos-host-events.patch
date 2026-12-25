@@ -1,0 +1,205 @@
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index 4805ae4..f379ec6 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -1360,4 +1360,6 @@ static _Thread_local bool     tl_test_ime_skip_saw_repeat = false;
+ #endif
+ 
++static void dispatch_events(NSEvent *event);
++
+ @interface UiMetalView : NSView <NSTextInputClient> {
+     NSTrackingArea *_trackingArea;
+@@ -1416,4 +1418,14 @@ static void push_side_button(MacShell *s, NSEvent *e) {
+ #endif
+ 
++// With an external loop AppKit delivers events to the hit view, including
++// the whole drag through release. Use the same translation as polling.
++- (void)mouseUp:(NSEvent *)e { if (g_host_step) dispatch_events(e); else [super mouseUp:e]; }
++- (void)mouseDragged:(NSEvent *)e { if (g_host_step) dispatch_events(e); else [super mouseDragged:e]; }
++- (void)mouseMoved:(NSEvent *)e { if (g_host_step) dispatch_events(e); else [super mouseMoved:e]; }
++- (void)scrollWheel:(NSEvent *)e { if (g_host_step) dispatch_events(e); else [super scrollWheel:e]; }
++- (void)keyDown:(NSEvent *)e { if (g_host_step) dispatch_events(e); else [super keyDown:e]; }
++- (void)keyUp:(NSEvent *)e { if (g_host_step) dispatch_events(e); else [super keyUp:e]; }
++- (void)flagsChanged:(NSEvent *)e { if (g_host_step) dispatch_events(e); else [super flagsChanged:e]; }
++
+ - (void)mouseDown:(NSEvent *)e {
+     {
+@@ -1432,4 +1444,5 @@ static void push_side_button(MacShell *s, NSEvent *e) {
+         }
+     }
++    if (g_host_step) g_host_step();
+     [super mouseDown:e];
+ }
+@@ -2230,4 +2243,10 @@ static bool menu_bar_perform_key(NSEvent *e, bool skip_close_key) {
+ }
+ 
++void *blood_mac_view(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->metal_view) return NULL;
++    return (void *)CFAutorelease(CFBridgingRetain(s->metal_view));
++}
++
+ void blood_mac_attach(void (*step)(void)) {
+     g_host_step = step;
+@@ -2938,4 +2957,25 @@ static uint64_t blood_ui_poll_impl(
+ 
+         NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
++        dispatch_events(e);
++        [NSApp updateWindows];
++    }
++
++    tl_live_poll = prev_scope;
++
++    BORROW_SHELL(s_out, host);
++    if (!s_out) return 0u;
++    flush_fd_overflow(host, s_out);
++    pthread_mutex_lock(&s_out->mu);
++    uint64_t written = inbox_drain_locked(s_out, ev_buf, ev_cap);
++    bool more_fd = s_out->fd_overflow && written > 0u;
++    pthread_mutex_unlock(&s_out->mu);
++    if (more_fd) flush_fd_overflow(host, s_out);
++    return written;
++}
++
++// A host loop has already dispatched this event. Do not send it twice
++// or dequeue the next event before the host has handled a focus change.
++static void dispatch_events(NSEvent *e) {
++    @autoreleasepool {
+         while (e) {
+             NSEventType t = e.type;
+@@ -2949,5 +2989,5 @@ static uint64_t blood_ui_poll_impl(
+                 if (!dst) {
+                     tl_live_poll.in_appkit_send = true;
+-                    [NSApp sendEvent:e];
++                    if (!g_host_step) [NSApp sendEvent:e];
+                     tl_live_poll.in_appkit_send = false;
+                 } else {
+@@ -2985,5 +3025,5 @@ static uint64_t blood_ui_poll_impl(
+                             dst = NULL;
+                             tl_live_poll.in_appkit_send = true;
+-                            [NSApp sendEvent:e];
++                            if (!g_host_step) [NSApp sendEvent:e];
+                             tl_live_poll.in_appkit_send = false;
+                         } else {
+@@ -3003,5 +3043,5 @@ static uint64_t blood_ui_poll_impl(
+                                 dst = NULL;
+                                 tl_live_poll.in_appkit_send = true;
+-                                [NSApp sendEvent:e];
++                                if (!g_host_step) [NSApp sendEvent:e];
+                                 tl_live_poll.in_appkit_send = false;
+                             }
+@@ -3050,5 +3090,5 @@ static uint64_t blood_ui_poll_impl(
+                             dst = NULL;
+                             tl_live_poll.in_appkit_send = true;
+-                            [NSApp sendEvent:e];
++                            if (!g_host_step) [NSApp sendEvent:e];
+                             tl_live_poll.in_appkit_send = false;
+                         }
+@@ -3063,5 +3103,5 @@ static uint64_t blood_ui_poll_impl(
+                             dst = NULL;
+                             tl_live_poll.in_appkit_send = true;
+-                            [NSApp sendEvent:e];
++                            if (!g_host_step) [NSApp sendEvent:e];
+                             tl_live_poll.in_appkit_send = false;
+                         } else {
+@@ -3081,5 +3121,5 @@ static uint64_t blood_ui_poll_impl(
+                                 dst = NULL;
+                                 tl_live_poll.in_appkit_send = true;
+-                                [NSApp sendEvent:e];
++                                if (!g_host_step) [NSApp sendEvent:e];
+                                 tl_live_poll.in_appkit_send = false;
+                             }
+@@ -3090,5 +3130,5 @@ static uint64_t blood_ui_poll_impl(
+                             dst = NULL;
+                             tl_live_poll.in_appkit_send = true;
+-                            [NSApp sendEvent:e];
++                            if (!g_host_step) [NSApp sendEvent:e];
+                             tl_live_poll.in_appkit_send = false;
+                         } else {
+@@ -3120,5 +3160,5 @@ static uint64_t blood_ui_poll_impl(
+                             dst = NULL;
+                             tl_live_poll.in_appkit_send = true;
+-                            [NSApp sendEvent:e];
++                            if (!g_host_step) [NSApp sendEvent:e];
+                             tl_live_poll.in_appkit_send = false;
+                         }
+@@ -3133,5 +3173,5 @@ static uint64_t blood_ui_poll_impl(
+                         if (!suppress_nonkey_close) {
+                             tl_live_poll.in_appkit_send = true;
+-                            [NSApp sendEvent:e];
++                            if (!g_host_step) [NSApp sendEvent:e];
+                             tl_live_poll.in_appkit_send = false;
+                         }
+@@ -3145,5 +3185,5 @@ static uint64_t blood_ui_poll_impl(
+                         // Release borrow before menu dispatch and re-borrow afterward in case the window closed.
+                         bool by_menu = false;
+-                        if ((mods & 1u) != 0) {
++                        if (!g_host_step && (mods & 1u) != 0) {
+                             bool pass_close = dst->tabbed;
+                             bool is_key = (e.window == [NSApp keyWindow]);
+@@ -3175,10 +3215,14 @@ static uint64_t blood_ui_poll_impl(
+                                 dst = NULL;
+                                 tl_live_poll.in_appkit_send = true;
+-                                [mv interpretKeyEvents:@[e]];
++                                // The host can switch first responder during a key event.
++                                // Address this view's text client even within that burst.
++                                bool handled = true;
++                                if (g_host_step) handled = [mv.inputContext handleEvent:e];
++                                else [mv interpretKeyEvents:@[e]];
+                                 tl_live_poll.in_appkit_send = false;
+                                 dst = borrow_shell(dst_handle);
+                                 if (dst) {
+                                     pthread_mutex_lock(&dst->mu);
+-                                    by_ime = dst->ime_handled_key;
++                                    by_ime = handled && dst->ime_handled_key;
+                                     dst->ime_in_key = false;
+                                     dst->ime_had_preedit = false;
+@@ -3212,5 +3256,5 @@ static uint64_t blood_ui_poll_impl(
+                             dst = NULL;
+                             tl_live_poll.in_appkit_send = true;
+-                            [NSApp sendEvent:e];
++                            if (!g_host_step) [NSApp sendEvent:e];
+                             tl_live_poll.in_appkit_send = false;
+                         } else {
+@@ -3234,25 +3278,16 @@ static uint64_t blood_ui_poll_impl(
+                         dst = NULL;
+                         tl_live_poll.in_appkit_send = true;
+-                        [NSApp sendEvent:e];
++                        if (!g_host_step) [NSApp sendEvent:e];
+                         tl_live_poll.in_appkit_send = false;
+                     }
+                 }
+             }
++            if (g_host_step) {
++                g_host_step();
++                return;
++            }
+             e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES];
+         }
+-        [NSApp updateWindows];
+     }
+-
+-    tl_live_poll = prev_scope;
+-
+-    BORROW_SHELL(s_out, host);
+-    if (!s_out) return 0u;
+-    flush_fd_overflow(host, s_out);
+-    pthread_mutex_lock(&s_out->mu);
+-    uint64_t written = inbox_drain_locked(s_out, ev_buf, ev_cap);
+-    bool more_fd = s_out->fd_overflow && written > 0u;
+-    pthread_mutex_unlock(&s_out->mu);
+-    if (more_fd) flush_fd_overflow(host, s_out);
+-    return written;
+ }
+ 
+diff --git a/pkg/ui/mac/ui_abi.h b/pkg/ui/mac/ui_abi.h
+index 82de2de..49fd2dd 100644
+--- a/pkg/ui/mac/ui_abi.h
++++ b/pkg/ui/mac/ui_abi.h
+@@ -11,4 +11,6 @@ extern "C" {
+ // and drains ui events in step().
+ void blood_mac_attach(void (*step)(void));
++// The NSView Blood draws in.
++void *blood_mac_view(uint64_t host);
+ 
+ // Capability mask returned by macOS blood_ui_capabilities() (all 15 UI_CAP_* bits).

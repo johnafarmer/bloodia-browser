@@ -1,0 +1,28 @@
+namespace engine.fake
+
+pub extern service Fake {
+    /// Starts over and returns the table's address. Every call is answered with `reply`, inside the call.
+    fn reset(version: u32, size: u32, display_kind: u32, reply: std.ffi.CStr) -> u64 = "fake_engine_reset"
+    fn share_display(display: u64) = "fake_engine_share_display"
+    fn dispatch() = "fake_engine_dispatch"
+    /// Returns 1 or 0 for one synchronous boolean answer, -1 for no answer, -2 for a bad or repeated answer.
+    fn ask(question: std.ffi.CStr) -> i32 = "fake_engine_ask"
+    /// Answers calls of this verb, method or op with `reply` instead.
+    fn answer_with(call: std.ffi.CStr, reply: std.ffi.CStr) = "fake_engine_answer_with"
+    /// Keeps answers to this verb, method or op back until `release`.
+    fn hold(call: std.ffi.CStr) = "fake_engine_hold"
+    /// Gives the answers that were held, oldest first, and says how many there were.
+    fn release() -> u32 = "fake_engine_release"
+    /// Tells the app's event sink something.
+    fn emit(topic: std.ffi.CStr, json: std.ffi.CStr) = "fake_engine_emit"
+    /// Sends this event inside the next call of this verb, method or op, before its answer.
+    fn emit_during(call: std.ffi.CStr, topic: std.ffi.CStr, json: std.ffi.CStr) = "fake_engine_emit_during"
+    fn drop_host_call() = "fake_engine_drop_host_call"
+    /// Runs the tasks posted so far, as one turn of the engine's loop, and says how many there were.
+    fn turn() -> u32 = "fake_engine_turn"
+    /// Tells the app that each descriptor it watches can be read.
+    fn make_readable() = "fake_engine_make_readable"
+    /// What the app asked for since the last `clear`, one call a line.
+    fn log() -> std.ffi.CStr = "fake_engine_log"
+    fn clear() = "fake_engine_clear"
+}

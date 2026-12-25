@@ -1,0 +1,120 @@
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 6730c68..b5b8891 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -703,12 +703,43 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
+     key_down_repeat(s, key, false);
+ }
+ 
++// A release or a different press may have arrived while waiting for the compositor.
++static void repeat_if_held(LinuxShell *s, uint64_t deadline, uint64_t now) {
++    if (!s->rep_active || s->rep_next_ns != deadline || s->rep_rate <= 0) return;
++    key_down_repeat(s, s->rep_key, true);
++    s->rep_next_ns = now + 1000000000uLL / (uint64_t)s->rep_rate;
++}
++
+ #ifdef UI_LINUX_SHELL_UNITY
+ #include "wayland_linux.c"
+ #include "x11_linux.c"
+ #include "frame_linux.c"
+ #endif
+ 
++static void repeat_ready(void *data, struct wl_callback *cb, uint32_t serial) {
++    (void)serial;
++    LinuxShell *s = data;
++    wl_callback_destroy(cb);
++    s->wl_sync = NULL;
++    repeat_if_held(s, s->rep_sync_ns, mono_ns());
++}
++
++// Only the owner reads this socket. A sync on our own queue puts an already sent release
++// before the repeat even when the owner spent the whole repeat delay opening pages.
++static void confirm_repeat(LinuxShell *s) {
++    static const struct wl_callback_listener listener = { .done = repeat_ready };
++    if (s->wl_sync) return;
++    struct wl_display *wrapper = wl_proxy_create_wrapper(s->wl_dpy);
++    if (!wrapper) return;
++    wl_proxy_set_queue((struct wl_proxy *)wrapper, s->wl_queue);
++    s->wl_sync = wl_display_sync(wrapper);
++    wl_proxy_wrapper_destroy(wrapper);
++    if (!s->wl_sync) return;
++    s->rep_sync_ns = s->rep_next_ns;
++    wl_callback_add_listener(s->wl_sync, &listener, s);
++    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
++}
++
+ // --- Shared dispatch -------------------------------------------------------------------------
+ 
+ static uint64_t toggle_fullscreen(LinuxShell *s) {
+@@ -1251,12 +1282,8 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+     now = mono_ns();
+     // A repeat queued behind waiting input could keep the inbox from emptying, hiding the key's release.
+     if (s->rep_active && inbox_empty && now >= s->rep_next_ns) {
+-        if (s->rep_rate <= 0) {
+-            s->rep_active = false;
+-        } else {
+-            key_down_repeat(s, s->rep_key, true);
+-            s->rep_next_ns = now + 1000000000uLL / (uint64_t)s->rep_rate;
+-        }
++        if (s->wl_queue) confirm_repeat(s);
++        else repeat_if_held(s, s->rep_next_ns, now);
+     }
+     if (drive_ticks && now >= s->next_tick_ns) {
+         push(s, (HostEvent){ .kind = EV_TICK, .t_ns = now });
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 6f165a2..81c8255 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -212,6 +212,7 @@ typedef struct LinuxShell {
+     bool                  rep_active;
+     uint32_t              rep_key;
+     uint64_t              rep_next_ns;
++    uint64_t              rep_sync_ns; // deadline being checked on the borrowed display
+ 
+     // X11
+     xcb_colormap_t    x11_argb_colormap;
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index 34633c9..b9eb7a7 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -2291,7 +2291,7 @@ test "X11 and Linux key repeat classification helpers match UI_MOD_REPEAT contra
+     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+         let x11: str = std.sys.Fs.read_text("pkg/ui/linux/x11_linux.c")?
+         let c: str = std.sys.Fs.read_text("pkg/ui/linux/shell_linux.c")?
+-        let p_ix = x11.find("} else if (type == XCB_KEY_PRESS) {") ?? 0
++        let p_ix = x11.find("UI_LINUX_INTERNAL void x11_give_key(") ?? 0
+         let r_ix = x11.find("} else if (type == XCB_KEY_RELEASE) {") ?? 0
+         let f_ix = x11.find("} else if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT) {") ?? 0
+         let m_ix = x11.find("} else if (type == XCB_MOTION_NOTIFY) {") ?? 0
+@@ -2359,6 +2359,10 @@ struct xkb_state {
+ 
+ typedef struct LinuxShell {
+     struct xkb_state *xkb_st;
++    bool rep_active;
++    int32_t rep_rate;
++    uint32_t rep_key;
++    uint64_t rep_next_ns;
+ } LinuxShell;
+ 
+ static xkb_keysym_t xkb_state_key_get_one_sym(struct xkb_state *st, uint32_t key) {
+@@ -2412,6 +2416,20 @@ int main(void) {
+     struct xkb_state st = { 0 };
+     s.xkb_st = &st;
+ 
++    // A slow dispatch may leave an address digit's release in the owner's next read.
++    set_key(&st, '1', '1', 0);
++    s.rep_rate = 20;
++    s.rep_key = 10;
++    s.rep_next_ns = 30;
++    repeat_if_held(&s, 30, 40); // released before the sync
++    s.rep_active = true;
++    s.rep_next_ns = 60;
++    repeat_if_held(&s, 30, 70); // pressed again before the old sync
++    if (g_event_count || s.rep_next_ns != 60) return 50;
++    repeat_if_held(&s, 60, 70);
++    if (g_event_count != 1 || g_events[0].b != '1' || s.rep_next_ns != 50000070) return 51;
++    reset_events();
++
+     // Named key fresh vs repeat.
+     set_key(&st, XKB_KEY_Return, 0u, MOD_SHIFT);
+     key_down_repeat(&s, 36u, false);

@@ -1,0 +1,135 @@
+namespace app
+
+fn tab_at(address: str) -> SavedTab {
+    SavedTab { address: address.clone(), title: "t", icon: "", pinned: false, home: "", group: .None, muted: false, used: 1 }
+}
+
+fn one_list(move tabs: Vec<SavedTab>) -> SavedSession {
+    let zero = DEFAULT_PROFILE.to_hex()
+    SavedSession {
+        profiles: [SavedProfile { id: zero.clone(), name: "Personal", parked: [] }]
+        windows: [SavedWindow {
+            shows: zero.clone(), x: 1, y: 2, width: 900, height: 700, maximized: false
+            lists: [SavedList { profile: zero.clone(), selected: 0, groups: [SavedGroup { name: "g", folded: true }], tabs }]
+        }]
+    }
+}
+
+test "a session comes back with its windows, tabs, groups, pins, selection and sizes" {
+    let (m, window) = abc()
+    let _ = m.pin(id_of(m, "https://a.test/"))
+    let _ = m.open(window, NewTab {}, 9)
+    let (made, _) = m.make_group([id_of(m, "https://b.test/")], "Reading")
+    let _ = m.fold_group(made ?? GroupId { n: 0 }, true)
+    let _ = m.switch_to(id_of(m, "https://b.test/"), 10)
+    m.place_window(window, WindowPlace { x: -5, y: 6, width: 1000, height: 800, maximized: true })
+    assert m.make_profile("Work", 77)
+    let back = Model.from_saved(m.to_saved(), 20)
+    let first = back.windows[0].id
+    assert picture(back, first) == "a*(b!)c_"
+    assert back.windows[0].place == WindowPlace { x: -5, y: 6, width: 1000, height: 800, maximized: true }
+    assert back.windows[0].lists[0].groups[0].name == "Reading" && back.windows[0].lists[0].groups[0].folded
+    assert back.profiles[1].id == ProfileId { n: 77 } && back.profiles[1].name == "Work"
+    // Only the selected page opens. The rest wait to be chosen.
+    assert opened(back.start(21)) == 1
+    assert shown_address(back, id_of(back, "https://b.test/")) == ""
+    assert opened(back.switch_to(id_of(back, "https://c.test/"), 22)) == 1
+}
+
+test "an empty session starts with one new tab" {
+    let m = Model.from_saved(SavedSession { profiles: [], windows: [] }, 5)
+    let _ = m.start(5)
+    assert m.windows.len() == 1 && picture(m, m.windows[0].id) == "_!"
+}
+
+test "only web pages and Bloodia's own come back" {
+    let bad = ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "chrome://settings", "about:blank", "HTTP://x.test/"
+        "bloodia:../x", "bloodia:a%20b", "ftp://x.test/", " https://x.test/"]
+    let tabs = [tab_at(a) for a in bad]
+    tabs.push(tab_at("bloodia:settings"))
+    tabs.push(tab_at("https://ok.test/"))
+    let m = Model.from_saved(one_list(move tabs), 5)
+    let addresses = [t.address() for t in m.windows[0].lists[0].tabs]
+    assert addresses == ["bloodia:settings", "https://ok.test/"]
+}
+
+test "what would not come back is not written down, and a pin away from home is written at its home" {
+    let (m, _) = abc()
+    let a = id_of(m, "https://a.test/")
+    let _ = m.pin(a)
+    m.page_changed(page_of(m, "https://a.test/"), .Committed { url: "file:///secret", failed: false }, 8)
+    m.page_changed(page_of(m, "https://c.test/"), .Committed { url: "data:text/html,secret", failed: false }, 9)
+    let list = m.to_saved().windows[0].lists[0].clone()
+    let addresses = [t.address.clone() for t in list.tabs]
+    assert addresses == ["https://a.test/", "https://b.test/"]
+}
+
+test "a hostile session is cut down to size" {
+    let long = "https://a.test/"
+    for _ in 0..MAX_SAVED_ADDRESS { long.push("a") }
+    let odd = tab_at("https://b.test/")
+    odd.group = .Some(99)
+    odd.used = 1000000
+    odd.icon = "file:///etc/passwd"
+    odd.home = "https://kept.test/"
+    let s = one_list([tab_at(long), move odd])
+    s.windows[0].lists[0].selected = 500
+    s.windows[0].width = -9000000000
+    s.windows[0].x = 9000000000
+    s.windows[0].shows = "../../etc"
+    s.windows[0].lists.push(s.windows[0].lists[0].clone())
+    s.profiles.push(SavedProfile { id: "../../etc", name: "x", parked: [tab_at("https://p.test/")] })
+    s.profiles.push(SavedProfile { id: "000000000000000A", name: "x", parked: [] })
+    s.profiles.push(SavedProfile { id: DEFAULT_PROFILE.to_hex(), name: " ", parked: [] })
+    let m = Model.from_saved(s, 5)
+    assert m.profiles.len() == 1 && m.profiles[0].name == "Profile" && m.profiles[0].parked.is_empty()
+    assert m.windows[0].lists.len() == 1 && picture(m, m.windows[0].id) == "b!"
+    let tab = m.windows[0].lists[0].tabs[0].clone()
+    assert tab.group == .None && tab.last_used == 5 && tab.icon == "" && tab.home == ""
+    assert m.windows[0].lists[0].groups.is_empty()
+    assert m.windows[0].place.width == 200 && m.windows[0].place.x == 100000
+}
+
+test "too many tabs, windows and profiles are left out" {
+    let s = one_list([tab_at("https://a.test/") for _ in 0..MAX_SAVED_TABS + 5])
+    let window = s.windows[0].clone()
+    window.lists[0].tabs = [tab_at("https://b.test/")]
+    for i in 0..MAX_SAVED_WINDOWS + 5 {
+        s.windows.push(window.clone())
+        s.profiles.push(SavedProfile { id: ProfileId { n: i + 1 }.to_hex(), name: "x", parked: [] })
+    }
+    let m = Model.from_saved(s, 5)
+    assert m.windows.len() == 1 && m.windows[0].lists[0].tabs.len() == MAX_SAVED_TABS
+    assert m.profiles.len() == MAX_SAVED_PROFILES
+}
+
+test "saved history is checked, put in order and cut to its limit" {
+    let m = Model.new()
+    let pages = [Visited { address: "https://a.test/$i", title: "", last: i, count: 1 } for i in 0..MAX_VISITED + 2]
+    pages.push(Visited { address: "file:///etc/passwd", title: "", last: 3, count: 1 })
+    pages.push(Visited { address: "https://late.test/", title: "", last: 99999999, count: 1 })
+    pages.reverse()
+    m.restore_history(DEFAULT_PROFILE, move pages, 50000)
+    let kept = m.profiles[0].history.search("", MAX_VISITED + 9)
+    assert kept.len() == MAX_VISITED
+    assert kept[0].address == "https://late.test/" && kept[0].last == 50000
+    assert (kept.find_index { v => !is_web(v.address) }).is_none()
+}
+
+test "any model comes back whole, and saving it again gives the same" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let m = Model.new()
+    assert m.make_profile("Work", 7)
+    for now in 1..200 {
+        let kind = t.pick(24)
+        let _ = change(mut m, mut t, kind, now)
+        if now % 20 != 0 { continue }
+        let saved = m.to_saved()
+        let back = Model.from_saved(saved, now)
+        assert back.to_saved() == saved
+        assert pins(back) == pins(m)
+        let e = Engine {}
+        e.follow(back.start(now))
+        check_whole(back, e)
+    }
+}

@@ -1,0 +1,25 @@
+/// The times on the look page. Bloodia passes the person's motion setting to `Scene.prefer`, and then `View.spring`
+/// goes straight to the end for anyone who asked for less.
+namespace skin
+
+/// How long the command bar takes to fade when it closes.
+pub const COMMAND_FADE_MS: u64 = 80
+/// How long the pointer rests at the window's edge before the hidden sidebar comes out.
+pub const PEEK_REST_MS: u64 = 150
+/// How long a notice stays.
+pub const NOTICE_MS: u64 = 4000
+
+const LEAVE: ui.motion.Token = calm(0.08)
+const SLIDE: ui.motion.Token = calm(0.12)
+const FOLD: ui.motion.Token = calm(0.14)
+const DRAWER: ui.motion.Token = calm(0.18)
+const DUSK: ui.motion.Token = calm(0.2)
+const MAKE_ROOM: ui.motion.Token = ui.motion.Token {
+    enter: ui.motion.Spring { duration: 0.16, bounce: 0.15 }
+    exit: ui.motion.Spring { duration: 0.16, bounce: 0.15 }
+}
+
+fn calm(seconds: f32) -> ui.motion.Token {
+    let spring = ui.motion.Spring { duration: seconds, bounce: 0.0 }
+    ui.motion.Token { enter: spring, exit: spring }
+}

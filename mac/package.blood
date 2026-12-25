@@ -1,0 +1,15 @@
+/// Bloodia's executable. Chromium drives the main run loop.
+Package {
+    name: "mac"
+    entry: "mac.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [Dep { name: "app", allow_ffi: true }, Dep { name: "skin", allow_ffi: true }, Dep { name: "skin.pictures", allow_ffi: true, caps: [.Fs] }, Dep { name: "store", allow_ffi: true, caps: [.Env, .Fs] }, Dep { name: "ui", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["bloodia_*"]
+        macos: Link {
+            c_sources: ["bridge.m", "input.m", "keep.m", "look.m", "pages.m", "profiles.m", "windows.m"]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            frameworks: ["AppKit"]
+        }
+    }
+}

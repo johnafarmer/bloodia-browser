@@ -1,0 +1,6 @@
+/// `skin.pictures`: reads the files in `look/` that the window is drawn with, and turns a site's icon into an image.
+Package {
+    name: "skin.pictures"
+    caps: [.Fs]
+    deps: [Dep { name: "image" }, Dep { name: "skin", allow_ffi: true }, Dep { name: "ui", allow_ffi: true }]
+}

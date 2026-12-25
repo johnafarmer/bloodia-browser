@@ -1,0 +1,93 @@
+/// Where the command bar and its parts go.
+namespace skin
+
+const COMMAND_W: f32 = 920.0
+/// The two frame lines and the space between them.
+const FRAME_W: f32 = 7.0
+const INPUT_H: f32 = 70.0
+const TRIM_H: f32 = 6.0
+const FOUND_PAD: f32 = 10.0
+const FOUND_H: f32 = 42.0
+const FOUND_GAP: f32 = 4.0
+/// The abbey's column, and the picture in it: as tall as six rows make the bar. It keeps its size whatever is listed.
+const ABBEY_W: f32 = 226.0
+const ABBEY_H: f32 = 368.0
+/// The rows need this much before the abbey gets any.
+const LIST_LEAST: f32 = 420.0
+/// A border of the window's own color around the bar where a page cannot be tinted. The corner diamonds lie on it.
+const MATTE: f32 = 7.0
+
+@derive(Copy)
+pub struct CommandShape {
+    pub at: ui.Rect
+    /// The rows drawn: `count` whole ones from `first` on.
+    pub first: u64
+    pub count: u64
+    /// The width inside the frame that belongs to the input and the rows. The abbey has the rest, if there is any.
+    pub list: f32
+}
+
+/// The bar's height with `rows` rows. With none it is the input alone.
+fn command_height(rows: u64) -> f32 {
+    let list = if rows == 0 { 0.0 } else { TRIM_H + FOUND_PAD * 2.0 + rows.to_f32() * (FOUND_H + FOUND_GAP) - FOUND_GAP }
+    FRAME_W * 2.0 + INPUT_H + list
+}
+
+/// `side` is the sidebar's width beside the page. The bar's middle is halfway between the window's and the page's. It
+/// stays off the sidebar while the page has room for it, and always inside the window. Rows that do not fit are left
+/// out whole, and the selected one is always in.
+pub fn command_shape(frame: Frame, w: f32, h: f32, side: f32, rows: u64, selected: u64, abbey: bool) -> CommandShape {
+    let across: f32 = if w < 640.0 { 8.0 } else { 24.0 }
+    let down: f32 = if h < 480.0 { 8.0 } else { 24.0 }
+    let beside = w - side - across * 2.0
+    let wide = std.num.min(std.num.max(beside, std.num.min(w - across * 2.0, 560.0)), COMMAND_W)
+    let left = if beside >= wide { side + across } else { across }
+    let x = std.num.max(std.num.min((w / 2.0 + side / 4.0 - wide / 2.0).round(), w - across - wide), left)
+
+    let top = top_of(frame) + down
+    let count = rows
+    while count > 0 && top + command_height(count) > h - down { count -= 1 }
+    let tall = command_height(count)
+    let y = std.num.max(std.num.min((h * 150.0 / 960.0).round(), h - down - tall), top)
+    let first = if selected < rows && selected >= count && count > 0 { selected + 1 - count } else { 0 }
+
+    let inner = wide - FRAME_W * 2.0
+    let list = if abbey && count > 0 && inner - ABBEY_W >= LIST_LEAST { inner - ABBEY_W } else { inner }
+    CommandShape { at: ui.Rect.new(x, y, wide, tall), first, count, list }
+}
+
+/// The command bar's box in the window, its frame included, or an empty one with no bar open.
+pub fn command_box(win: WindowView, w: f32, h: f32) -> ui.Rect {
+    if win.command is .Some(c) { command_shape(win.frame, w, h, win.page_side(), c.rows.len(), c.selected, true).at }
+    else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+}
+
+/// A box with the matte around it.
+fn matted(at: ui.Rect) -> ui.Rect { ui.Rect.new(at.x - MATTE, at.y - MATTE, at.w + MATTE * 2.0, at.h + MATTE * 2.0) }
+
+/// The trim is a whole number of tiles, each about 22 wide.
+fn trim_tiles(w: f32) -> u64 { std.num.max((w / 22.0).round().to_u64(), 1) }
+
+/// How a row's room is shared: the title's width, and where the host starts and its width.
+@derive(Copy, Eq, Show)
+priv struct FoundWords { pub title: f32, pub host_x: f32, pub host: f32 }
+
+/// The host says whose page it is, so a long title gives way to it, and a title with no room left is not drawn at all.
+fn found_words(room: f32, title: f32, host: f32) -> FoundWords {
+    let gap: f32 = 12.0
+    if title <= 0.0 || host <= 0.0 {
+        let alone = std.num.max(room, 0.0)
+        return FoundWords { title: if title > 0.0 { alone } else { 0.0 }, host_x: 0.0, host: if host > 0.0 { alone } else { 0.0 } }
+    }
+    if title + gap + host <= room { return FoundWords { title, host_x: title + gap, host } }
+    let kept = std.num.min(host, room * 0.55)
+    let left = room - gap - kept
+    if left < 48.0 { return FoundWords { title: 0.0, host_x: 0.0, host: std.num.max(room, 0.0) } }
+    FoundWords { title: left, host_x: left + gap, host: kept }
+}
+
+/// How far a field's text has moved left to keep the cursor in sight, as `ui` moves it: `room` is what the text has.
+fn field_scroll(cursor: f32, line: f32, room: f32) -> f32 {
+    if line <= room || room <= 0.0 { return 0.0 }
+    std.num.max(std.num.min(cursor - room + std.num.min(room * 0.2, 14.0), line - room), 0.0)
+}

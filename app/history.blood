@@ -1,0 +1,73 @@
+/// The pages a profile has been to.
+namespace app
+
+pub const MAX_VISITED: u64 = 10000
+/// Longer addresses are mostly data packed into a link. They are not worth a place here.
+pub const MAX_VISITED_ADDRESS: u64 = 2048
+
+@derive(Eq, Show, std.Json)
+pub struct Visited {
+    pub address: str
+    pub title: str
+    /// The last visit, in milliseconds.
+    pub last: u64
+    pub count: u64
+}
+
+/// At most `MAX_VISITED` pages, each once, the latest visit last.
+pub struct History {
+    pub pages: Vec<Visited>
+    /// Goes up with every change.
+    pub revision: u64
+}
+
+pub fn History.new() -> History { History { pages: [], revision: 0 } }
+
+fn is_web(address: str) -> bool { address.starts_with("https://") || address.starts_with("http://") }
+
+/// Notes a visit. Only web pages count, and the caller leaves out loads that failed.
+fn History.visit(mut h: History, address: str, now: u64) {
+    if !is_web(address) || address.len() > MAX_VISITED_ADDRESS { return }
+    let page = if h.find(address) is .Some(i) {
+        h.pages.remove(i) ?? Visited { address: address.clone(), title: "", last: 0, count: 0 }
+    } else { Visited { address: address.clone(), title: "", last: 0, count: 0 } }
+    // A clock that was set back must not break the order.
+    let latest = if h.pages.is_empty() { 0 } else { h.pages[h.pages.len() - 1].last }
+    page.last = std.num.max(now, latest)
+    page.count += 1
+    h.pages.push(move page)
+    if h.pages.len() > MAX_VISITED { h.pages.drop_front(h.pages.len() - MAX_VISITED) }
+    h.revision += 1
+}
+
+fn History.name(mut h: History, address: str, title: str) {
+    let .Some(i) = h.find(address) else { return }
+    if h.pages[i].title == title { return }
+    h.pages[i].title = title.clone()
+    h.revision += 1
+}
+
+/// Looks from the latest back, since most lookups are for a page just visited.
+fn History.find(h: History, address: str) -> Option<u64> {
+    let i = h.pages.len()
+    while i > 0 {
+        i -= 1
+        if h.pages[i].address == address { return .Some(i) }
+    }
+    .None
+}
+
+/// The latest pages whose address or title holds `text`, whatever its case. An empty text finds every page.
+pub fn History.search(h: History, text: str, limit: u64) -> Vec<Visited> {
+    let wanted = text.trim()
+    let found: Vec<Visited> = []
+    let i = h.pages.len()
+    while i > 0 && found.len() < limit {
+        i -= 1
+        let page = h.pages[i]
+        if wanted.is_empty() || holds(page.address, wanted) || holds(page.title, wanted) { found.push(page.clone()) }
+    }
+    found
+}
+
+priv fn holds(text: str, wanted: str) -> bool { (try std.text.find_fold_from(text, wanted, 0)).is_ok() }

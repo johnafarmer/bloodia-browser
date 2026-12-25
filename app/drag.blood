@@ -1,0 +1,81 @@
+/// Dragging a tab or a pin. While it is held, the window shows where it would land; the model changes on the drop.
+namespace app
+
+/// Where a dragged tab lands.
+@derive(Copy, Eq, Show)
+pub enum Landing {
+    /// Among the pins, before the one at this place once the dragged one is out.
+    Pins { at: u64 }
+    /// In the list, just above `before` or at the end, and in `group` or in none.
+    List { before: Option<TabId>, group: Option<GroupId> }
+}
+
+@derive(Copy, Eq, Show)
+struct Drag { tab: TabId, x: f32, y: f32 }
+
+fn TabList.land(mut l: TabList, tab: TabId, to: Landing) {
+    let .Some(from) = l.index_of(.Some(tab)) else { return }
+    if to is .Pins { .. } && l.tabs[from].is_new_tab_page() { return }
+    let moved = l.tabs.remove(from) ?? return
+    match to {
+        .Pins { at } => {
+            if !moved.pinned {
+                moved.pinned = true
+                moved.home = moved.address()
+            }
+            moved.group = .None
+            l.put(std.num.min(at, l.first_unpinned()), [move moved])
+        }
+        .List { before, group } => {
+            if moved.pinned { moved.unpin() }
+            moved.group = group
+            l.put(l.index_of(before) ?? l.tabs.len(), [move moved])
+        }
+    }
+    l.tidy()
+}
+
+/// Puts a dragged tab where it was dropped.
+pub fn Model.drop_tab(mut m: Model, tab: TabId, to: Landing) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    if to is .List { group: .Some(g), .. } { if (m.windows[s.w].lists[s.l].groups.find_index { x => x.id == g }).is_none() { return [] } }
+    m.windows[s.w].lists[s.l].land(tab, to)
+    m.finish()
+}
+
+/// Where the tab lands with its row's top at `drag.y`. `side` is the sidebar as it looks without the dragged tab, so the
+/// answer does not depend on where the others have moved to make room.
+fn landing(frame: skin.Frame, width: f32, side: skin.SidebarView, drag: Drag) -> Landing {
+    let pins = side.pins.len()
+    if skin.is_over_pins(frame, width, pins, drag.y) {
+        return .Pins { at: skin.pin_at(width, pins, drag.x, drag.y + 17.0 - skin.parts(frame, width, pins).pins) }
+    }
+    let at = skin.row_at(frame, width, side, drag.y)
+    let before: Option<TabId> = if at < side.rows.len() { side.rows[at].first_tab(side.rows, at) } else { .None }
+    let group: Option<GroupId> = .None
+    // Up from here to the header of the group this place is in, if it is in one.
+    if at > 0 {
+        let below = at < side.rows.len() && side.rows[at] is .Tab(t) && t.in_group
+        let last = side.rows[at - 1] is .Tab(t) && t.in_group && !below
+        let inside = below || side.rows[at - 1] is .Group(_) || (last && !skin.is_past_group(frame, width, side, at - 1, drag.y))
+        if inside {
+            let k = at
+            while k > 0 {
+                k -= 1
+                if side.rows[k] is .Group(g) {
+                    if !g.folded { group = .Some(GroupId { n: g.id }) }
+                    break
+                }
+            }
+        }
+    }
+    .List { before, group }
+}
+
+/// The tab at row `i`, or the first one of the group whose header is there.
+priv fn skin.Row.first_tab(r: skin.Row, rows: Vec<skin.Row>, i: u64) -> Option<TabId> {
+    match r {
+        .Tab(t) => .Some(TabId { n: t.id })
+        .Group(_) => if i + 1 < rows.len() && rows[i + 1] is .Tab(t) { .Some(TabId { n: t.id }) } else { .None }
+    }
+}

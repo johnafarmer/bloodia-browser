@@ -1,0 +1,16 @@
+/// What an address says about whose page it is.
+namespace app
+
+/// The host and port of a web address, with nothing in front that could pass for one. Empty for any other address.
+fn host_of(url: str) -> str {
+    let start = after_web_scheme(url)
+    if start == 0 { return "" }
+    let authority: view str = url[start..start + host_end(url[start..])]
+    let from = if (try authority.rfind("@")).ok() is .Some(at) { at + 1 } else { 0 }
+    authority[from..].clone()
+}
+
+/// Only `https:` counts as safe, and only when its page loaded.
+fn safety_of(url: str, failed: bool) -> skin.Safety {
+    if after_web_scheme(url) == 0 || failed { .Local } else if starts_with_fold(url, "https://") { .Secure } else { .Open }
+}

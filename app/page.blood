@@ -1,0 +1,19 @@
+namespace app
+
+/// Where the web page sits inside the window, in points from the content area's top left.
+@derive(Copy, Eq, Show)
+pub struct PageFrame {
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+}
+
+/// How wide the list of tabs is, at the left of every window.
+pub const SIDEBAR: f32 = 280.0
+
+/// Where the page goes while the sidebar is shown, in the frame this system's windows usually have.
+pub fn page_frame(window_width: f32, window_height: f32) -> PageFrame {
+    let r = skin.page_area(if System.current() == .Mac { .Mac } else { .Linux }, window_width, window_height, SIDEBAR)
+    PageFrame { x: r.x, y: r.y, width: r.w, height: r.h }
+}

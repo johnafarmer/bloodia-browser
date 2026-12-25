@@ -1,0 +1,92 @@
+/// Bringing the last session back, and saving this one off the window's thread.
+namespace linux
+
+pub extern service Writer {
+    /// Has the writer's thread run `how(write)` after the writes it was given before.
+    fn add(how: std.ffi.CFn<fn(u64) -> i32>, write: u64) = "bloodia_writer_add"
+    /// The oldest write that did not work, or 0.
+    fn failed() -> u64 = "bloodia_writer_failed"
+    /// Waits until every write was tried.
+    fn finish() = "bloodia_writer_finish"
+}
+
+/// Bloodia's folder for this person: the one the engine was given, or the usual one.
+fn data_folder() -> Option<str> needs { std.sys.Env } {
+    let given = std.sys.Env.var_non_empty("ARDIA_DATA_DIR")
+    if given.is_some() { given } else { store.root_folder(false) }
+}
+
+/// The session in the engine's data folder, or a new one that is not saved when that folder can not be used.
+fn restore_session() -> (app.Model, Option<store.Store>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let .Some(root) = data_folder() else { return (app.Model.new(), .None) }
+    try {
+        let r = store.restore(root, now_ms())?
+        for path in r.damaged { std.sys.Stdio.eprintln("bloodia: $path was damaged, so an earlier state is used") }
+        for path in r.refused { std.sys.Stdio.eprintln("bloodia: $path can not be used and is left alone, so changes to it are not saved") }
+        (move r.model, .Some(move r.store))
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodia: $root can not be used, so nothing is saved")
+            (app.Model.new(), .None)
+        }
+    }
+}
+
+/// Hands on what is due, and wakes again when more will be.
+fn save_due(handle: u64) needs { Live } {
+    retry_failed(handle)
+    let now = now_ms()
+    let (writes, wait) = std.hot.with_box_mut<App, (Vec<store.Write>, Option<u64>)>(handle) { mut a =>
+        let .Some(s) = std.mem.take(mut a.store) else { return ([], .None) }
+        let writes = s.take_due(a.browser.model, now)
+        let wait: Option<u64> = .None
+        // History waits longer than the session, so its look must not stand in the way of an earlier one.
+        if s.next_due() is .Some(due) {
+            if a.save_at is .None || due < (a.save_at ?? due) {
+                a.save_at = .Some(due)
+                wait = .Some(if due > now { due - now } else { 1 })
+            }
+        }
+        a.store = .Some(move s)
+        (writes, wait)
+    }
+    for w in move writes { Writer.add(Callbacks.write(), std.hot.box_new_shared<store.Write>(move w)) }
+    if wait is .Some(ms) { let _ = table_of(handle).post_task(ms * 1000, Callbacks.save(), handle) }
+}
+
+/// Runs on the writer's thread. Returns 1 when the write is on disk.
+fn write_down(write: u64) -> i32 needs { std.sys.Fs, std.sys.Stdio } {
+    let done = std.hot.with_box<store.Write, bool>(write) { w =>
+        try {
+            w.run()?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    if done { std.hot.box_drop<store.Write>(write) } else { std.sys.Stdio.eprintln("bloodia: could not save the session") }
+    if done { 1 } else { 0 }
+}
+
+/// A state that could not be written is due again after the usual delay.
+priv fn retry_failed(handle: u64) needs { Writer } {
+    loop {
+        let write = Writer.failed()
+        if write == 0 { return }
+        let w = std.hot.box_into_inner<store.Write>(write)
+        std.hot.with_box_mut<App, ()>(handle) { mut a =>
+            let .Some(s) = std.mem.take(mut a.store) else { return }
+            s.failed(w)
+            a.store = .Some(move s)
+        }
+    }
+}
+
+/// Everything unsaved, before the app ends. What the thread still has goes first, so that nothing older comes last.
+fn save_rest(handle: u64) needs { Writer, std.sys.Fs, std.sys.Stdio } {
+    Writer.finish()
+    retry_failed(handle)
+    let saved = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        let .Some(s) = std.mem.take(mut a.store) else { return true }
+        s.save_all(a.browser.model)
+    }
+    if !saved { std.sys.Stdio.eprintln("bloodia: could not save the whole session") }
+}

@@ -1,0 +1,202 @@
+/// Tab groups: a name, a fold, and tabs that stay side by side. A group ends when its last tab leaves.
+namespace app
+
+/// Puts pins first and each group's tabs together where the group starts, and drops groups without tabs.
+fn TabList.tidy(mut l: TabList) {
+    let rest: Vec<Tab> = std.mem.take(mut l.tabs)
+    let ordered: Vec<Tab> = []
+    let others: Vec<Tab> = []
+    for tab in move rest { if tab.pinned { ordered.push(move tab) } else { others.push(move tab) } }
+    let placed: Vec<GroupId> = []
+    for i in 0..others.len() {
+        let .Some(group) = others[i].group else {
+            ordered.push(others[i].clone())
+            continue
+        }
+        if placed.contains(group) { continue }
+        placed.push(group)
+        for tab in others { if tab.group == .Some(group) { ordered.push(tab.clone()) } }
+    }
+    l.tabs = move ordered
+    l.groups.retain { g => placed.contains(g.id) }
+}
+
+/// Moves the group's tabs together to where the first of them is.
+fn TabList.gather(mut l: TabList, group: GroupId) {
+    let block = [t.clone() for t in l.tabs if t.group == .Some(group)]
+    let at = l.tabs.find_index { t => t.group == .Some(group) } ?? 0
+    l.tabs.retain { t => t.group != .Some(group) }
+    l.put(at, move block)
+}
+
+/// Puts the tabs in, in order, starting at `at`.
+fn TabList.put(mut l: TabList, at: u64, move tabs: Vec<Tab>) {
+    let place = std.num.min(at, l.tabs.len())
+    for tab in move tabs {
+        l.tabs.insert(place, move tab) ?? ()
+        place += 1
+    }
+}
+
+fn Model.group_spot(m: Model, group: GroupId) -> Option<Spot> { m.spot_where { t => t.group == .Some(group) } }
+
+/// Groups the tabs where the first of them is. Pins, and tabs of another window or profile than the first, are left out.
+/// `None` when nothing is left to group.
+pub fn Model.make_group(mut m: Model, tabs: Vec<TabId>, name: str) -> (Option<GroupId>, Vec<PageOp>) {
+    let home: Option<Spot> = .None
+    for id in tabs {
+        if m.spot(id) is .Some(s) { if home == .None && !m.at(s).pinned { home = .Some(s) } }
+    }
+    let .Some(s) = home else { return (.None, []) }
+    let id = GroupId { n: m.mint() }
+    for t in 0..m.windows[s.w].lists[s.l].tabs.len() {
+        let tab = m.windows[s.w].lists[s.l].tabs[t].id
+        if tabs.contains(tab) && !m.windows[s.w].lists[s.l].tabs[t].pinned {
+            m.windows[s.w].lists[s.l].tabs[t].group = .Some(id)
+        }
+    }
+    m.windows[s.w].lists[s.l].groups.push(Group { id, name: clip(name.trim(), MAX_NAME) })
+    m.windows[s.w].lists[s.l].gather(id)
+    m.windows[s.w].lists[s.l].tidy()
+    (.Some(id), m.finish())
+}
+
+pub fn Model.group_name(m: Model, group: GroupId) -> Option<str> {
+    let .Some(s) = m.group_spot(group) else { return .None }
+    let .Some(g) = m.windows[s.w].lists[s.l].groups.find_index { g => g.id == group } else { return .None }
+    .Some(m.windows[s.w].lists[s.l].groups[g].name.clone())
+}
+
+pub fn Model.rename_group(mut m: Model, group: GroupId, name: str) -> Vec<PageOp> {
+    let .Some(s) = m.group_spot(group) else { return [] }
+    let .Some(g) = m.windows[s.w].lists[s.l].groups.find_index { g => g.id == group } else { return [] }
+    m.windows[s.w].lists[s.l].groups[g].name = clip(name.trim(), MAX_NAME)
+    m.finish()
+}
+
+/// Folding hides rows only. The selected tab stays selected.
+pub fn Model.fold_group(mut m: Model, group: GroupId, folded: bool) -> Vec<PageOp> {
+    let .Some(s) = m.group_spot(group) else { return [] }
+    let .Some(g) = m.windows[s.w].lists[s.l].groups.find_index { g => g.id == group } else { return [] }
+    m.windows[s.w].lists[s.l].groups[g].folded = folded
+    m.finish()
+}
+
+/// Puts the tab in the group. A pin is unpinned first. The group keeps its order, and the newcomer comes last unless it
+/// was above the group, which then moves up to it.
+pub fn Model.add_to_group(mut m: Model, tab: TabId, group: GroupId) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    let .Some(g) = m.group_spot(group) else { return [] }
+    if g.w != s.w || g.l != s.l || m.at(s).group == .Some(group) { return [] }
+    let at = std.num.min(s.t, g.t)
+    let moved = m.windows[s.w].lists[s.l].tabs.remove(s.t) ?? Tab { id: tab }
+    moved.unpin()
+    moved.group = .Some(group)
+    let block = [t.clone() for t in m.windows[s.w].lists[s.l].tabs if t.group == .Some(group)]
+    block.push(move moved)
+    m.windows[s.w].lists[s.l].tabs.retain { t => t.group != .Some(group) }
+    m.windows[s.w].lists[s.l].put(at, move block)
+    m.windows[s.w].lists[s.l].tidy()
+    m.finish()
+}
+
+/// Takes the tab out of its group and puts it right below.
+pub fn Model.leave_group(mut m: Model, tab: TabId) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    let group = m.at(s).group
+    if group == .None { return [] }
+    let moved = m.windows[s.w].lists[s.l].tabs.remove(s.t) ?? Tab { id: tab }
+    moved.group = .None
+    let below = s.t
+    for t in 0..m.windows[s.w].lists[s.l].tabs.len() {
+        if m.windows[s.w].lists[s.l].tabs[t].group == group { below = t + 1 }
+    }
+    m.windows[s.w].lists[s.l].put(below, [move moved])
+    m.windows[s.w].lists[s.l].tidy()
+    m.finish()
+}
+
+/// Ends the group and keeps its tabs.
+pub fn Model.ungroup(mut m: Model, group: GroupId) -> Vec<PageOp> {
+    let .Some(s) = m.group_spot(group) else { return [] }
+    for t in 0..m.windows[s.w].lists[s.l].tabs.len() {
+        if m.windows[s.w].lists[s.l].tabs[t].group == .Some(group) { m.windows[s.w].lists[s.l].tabs[t].group = .None }
+    }
+    m.windows[s.w].lists[s.l].tidy()
+    m.finish()
+}
+
+/// Closes the group's tabs. The window stays, with a new tab if nothing else is left. `reopen` brings the group back.
+pub fn Model.delete_group(mut m: Model, group: GroupId, now: u64) -> Vec<PageOp> {
+    let all = m.group_tabs(group)
+    m.close_in_group(group, all, all, now)
+}
+
+/// The group's tabs, in order.
+fn Model.group_tabs(m: Model, group: GroupId) -> Vec<TabId> {
+    let .Some(s) = m.group_spot(group) else { return [] }
+    [t.id for t in m.windows[s.w].lists[s.l].tabs if t.group == .Some(group)]
+}
+
+/// Closes some of the group's tabs, as part of closing `all` of them. `reopen` brings back in one go what went this way,
+/// in the order of `all`. A tab of the group that stays keeps the group.
+fn Model.close_in_group(mut m: Model, group: GroupId, gone: Vec<TabId>, all: Vec<TabId>, now: u64) -> Vec<PageOp> {
+    let .Some(s) = m.group_spot(group) else { return [] }
+    let .Some(g) = m.windows[s.w].lists[s.l].groups.find_index { g => g.id == group } else { return [] }
+    let leaves: Set<u64> = Set.new()
+    for tab in gone { let _ = leaves.insert(tab.n) }
+    let first = s.t
+    let kept: Vec<Tab> = []
+    let selected = m.windows[s.w].lists[s.l].selected
+    let lost_selected = false
+    for t in 0..m.windows[s.w].lists[s.l].tabs.len() {
+        let spot = Spot { t, ..s }
+        if m.at(spot).group != .Some(group) || !leaves.contains(m.at(spot).id.n) { continue }
+        if selected == .Some(m.at(spot).id) { lost_selected = true }
+        m.close_page(spot)
+        if !m.at(spot).address().is_empty() { kept.push(m.at(spot).to_owned()) }
+    }
+    if !kept.is_empty() {
+        let window = m.windows[s.w].id
+        let profile = m.windows[s.w].lists[s.l].profile
+        let entry = m.windows[s.w].lists[s.l].groups[g].clone()
+        m.remember_in_group(entry, move kept, all, window, profile, first)
+    }
+    m.windows[s.w].lists[s.l].tabs.retain { t => t.group != .Some(group) || !leaves.contains(t.id.n) }
+    m.windows[s.w].lists[s.l].tidy()
+    m.forget_missing_openers(s.w, s.l)
+    if m.windows[s.w].lists[s.l].tabs.is_empty() { let _ = m.push_blank(s.w, s.l) }
+    if lost_selected {
+        // The nearest open tab above the group, else below it, else one left in the group, and only then a pin.
+        let next: Option<u64> = .None
+        let inside: Option<u64> = .None
+        for t in 0..m.windows[s.w].lists[s.l].tabs.len() {
+            if m.windows[s.w].lists[s.l].tabs[t].pinned { continue }
+            if m.windows[s.w].lists[s.l].tabs[t].group == .Some(group) { if inside == .None { inside = .Some(t) } }
+            else if t < first || next == .None { next = .Some(t) }
+        }
+        m.select_after_close(s.w, s.l, next ?? inside ?? m.windows[s.w].lists[s.l].most_recent(first) ?? 0, now)
+    }
+    m.finish()
+}
+
+/// Adds the tabs to what `reopen` brings back for this closing of the group.
+priv fn Model.remember_in_group(mut m: Model, group: Group, move tabs: Vec<Tab>, all: Vec<TabId>, window: WindowId, profile: ProfileId, at: u64) {
+    let begun = m.closed.find_index { c => c is .Group { group: g, tabs: had, .. } && g.id == group.id && !had.is_empty() && all.contains(had[0].id) }
+    let .Some(i) = begun else {
+        m.remember(.Group { group: group.clone(), tabs: move tabs, window, profile, at })
+        return
+    }
+    let .Some(entry) = m.closed.try_remove(i) else { return }
+    let .Group { tabs: had, at: place, .. } = move entry else { return }
+    for tab in move tabs {
+        // Both lists follow the order of `all`.
+        let to: u64 = 0
+        for id in all {
+            if id == tab.id { break }
+            if to < had.len() { if had[to].id == id { to += 1 } }
+        }
+        had.insert(to, move tab) ?? ()
+    }
+    m.closed.push(.Group { group: group.clone(), tabs: move had, window, profile, at: place })
+}

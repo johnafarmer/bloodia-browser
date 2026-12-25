@@ -1,0 +1,917 @@
+diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
+index 43e9639..819c221 100644
+--- a/pkg/ui/gpu/encode.blood
++++ b/pkg/ui/gpu/encode.blood
+@@ -340,7 +340,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
+         }
+     }
+     let pt_clip_bound = std.num.min<u64>(decl.paint_texts.len(), shown.id.len())
+-    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound, ui.engine.MAX_CLIPS))
++    ui.engine.grow_vec(mut fb.clips, std.num.min<u64>(shown.clips.len() + decl.liquids.len() + rounded_clips + ax_run_clips + shown.field_slides.len() + ml_fields + ghost_field_clips + decl.paints.len() + shown.field_paints.len() + pt_clip_bound, ui.engine.MAX_CLIPS))
+     fb.clip_index.ensure()
+ }
+ 
+@@ -798,11 +798,19 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
+         let node = im.node.to_u64()
+         if node >= limit_node { break }
+         bands.img_cur += 1u64
+-        if node < n && !im.image.is_none() {
++        if node < n && (im.slots > 0 || !im.image.is_none()) {
+             let clip = safe_clip(shown.clip[node])
+-            if touches_clip(shown.presented[node], clip, 0.0) {
+-                let at = shown.presented[node]
+-                let alpha = shown.alpha[node]
++            let box = shown.presented[node]
++            let at = box
++            let alpha = shown.alpha[node]
++            if im.slots > 0 {
++                let end = im.first.to_u64() + im.slots.to_u64()
++                if end > decl.liquids.len() || im.slots < 3 || fb.clips.len() + im.slots.to_u64() > MAX_CLIPS { continue }
++                let b = std.simd.f32x4.to_array(decl.liquids[end - 1].rect)
++                at = clip_to(clip_to(clip, box), ui.Rect.new(box.x + b[0], box.y + b[1], b[2], b[3]))
++                if at.w <= 0.0 || alpha <= 0.0 { continue }
++            }
++            if touches_clip(at, clip, 0.0) {
+                 let overlay = shown.style[node].overlay
+                 let band: u32 = if at.w > 0.0 && at.h > 0.0 && alpha > 0.0 {
+                     band_place_rect(mut bands, overlay, RANK_IMAGE, at, clip)
+@@ -812,6 +820,11 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
+                 let flags: u32 = (if overlay { ui.engine.QUAD_OVERLAY } else { 0u32 })
+                     | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT)
+                 let inst = ui.engine.image_inst(at, clip, im.image, flags, alpha)
++                if im.slots > 0 {
++                    let uv = std.simd.f32x4.from_array([box.x, box.y, fb.clips.len().to_f32(), (im.slots - 3).to_f32()])
++                    inst = ImageInst { uv, flags: flags | IMAGE_LIQUID, ..inst }
++                    for i in 0..im.slots.to_u64() { fb.clips.push(decl.liquids[im.first.to_u64() + i]) }
++                }
+                 fb.images.push(apply_image_clip(inst, clip, shown.clip_radii_at(node), mut fb))
+             }
+         }
+diff --git a/pkg/ui/linux/liquid.wgsl.inc b/pkg/ui/linux/liquid.wgsl.inc
+new file mode 100644
+index 0000000..715acdc
+--- /dev/null
++++ b/pkg/ui/linux/liquid.wgsl.inc
+@@ -0,0 +1,198 @@
++
++// A liquid has the same box, clip, ordering and optional texture as an image.
++// Its uv holds the box origin, first float4 pair in the clip buffer and stroke count.
++struct Liquid {
++    first: u32, count: u32,
++    drop: vec4f, // anchor, length, radius
++    edge: vec4f, // neck, foot, melt, rim
++    plate: vec4f,
++    ink: vec4f, // wet, light, stone, alpha
++    ebb: vec3f,
++}
++
++// Half-width squared of a hanging drop. Its foot, neck and ball share one outline.
++fn outline(b: Liquid, y: f32) -> f32 {
++    let r = b.drop.w;
++    let dy = y - b.drop.z;
++    let ball = r*r - dy*dy;
++    let w = mix(b.edge.y, b.edge.x, smoothstep(0.0, max(0.0001, b.drop.z*0.55), y));
++    let neck = w*w - min(y,0.0)*min(y,0.0) - 4.0*max(dy,0.0)*max(dy,0.0);
++    let k = max(r*(0.06*r + 0.5*b.edge.x), 0.0001);
++    let h = max(k - abs(ball-neck), 0.0)/k;
++    return max(ball,neck) + 0.25*h*h*k;
++}
++
++fn drop_distance(b: Liquid, q: vec2f) -> f32 {
++    let w = outline(b,q.y);
++    if (w <= 0.0) {
++        let d = length(q-vec2f(0,b.drop.z)) - b.drop.w;
++        return max(-q.y-b.edge.y, select(0.5,d,q.y>b.drop.z));
++    }
++    let slope = (sqrt(max(outline(b,q.y+0.05),0.0)) - sqrt(max(outline(b,q.y-0.05),0.0))) * 10.0;
++    return (abs(q.x)-sqrt(w))*inverseSqrt(1.0+min(slope*slope,30.0));
++}
++
++// Distance, radius and outward direction of the nearest ball along the joined cones.
++fn liquid_field(b: Liquid, p: vec2f) -> vec4f {
++    var f = vec4f(1e4,1.0,0,0);
++    for (var i = 0u; i < b.count; i++) {
++        let s = clips[b.first+i];
++        let q = p-s.rect.xy;
++        let v = s.rect.zw;
++        let r = s.radii;
++        // Most of a long staircase is empty. Only strokes in reach can melt together.
++        if (any(abs(q-0.5*v) > 0.5*abs(v) + max(r.x,r.y) + b.edge.z*max(1.0,r.z) + 2.0)) { continue; }
++        let inv = inverseSqrt(max(dot(v,v),1e-8));
++        let y = dot(q,v)*inv;
++        var x = abs(q.x*v.y-q.y*v.x)*inv;
++        x *= smoothstep(0.0,max(mix(r.x,r.y,saturate(y*inv)),0.3),x);
++        let t = saturate((y-x*r.w)*inv);
++        let w = mix(r.x,r.y,t);
++        let delta = q-v*t;
++        let dist = max(length(delta),1e-5);
++        let d = dist-w;
++        let k = max(min(b.edge.z,max(w,0.3)*2.4)*r.z,0.001);
++        let h = saturate(0.5+0.5*(f.x-d)/k);
++        f = mix(f,vec4f(d,w,delta/dist),h) + vec4f(-1,0.6,0,0)*(k*h*(1.0-h));
++    }
++    return f;
++}
++
++fn height_at(b: Liquid, p: vec2f, d: f32, radius: f32) -> f32 {
++    let w = max(radius,0.001);
++    let a = saturate(abs(1.0+d/w));
++    var h = w*sqrt(1.0-a*a);
++    if (b.drop.w > 0.0) {
++        let q = p-b.drop.xy;
++        let g = sqrt(max(outline(b,q.y)-q.x*q.x,0.0));
++        let j = saturate(1.0-abs(h-g)/1.6);
++        h = max(h,g) + select(0.0,j*j*0.4,h>0.0 && g>0.0);
++    }
++    return h;
++}
++
++// The leading pool rides on the round end of the first stroke. On a
++// retreating tongue it gathers at the fat end instead.
++fn film_colour(b: Liquid, p: vec2f, f: vec4f) -> vec4f {
++    let s = clips[b.first];
++    let r = max(max(s.radii.x,s.radii.y),0.01);
++    let taper = smoothstep(0.0,0.5,(s.radii.x-s.radii.y)/r);
++    let q = (p-s.rect.xy-s.rect.zw*(1.0-taper))/r;
++    let bead = 1.0-smoothstep(2.6,4.5,r/b.edge.w);
++    let front = exp(-0.88*dot(q,q));
++    let depth = saturate(-f.x/clamp(f.y,0.01,b.edge.w*1.65));
++    let curve = 1.0-depth;
++    let far = saturate(dot(f.zw,vec2f(0.46,0.89)));
++    let light = b.ink.y*(1.0-taper*bead*smoothstep(0.0,0.65,front));
++    // The thin, far face transmits ruby light. The thick shoulder absorbs it.
++    let h = sqrt(1.0-curve*curve)*(0.59+0.41*front);
++    let glow = far*far*curve*(0.10+1.8*front);
++    let dark = mix(vec3f(0.45,0.044,0.055),vec3f(0.16,0.008,0.016),h);
++    let pale = mix(vec3f(0.76,0.074,0.082),vec3f(0.67,0.012,0.026),h);
++    // Bound the broad red bed for title contrast before adding the glint.
++    let ruby = min(glow,0.83)*vec3f(0.37,0.025,0.02);
++    let c = mix(dark+ruby,pale+0.4*ruby,light);
++    // A soft reflection in the pool and a broken streak on the inward slope
++    // of the lip. Both face the same high, warm light as a hanging drop.
++    let spot = (q+vec2f(0.21,0.56-0.20*taper))*6.2;
++    let lip = vec2f((f.x/b.edge.w+1.42)*3.6,(q.y+0.46)*7.0);
++    let g = mix(lip,spot,bead);
++    let shine = (1.12*exp(-dot(g,g))+0.23*exp(-dot(g,g)*0.18))*smoothstep(-0.02,0.42,q.x+0.9*bead);
++    let shoulder = q-vec2f(0.3,0.0);
++    let alpha = mix(1.0,0.55+0.26*exp(-0.49*dot(shoulder,shoulder)),light);
++    return vec4f(c+vec3f(1,0.86,0.8)*shine*b.ink.x,alpha);
++}
++
++fn shade(b: Liquid, p: vec2f, px: f32, f: vec4f) -> vec4f {
++    var d = f.x;
++    if (b.drop.w > 0.0) {
++        let g = drop_distance(b,p-b.drop.xy);
++        let j = saturate(0.5+0.5*(d-g)/1.6);
++        d = select(g,mix(d,g,j)-1.6*j*(1.0-j),b.count>0u);
++    }
++    var a = saturate(0.5-d/px);
++    if (a <= 0.0) { return vec4f(0); }
++    if (b.ebb.z > 0.0) { a *= mix(1.0-b.ebb.z,1.0,smoothstep(b.ebb.x,b.ebb.y,p.x)); }
++    if (b.edge.w > 0.0 && b.count > 0u) {
++        let film = film_colour(b,p,f);
++        return vec4f(film.rgb,1.0)*(film.a*a*b.ink.w);
++    }
++    let e = max(px*0.5,0.28);
++    // The distance gradient gives the nearby heights without walking every
++    // stroke again for each of the four neighbours.
++    let h = height_at(b,p,f.x,f.y);
++    let dx = height_at(b,p-vec2f(e,0),f.x-e*f.z,f.y)-height_at(b,p+vec2f(e,0),f.x+e*f.z,f.y);
++    let dy = height_at(b,p-vec2f(0,e),f.x-e*f.w,f.y)-height_at(b,p+vec2f(0,e),f.x+e*f.w,f.y);
++    let n = normalize(vec3f(dx,dy,2.3*e));
++    let l = normalize(vec3f(-0.36,-0.70,0.62));
++    let half_light = normalize(l+vec3f(0,0,1));
++    let wet = b.ink.x;
++    let light = b.ink.y;
++    let stone = b.ink.z;
++    let thin = mix(vec3f(0.60,0.095,0.115),vec3f(0.66,0.13,0.15),light);
++    let deep = mix(vec3f(0.17,0.012,0.02),vec3f(0.29,0.025,0.04),light);
++    var c = mix(deep,thin,exp(-h*0.42));
++    let far = max(dot(n.xy,-normalize(l.xy)),0.0);
++    c += vec3f(0.50,0.06,0.07)*far*far*smoothstep(0.0,0.9,h)*(1.0-0.45*light);
++    c *= 0.80 + 0.34*max(dot(n,l),0.0);
++    if (stone > 0.0) {
++        let uv = (p-b.plate.xy)/b.plate.zw;
++        let rgb = textureSampleLevel(image_tex,image_samp,uv,0.0).rgb;
++        let gray = dot(vec3f(txb_srgb_encode(rgb.r),txb_srgb_encode(rgb.g),txb_srgb_encode(rgb.b)),vec3f(0.3,0.59,0.11));
++        c *= mix(1.0,0.34+gray,stone*(0.9-0.25*wet));
++        a *= mix(1.0,0.80+0.2*wet,stone);
++    }
++    let nh = max(dot(n,half_light),0.0);
++    let shine = pow(nh,70.0)*smoothstep(0.4,1.2,h) + 0.20*pow(nh,14.0)*smoothstep(0.3,1.2,h);
++    c += vec3f(1,0.86,0.80)*shine*0.9*wet;
++    c = mix(c*vec3f(0.62,0.6,0.62),c,0.35+0.65*wet);
++    return vec4f(c,1.0)*a*b.ink.w;
++}
++
++@fragment
++fn liquid_fs(in: ImageVOut) -> @location(0) vec4f {
++    let m = images[in.iid];
++    let cov = image_coverage(m,in.pt);
++    if (cov <= 0.0005) { discard; }
++    let first = u32(m.uv.z);
++    let count = u32(m.uv.w);
++    let end = first+count;
++    let drop = clips[end];
++    let plate = clips[end+1u];
++    let b = Liquid(first,count,drop.rect,drop.radii,plate.rect,plate.radii,clips[end+2u].radii.xyz);
++    let pt = in.pt-m.uv.xy;
++    let px = 1.0/u.scale;
++    let center = liquid_field(b,pt);
++    if (b.drop.w <= 0.0 && center.x > px) { discard; }
++    // Only the rolling front of a wide film has subpixel detail.
++    let samples = select(4u,1u,b.edge.w>0.0 && center.x < -1.5*b.edge.w && b.drop.w<=0.0);
++    var s = vec4f(0);
++    for (var i = 0u; i < samples; i++) {
++        let offset = (vec2f(f32(i&1u),f32(i>>1u))-0.5)*(0.5*px);
++        var f = center;
++        var p = pt;
++        if (samples > 1u) {
++            p += offset;
++            if (b.edge.w > 0.0) { f.x += dot(offset,f.zw); }
++            else { f = liquid_field(b,p); }
++        }
++        s += shade(b,p,px,f);
++    }
++    s /= f32(samples);
++    if (s.a <= 0.0005) { discard; }
++    // Average in the film's sRGB space, then transfer straight colour to linear light.
++    let c = saturate(s.rgb/s.a);
++    let rgb = vec3f(txb_srgb_decode(c.r),txb_srgb_decode(c.g),txb_srgb_decode(c.b));
++    // Coverage in the reference is blended on a dark or pale sRGB ground.
++    // Approximate that transfer on the edge before linear source-over.
++    var alpha = saturate(s.a);
++    if (b.edge.w <= 0.0) {
++        var pale = b.ink.y;
++        if (b.ink.z > 0.0) {
++            let under = textureSampleLevel(image_tex,image_samp,(pt-b.plate.xy)/b.plate.zw,0.0);
++            pale = smoothstep(0.0,0.43,under.g);
++        }
++        alpha = mix(alpha*alpha,alpha*(1.93-0.93*alpha),pale);
++    }
++    return vec4f(rgb,1.0)*(alpha*cov*f16x4(m.tint).a);
++}
+diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
+index 9a0ef1a..95d7776 100644
+--- a/pkg/ui/linux/shaders.wgsl.inc
++++ b/pkg/ui/linux/shaders.wgsl.inc
+@@ -783,19 +783,21 @@ fn image_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
+     return out;
+ }
+ 
++fn image_coverage(m: ImageInst, pt: vec2f) -> f32 {
++    if ((m.flags & 32u) != 0u) {
++        let cslot = m.flags >> 16u;
++        if (cslot >= arrayLength(&clips)) { return 0.0; }
++        return clip_coverage(clips[cslot], pt, 0.5 / max(u.scale, 1.0));
++    }
++    return select(1.0,0.0,clipped(m.clip,pt));
++}
++
+ // The texture holds straight-alpha sRGB texels the sampler reads back linear: premultiply, then tint.
+ @fragment
+ fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
+     let m = images[in.iid];
+-    var clip_cov = 1.0;
+-    if ((m.flags & 32u) != 0u) {
+-        let cslot = m.flags >> 16u;
+-        if (cslot >= arrayLength(&clips)) { discard; }
+-        clip_cov = clip_coverage(clips[cslot], in.pt, 0.5 / max(u.scale, 1.0));
+-        if (clip_cov <= 0.0005) { discard; }
+-    } else if (clipped(m.clip, in.pt)) {
+-        discard;
+-    }
++    let clip_cov = image_coverage(m,in.pt);
++    if (clip_cov <= 0.0005) { discard; }
+     let c = textureSampleLevel(image_tex, image_samp, in.uv, 0.0);
+     let out_col = vec4<f32>(c.rgb * c.a, c.a) * f16x4(m.tint) * clip_cov;
+     if (out_col.a <= 0.0005) { discard; }
+diff --git a/pkg/ui/linux/shaders_wgsl.h b/pkg/ui/linux/shaders_wgsl.h
+index cf8af15..185659f 100644
+--- a/pkg/ui/linux/shaders_wgsl.h
++++ b/pkg/ui/linux/shaders_wgsl.h
+@@ -5,3 +5,8 @@ static const char ui_shaders_wgsl[] = {
+ #embed "shaders.wgsl.inc" suffix(,)
+     0
+ };
++static const char ui_liquid_wgsl[] = {
++#embed "shaders.wgsl.inc" suffix(,)
++#embed "liquid.wgsl.inc" suffix(,)
++    0
++};
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 277a602..d32a4cd 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -500,6 +500,27 @@ UI_LINUX_INTERNAL void ui_linux_request_repaint(LinuxShell *s) {
+     if (wake) signal_wake(s);
+ }
+ 
++// A borrowed event loop watches the display rather than the shell's wake pipe.
++static void liquid_repaint(void *ctx) {
++    LinuxShell *s = ctx;
++    if (s->dead) return;
++    if (s->kind == UI_SURFACE_XCB) {
++        union { xcb_expose_event_t e; char raw[32]; } event = { .e = { .response_type = XCB_EXPOSE, .window = s->xwin } };
++        xcb_send_event(s->xcb, 0, s->xwin, XCB_EVENT_MASK_EXPOSURE, event.raw);
++        xcb_flush(s->xcb);
++    } else {
++        pthread_mutex_lock(&s->mu);
++        s->repaint_pending = true;
++        pthread_mutex_unlock(&s->mu);
++        signal_wake(s);
++        if (s->wl_queue) {
++            struct wl_callback *sync = wl_display_sync(s->wl_dpy);
++            if (sync) wl_callback_destroy(sync);
++            wl_display_flush(s->wl_dpy);
++        }
++    }
++}
++
+ UI_LINUX_INTERNAL void ui_linux_wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out) {
+     wayland_gpu_dims(s, es, gw_out, gh_out, es_out);
+ }
+@@ -1737,7 +1758,10 @@ static uint64_t present_scene(
+     linux_oob_filter_free(&oob_owned);
+     // No frame, no commit: the compositor will never answer this request.
+     if (us == 0 && s->kind == UI_SURFACE_WAYLAND) wayland_drop_frame(s);
+-    if (us > 0) s->wl_scale_pending = false;
++    if (us > 0) {
++        s->wl_scale_pending = false;
++        ui_gpu_prepare_liquid(s->gpu, liquid_repaint, s);
++    }
+     if (s->kind == UI_SURFACE_WAYLAND && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
+         shell_die(s);
+     }
+diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
+index aba7165..64a9fc2 100644
+--- a/pkg/ui/linux/ui_linux.h
++++ b/pkg/ui/linux/ui_linux.h
+@@ -203,6 +203,8 @@ typedef void (*UiLinuxPostPass)(void *ctx, void *device, void *encoder, void *ta
+ bool ui_gpu_post_next(UiGpu *g, UiLinuxPostPass fn, void *ctx);
+ uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx);
+ 
++// Call after a successful present. At most one wake, on the compiler thread, before destroy returns.
++void     ui_gpu_prepare_liquid(UiGpu *g, void (*repaint)(void *), void *ctx);
+ UiGpu   *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
+ // The most pixels a side this GPU makes an image or a window; UI_MAX_IMAGE_DIM before there is one.
+ uint32_t ui_gpu_max_dim(const UiGpu *g);
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index c8d70ce..1eac139 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -50,6 +50,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
+ #define MAX_CLIPS       16384u
+ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
+ #define MAX_IMAGE_INSTS 1024u
++#define IMAGE_LIQUID    64u
+ // Image ids are 1..MAX_IMAGES; 0 names none.
+ #define MAX_IMAGES      256u
+ 
+@@ -95,7 +96,6 @@ struct UiGpu {
+     WGPUAdapter         adapter;
+     WGPUDevice          device;
+     WGPUQueue           queue;
+-    WGPUShaderModule    shader;
+     WGPUBindGroupLayout frame_bgl;
+     WGPUBindGroupLayout image_bgl;
+     WGPUPipelineLayout  frame_pl;
+@@ -105,6 +105,13 @@ struct UiGpu {
+     WGPURenderPipeline  glyph_pso;
+     WGPURenderPipeline  stroke_pso;
+     WGPURenderPipeline  image_pso;
++    WGPURenderPipeline  liquid_pso;
++    pthread_t           liquid_thread;
++    bool                liquid_started, liquid_ready;
++    atomic_bool         liquid_built, liquid_wanted;
++    void              (*repaint)(void *);
++    void               *repaint_ctx;
++    WGPUBindGroup       no_plate;
+     WGPUBuffer          uni_buf;
+     WGPUBuffer          quad_buf;
+     WGPUBuffer          glyph_buf;
+@@ -273,19 +280,19 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
+     map_wait_release(w);
+ }
+ 
+-static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend) {
++static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUShaderModule shader, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend) {
+     WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
+     target.format = g->view_fmt;
+     target.blend = &blend;
+     target.writeMask = WGPUColorWriteMask_All;
+     WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
+-    frag.module = g->shader;
++    frag.module = shader;
+     frag.entryPoint = sv(fs);
+     frag.targetCount = 1;
+     frag.targets = &target;
+     WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+     desc.layout = pl;
+-    desc.vertex.module = g->shader;
++    desc.vertex.module = shader;
+     desc.vertex.entryPoint = sv(vs);
+     desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+     desc.primitive.cullMode = WGPUCullMode_None;
+@@ -296,12 +303,12 @@ static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, c
+ }
+ 
+ // Standard pipelines blend premultiplied source-over, as metal_mac.m's do.
+-static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
++static WGPURenderPipeline make_pso(UiGpu *g, WGPUShaderModule shader, WGPUPipelineLayout pl, const char *vs, const char *fs) {
+     WGPUBlendState blend = {
+         .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+         .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+     };
+-    return make_pso_with_blend(g, pl, vs, fs, blend);
++    return make_pso_with_blend(g, shader, pl, vs, fs, blend);
+ }
+ 
+ static WGPUBuffer make_buffer(UiGpu *g, WGPUBufferUsage usage, uint64_t size) {
+@@ -484,14 +491,15 @@ static bool configure_targets(UiGpu *g) {
+     return true;
+ }
+ 
+-static bool make_pipelines(UiGpu *g) {
++static WGPUShaderModule make_shader(UiGpu *g, const char *src, size_t len) {
+     WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+-    wgsl.code = (WGPUStringView){ .data = ui_shaders_wgsl, .length = sizeof(ui_shaders_wgsl) - 1 };
++    wgsl.code = (WGPUStringView){ .data = src, .length = len };
+     WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+     smd.nextInChain = &wgsl.chain;
+-    g->shader = wgpuDeviceCreateShaderModule(g->device, &smd);
+-    if (!g->shader) return false;
++    return wgpuDeviceCreateShaderModule(g->device, &smd);
++}
+ 
++static bool make_pipelines(UiGpu *g) {
+     // Group 0, every pipeline: uniforms, the six instance and clip buffers, the glyph atlas.
+     WGPUBindGroupLayoutEntry fe[9];
+     memset(fe, 0, sizeof(fe));
+@@ -527,16 +535,19 @@ static bool make_pipelines(UiGpu *g) {
+     g->image_pl = wgpuDeviceCreatePipelineLayout(g->device, &pld);
+     if (!g->frame_pl || !g->image_pl) return false;
+ 
++    WGPUShaderModule shader = make_shader(g, ui_shaders_wgsl, sizeof(ui_shaders_wgsl) - 1);
++    if (!shader) return false;
+     WGPUBlendState vib_blend = {
+         .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+         .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+     };
+-    g->quad_pso = make_pso(g, g->frame_pl, "quad_vs", "quad_fs");
+-    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend);
+-    g->glyph_pso = make_pso(g, g->frame_pl, "glyph_vs", "glyph_fs");
+-    g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
+-    g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
+-    g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
++    g->quad_pso = make_pso(g, shader, g->frame_pl, "quad_vs", "quad_fs");
++    g->vibrancy_pso = make_pso_with_blend(g, shader, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend);
++    g->glyph_pso = make_pso(g, shader, g->frame_pl, "glyph_vs", "glyph_fs");
++    g->tri_pso = make_pso(g, shader, g->frame_pl, "tri_vs", "tri_fs");
++    g->stroke_pso = make_pso(g, shader, g->frame_pl, "stroke_vs", "stroke_fs");
++    g->image_pso = make_pso(g, shader, g->image_pl, "image_vs", "image_fs");
++    wgpuShaderModuleRelease(shader);
+     return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso;
+ }
+ 
+@@ -743,6 +754,8 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+     g->height_pt = height_pt > 0 ? height_pt : 1u;
+     g->scale = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
+     g->headless = !surf || surf->kind == UI_SURFACE_HEADLESS;
++    atomic_init(&g->liquid_built, false);
++    atomic_init(&g->liquid_wanted, false);
+     g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
+     g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
+ 
+@@ -951,6 +964,16 @@ static bool fill_texture(UiGpu *g, WGPUTexture tex, const uint8_t *rgba, uint32_
+     return ok;
+ }
+ 
++static WGPUBindGroup image_group(UiGpu *g, WGPUTextureView view) {
++    WGPUBindGroupEntry be[2];
++    memset(be, 0, sizeof(be));
++    be[0].binding = 0; be[0].textureView = view;
++    be[1].binding = 1; be[1].sampler = g->linear;
++    WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
++    bgd.layout = g->image_bgl; bgd.entryCount = 2; bgd.entries = be;
++    return wgpuDeviceCreateBindGroup(g->device, &bgd);
++}
++
+ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
+     if (!g || !g->device || is_device_lost(g) || !rgba || w == 0 || h == 0 || w > g->max_dim || h > g->max_dim) return 0;
+     if ((uint64_t)w * (uint64_t)h * 4u > len) return 0;
+@@ -974,13 +997,7 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
+     push_scopes(g);
+     Image im = { .tex = wgpuDeviceCreateTexture(g->device, &td) };
+     im.view = im.tex ? wgpuTextureCreateView(im.tex, NULL) : NULL;
+-    WGPUBindGroupEntry be[2];
+-    memset(be, 0, sizeof(be));
+-    be[0].binding = 0; be[0].textureView = im.view;
+-    be[1].binding = 1; be[1].sampler = g->linear;
+-    WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+-    bgd.layout = g->image_bgl; bgd.entryCount = 2; bgd.entries = be;
+-    im.group = im.view ? wgpuDeviceCreateBindGroup(g->device, &bgd) : NULL;
++    im.group = im.view ? image_group(g, im.view) : NULL;
+     pop_scopes(g, &failed);
+     if (failed || !im.group || !fill_texture(g, im.tex, rgba, w, h)) { drop_image(&im); return 0; }
+     drop_image(&g->images[slot]);
+@@ -993,20 +1010,72 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+     if (g && slot != UINT32_MAX) drop_image(&g->images[slot]);
+ }
+ 
+-// Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
+-// an instance whose image is not uploaded draws nothing.
++// Lavapipe compiles on the first *draw*. Doing that on the window's queue
++// stalls the next present, even when submitted from another thread. Prime
++// Mesa's cache once on a private one-pixel target, with no window or surface.
++static void prime_lavapipe(void) {
++    UiGpu *scratch = ui_gpu_create(NULL, 1, 1, 1);
++    if (!scratch) return;
++    ImageInst i = { .rect = {0, 0, 1, 1}, .flags = IMAGE_LIQUID };
++    ui_gpu_render(scratch, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &i, 1, NULL, 0, 0);
++    ui_gpu_destroy(scratch);
++}
++
++static void *build_liquid(void *ctx) {
++    UiGpu *g = ctx;
++    if (is_device_lost(g)) return NULL;
++    WGPUShaderModule shader = make_shader(g, ui_liquid_wgsl, sizeof(ui_liquid_wgsl) - 1);
++    if (shader) {
++        if (!is_device_lost(g)) g->liquid_pso = make_pso(g, shader, g->image_pl, "image_vs", "liquid_fs");
++        wgpuShaderModuleRelease(shader);
++    }
++    if (!g->headless && g->liquid_pso && !is_device_lost(g)) {
++        WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
++        if (wgpuAdapterGetInfo(g->adapter, &info) == WGPUStatus_Success) {
++            static pthread_once_t prime = PTHREAD_ONCE_INIT;
++            if (info.adapterType == WGPUAdapterType_CPU) pthread_once(&prime, prime_lavapipe);
++            wgpuAdapterInfoFreeMembers(info);
++        }
++    }
++    atomic_store(&g->liquid_built, true);
++    if (g->liquid_pso && !is_device_lost(g) && atomic_load(&g->liquid_wanted) && g->repaint)
++        g->repaint(g->repaint_ctx);
++    return NULL;
++}
++
++void ui_gpu_prepare_liquid(UiGpu *g, void (*repaint)(void *), void *ctx) {
++    if (!g || g->headless || g->liquid_started || is_device_lost(g)) return;
++    g->repaint = repaint;
++    g->repaint_ctx = ctx;
++    g->liquid_started = pthread_create(&g->liquid_thread, NULL, build_liquid, g) == 0;
++}
++
++// Keep painter's order, batching only neighbours with the same texture and shader.
+ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
+     if (count == 0) return;
+-    wgpuRenderPassEncoderSetPipeline(rp, g->image_pso);
++    WGPURenderPipeline active = NULL;
+     wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
+     uint32_t i = first, end = first + count;
+     while (i < end) {
+         uint32_t img = g->imgs[i].image;
+         uint32_t j = i + 1;
+-        while (j < end && g->imgs[j].image == img) j++;
++        const uint32_t liquid = g->imgs[i].flags & IMAGE_LIQUID;
++        while (j < end && g->imgs[j].image == img && (g->imgs[j].flags & IMAGE_LIQUID) == liquid) j++;
+         uint32_t slot = image_index(img);
+-        if (slot != UINT32_MAX && g->images[slot].group) {
+-            wgpuRenderPassEncoderSetBindGroup(rp, 1, g->images[slot].group, 0, NULL);
++        WGPUBindGroup group = slot == UINT32_MAX ? NULL : g->images[slot].group;
++        if (liquid) {
++            if (!g->liquid_ready) { i = j; continue; }
++            // A drop without stone never samples the texture. Bind the existing atlas.
++            if (!img && !g->no_plate) g->no_plate = image_group(g, g->atlas_view);
++            if (!img) group = g->no_plate;
++        }
++        WGPURenderPipeline pso = liquid ? g->liquid_pso : g->image_pso;
++        if (pso && group) {
++            if (active != pso) {
++                wgpuRenderPassEncoderSetPipeline(rp, pso);
++                active = pso;
++            }
++            wgpuRenderPassEncoderSetBindGroup(rp, 1, group, 0, NULL);
+             wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+         }
+         i = j;
+@@ -1285,6 +1354,14 @@ uint64_t ui_gpu_render_scene(
+     ui_partition_images_banded(images, image_count, fb_cn, g->imgs, MAX_IMAGE_INSTS,
+         &base_i, &base_i_max, prim_base_mask, &ov_i, &ov_i_max, prim_ov_mask);
+     uint32_t in_n = base_i + ov_i;
++    if (!g->liquid_ready) {
++        uint32_t i = 0;
++        while (i < in_n && !(g->imgs[i].flags & IMAGE_LIQUID)) ++i;
++        if (g->headless && i < in_n) build_liquid(g);
++        // Announce demand before sampling readiness, once for the whole frame.
++        atomic_store(&g->liquid_wanted, i < in_n);
++        g->liquid_ready = atomic_load(&g->liquid_built);
++    }
+     ui_band_mask_or(base_mask, prim_base_mask);
+     ui_band_mask_or(ov_mask, prim_ov_mask);
+     if (base_i_max > base_max_band) base_max_band = base_i_max;
+@@ -1932,6 +2009,11 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+ 
+ void ui_gpu_destroy(UiGpu *g) {
+     if (!g) return;
++    // The worker borrows the device and shell. Join only on teardown, before either disappears.
++    if (g->liquid_started) {
++        atomic_store(&g->liquid_wanted, false);
++        pthread_join(g->liquid_thread, NULL);
++    }
+     // Let every submitted frame finish before its buffers and textures go away.
+     if (g->device && !is_device_lost(g)) wgpuDevicePoll(g->device, true, NULL);
+     // The swapchain is the device's and the queue's: unconfigure it before either is released, or
+@@ -1945,6 +2027,8 @@ void ui_gpu_destroy(UiGpu *g) {
+     free(g->tris);
+     if (g->tri_buf) wgpuBufferRelease(g->tri_buf);
+     if (g->tri_pso) wgpuRenderPipelineRelease(g->tri_pso);
++    if (g->liquid_pso) wgpuRenderPipelineRelease(g->liquid_pso);
++    if (g->no_plate) wgpuBindGroupRelease(g->no_plate);
+     free(g->quads); free(g->glyphs); free(g->clips); free(g->strokes); free(g->imgs);
+     if (g->readback_buf) wgpuBufferRelease(g->readback_buf);
+     if (g->target_view) wgpuTextureViewRelease(g->target_view);
+@@ -1962,7 +2046,6 @@ void ui_gpu_destroy(UiGpu *g) {
+     if (g->frame_pl) wgpuPipelineLayoutRelease(g->frame_pl);
+     if (g->image_bgl) wgpuBindGroupLayoutRelease(g->image_bgl);
+     if (g->frame_bgl) wgpuBindGroupLayoutRelease(g->frame_bgl);
+-    if (g->shader) wgpuShaderModuleRelease(g->shader);
+     if (g->queue) wgpuQueueRelease(g->queue);
+     if (g->device) wgpuDeviceRelease(g->device);
+     if (g->adapter) wgpuAdapterRelease(g->adapter);
+@@ -1976,6 +2059,10 @@ void ui_gpu_destroy(UiGpu *g) {
+ #else
+ #include <errno.h>
+ 
++void ui_gpu_prepare_liquid(UiGpu *g, void (*repaint)(void *), void *ctx) {
++    (void)g; (void)repaint; (void)ctx;
++}
++
+ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
+     (void)surf; (void)width_pt; (void)height_pt; (void)scale;
+     errno = ENOSYS;
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index b9eb7a7..988bc9f 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -1483,6 +1483,12 @@ test "present_scene enforces live_frame_limit against failed renders, hidden/off
+ 
+ static int renders = 0;
+ static uint64_t next_rc = 0uLL;
++static void (*liquid_ready)(void *);
++static void *window;
++void ui_gpu_prepare_liquid(UiGpu *, void (*repaint)(void *), void *ctx) {
++    liquid_ready = repaint;
++    window = ctx;
++}
+ uint64_t ui_gpu_render_scene(
+     UiGpu *, const TriInst *, uint32_t, const QuadInst *, uint32_t, const TextRun *, uint32_t, const uint8_t *, uint64_t,
+     const StrokeInst *, uint32_t, const ImageInst *, uint32_t, const ClipRect *, uint32_t, float
+@@ -1524,6 +1530,7 @@ int main(void) {
+     s.wl_scale_pending = true;
+     if (present_flags(host, 0uLL) != 0uLL || renders != 1 || s.frame_cb != NULL || s.live_frames_presented != 0u || s.live_quit_sent) return 4;
+     if (!s.wl_scale_pending) return 13; // no buffer went out to carry the new scale
++    if (liquid_ready) return 15;
+ 
+     // Frame 1 succeeds; a second present before the frame callback fires is skipped.
+     next_rc = 1uLL;
+@@ -1531,6 +1538,13 @@ int main(void) {
+     if (s.wl_scale_pending) return 14;
+     if (present_flags(host, 0uLL) != 0uLL || renders != 2 || s.live_frames_presented != 1u) return 6;
+ 
++    // A completed liquid requests one repaint at the window's current size.
++    if (!liquid_ready || window != &s) return 16;
++    liquid_ready(window);
++    HostEvent repaint;
++    if (drain_inbox(&s, &repaint, 1) != 1 || repaint.kind != EV_RESIZE ||
++        repaint.a != 1600 || repaint.b != 800 || drain_inbox(&s, &repaint, 1)) return 17;
++
+     // Release the callback and present frame 2: reaches limit, queues EV_QUIT once.
+     wayland_drop_frame(&s);
+     if (present_flags(host, 0uLL) != 1uLL || renders != 3 || s.live_frames_presented != 2u || !s.live_quit_sent) return 7;
+@@ -3487,6 +3501,7 @@ test "a Wayland window the compositor stops showing skips frames instead of acqu
+ 
+ static int renders = 0;
+ static uint64_t next_rc = 1uLL;
++void ui_gpu_prepare_liquid(UiGpu *, void (*)(void *), void *) {}
+ uint64_t ui_gpu_render_scene(
+     UiGpu *, const TriInst *, uint32_t, const QuadInst *, uint32_t, const TextRun *, uint32_t, const uint8_t *, uint64_t,
+     const StrokeInst *, uint32_t, const ImageInst *, uint32_t, const ClipRect *, uint32_t, float
+diff --git a/pkg/ui/liquid.blood b/pkg/ui/liquid.blood
+new file mode 100644
+index 0000000..6caa2dc
+--- /dev/null
++++ b/pkg/ui/liquid.blood
+@@ -0,0 +1,87 @@
++namespace ui.canvas
++
++/// A tapered stroke. A melt of zero joins two strokes without swelling at the joint.
++@derive(Copy)
++pub struct LiquidStroke {
++    a: Pt, ra: f32, b: Pt, rb: f32
++    melt: f32 = 1.0
++}
++
++/// A drop hangs from `at`, its centre `len` points below. Zero radius leaves it out.
++@derive(Copy)
++pub struct LiquidDrop {
++    at: Pt = Pt { x: 0.0, y: 0.0 }
++    len: f32 = 0.0
++    r: f32 = 0.0
++    neck: f32 = 0.0
++    foot: f32 = 0.0
++}
++
++/// One surface in box-local points. A positive rim makes a thin film. Ebb fades
++/// the film behind its front (from x, to x, amount). Stone reads the engraving at plate_at.
++pub struct Liquid {
++    strokes: Vec<LiquidStroke> = []
++    drop: LiquidDrop = LiquidDrop {}
++    melt: f32 = 3.0
++    rim: f32 = 0.0
++    wet: f32 = 1.0
++    alpha: f32 = 1.0
++    light: f32 = 0.0
++    stone: f32 = 0.0
++    plate: ui.ImageId = ui.ImageId.none()
++    plate_at: ui.Rect = ui.Rect.zero()
++    ebb: (f32, f32, f32) = no_ebb()
++}
++
++priv fn no_ebb() -> (f32, f32, f32) { (0.0, 1.0, 0.0) }
++
++namespace ui.engine
++
++pub const IMAGE_LIQUID: u32 = 64u32
++
++/// The clip buffer is already visible to both image shaders and keeps its order
++/// when images are sorted. Each stroke uses two float4s, followed by three
++/// pairs for the body. Only real clips are entered into the clip index.
++priv fn pair(a: [f32; 4], b: [f32; 4]) -> ClipRect {
++    ClipRect { rect: std.simd.f32x4.from_array(a), radii: std.simd.f32x4.from_array(b) }
++}
++
++fn Decl.liquid(mut d: Decl, node: u32, body: ui.canvas.Liquid) {
++    if body.alpha <= 0.004 { return }
++    let drop = body.drop
++    let x = 1e9f32
++    let y = 1e9f32
++    let right = -1e9f32
++    let bottom = -1e9f32
++    if drop.r > 0.0 {
++        let w = std.num.max(drop.r, std.num.max(drop.neck, drop.foot)) + 2.0
++        x = drop.at.x - w
++        right = drop.at.x + w
++        y = drop.at.y + std.num.min(-drop.foot, drop.len - drop.r) - 1.0
++        bottom = drop.at.y + drop.len + drop.r + 1.0
++    }
++    let first = d.liquids.len()
++    let count = 0u32
++    for s in body.strokes {
++        let r = std.num.max(s.ra, s.rb)
++        if r <= 0.03 { continue }
++        if count == 48 { break }
++        let pad = r + body.melt * std.num.max(1.0, s.melt) + 1.0
++        x = std.num.min(x, std.num.min(s.a.x, s.b.x) - pad)
++        y = std.num.min(y, std.num.min(s.a.y, s.b.y) - pad)
++        right = std.num.max(right, std.num.max(s.a.x, s.b.x) + pad)
++        bottom = std.num.max(bottom, std.num.max(s.a.y, s.b.y) + pad)
++        let inv = 1.0f32 / std.num.max(s.a.dist(s.b), 0.0001)
++        let slope = std.num.clamp((s.ra - s.rb) * inv, -0.985, 0.985)
++        d.liquids.push(pair([s.a.x, s.a.y, s.b.x - s.a.x, s.b.y - s.a.y],
++            [s.ra, s.rb, s.melt, slope / std.f32.sqrt(1.0 - slope * slope)]))
++        count += 1
++    }
++    if count == 0 && drop.r <= 0.0 { return }
++    let p = body.plate_at
++    let stone = body.stone > 0.0 && !body.plate.is_none() && p.w > 0.0 && p.h > 0.0
++    d.liquids.push(pair([drop.at.x, drop.at.y, drop.len, drop.r], [drop.neck, drop.foot, body.melt, body.rim]))
++    d.liquids.push(pair([p.x, p.y, p.w, p.h], [body.wet, body.light, if stone { body.stone } else { 0.0 }, body.alpha]))
++    d.liquids.push(pair([x, y, right - x, bottom - y], [body.ebb.0, body.ebb.1, body.ebb.2, 0.0]))
++    d.images.push(ImageAt { node, image: if stone { body.plate } else { ui.ImageId.none() }, first: first.to_u32(), slots: count + 3 })
++}
+diff --git a/pkg/ui/liquid_tests.blood b/pkg/ui/liquid_tests.blood
+new file mode 100644
+index 0000000..6bffae0
+--- /dev/null
++++ b/pkg/ui/liquid_tests.blood
+@@ -0,0 +1,37 @@
++namespace ui.liquid_tests
++
++priv fn draw(_s: bool, mut v: ui.View<u64>) {
++    let size = ui.Size { w: 80.0, h: 40.0 }
++    let at = ui.canvas.Pt.new(4.0, 6.0)
++    let bead = ui.canvas.LiquidDrop { at, r: 3.0, len: 5.0, neck: 1.0, foot: 1.0 }
++    let clip = v.style(ui.Style { clip_children: true, radius: 8.0 })
++    v.stack("row", ui.Box { style: clip, w: .Fixed(60.0), h: .Fixed(30.0) }) { mut v =>
++        v.liquid("empty", size, ui.canvas.Liquid {})
++        v.liquid("dry", size, ui.canvas.Liquid { drop: bead, alpha: 0.0 })
++        v.liquid("bead", size, ui.canvas.Liquid { drop: bead })
++        v.text("words", "Title", ui.StyleId.none())
++        v.liquid("over", size, ui.canvas.Liquid {
++            strokes: [ui.canvas.LiquidStroke { a: at, ra: 4.0, b: ui.canvas.Pt.new(90.0, 6.0), rb: 1.0 }]
++            stone: 1.0, plate: ui.ImageId { raw: 7 }, plate_at: ui.Rect.new(-10.0, 0.0, 80.0, 40.0)
++        })
++        let st = v.style(ui.Style { overlay: true, opacity: 0.5 })
++        v.liquid_styled("overlay", size, ui.canvas.Liquid { drop: bead }, st)
++    }
++}
++
++test "liquid clips to the body, box and rounded parent and keeps image order and opacity" {
++    let scene = ui.Scene.open<u64>(64, 60.0, 30.0)
++    let sh = ui.Window.headless(.Dark)
++    let _ = scene.step_with(false, mut sh, ui.OutlineText {}, draw)
++    let images = sh.core.fb.images
++    assert images.len() == 3
++    let r = std.simd.f32x4.to_array(images[0].rect)
++    assert r[0] == 0.0 && r[2] == 9.0 && r[3] < 16.0
++    assert images[0].flags & ui.engine.IMAGE_LIQUID != 0
++    assert images[0].flags & ui.engine.IMAGE_CLIP_INDEX != 0
++    assert images[1].flags & ui.engine.IMAGE_DRAW_BAND_MASK != 0
++    assert images[1].image == 7 && std.simd.f32x4.to_array(images[1].rect)[2] == 60.0
++    assert images[2].flags & ui.engine.QUAD_OVERLAY != 0
++    assert std.simd.f16x4.to_array(images[2].tint)[3].to_f32() == 0.5
++    assert scene.step_with(false, mut sh, ui.OutlineText {}, draw) == ui.engine.FrameKind.Idle
++}
+diff --git a/pkg/ui/slab/memo.blood b/pkg/ui/slab/memo.blood
+index 7bbfb75..287285a 100644
+--- a/pkg/ui/slab/memo.blood
++++ b/pkg/ui/slab/memo.blood
+@@ -54,6 +54,7 @@ struct MemoStart {
+     paints: u64 = 0
+     paint_texts: u64 = 0
+     images: u64 = 0
++    liquids: u64 = 0
+     icons: u64 = 0
+     surfaces: u64 = 0
+     tris: u64 = 0
+@@ -146,7 +147,7 @@ fn memo_start<Msg>(v: ui.View<Msg>, start_ord: u32) -> MemoStart {
+         slides: v.decl.slides.len(), live_boxes: v.decl.live_boxes.len()
+         paints: v.decl.paints.len()
+         paint_texts: v.decl.paint_texts.len()
+-        marks: v.decl.marks.len(), images: v.decl.images.len(), icons: v.decl.icons.len()
++        marks: v.decl.marks.len(), images: v.decl.images.len(), liquids: v.decl.liquids.len(), icons: v.decl.icons.len()
+         surfaces: v.decl.surfaces.len(), tris: v.decl.tris.len()
+         keys: v.decl.keys.len(), sprung: v.decl.sprung.len()
+         fields: v.fields.len(), canvases: v.decl.canvases.len()
+@@ -532,8 +533,10 @@ fn append_extras(src: Decl, a: MemoStart, msgs: u64, mut dst: Decl) {
+     reserve_tail(src.images.len(), a.images, mut dst.images)
+     for i in a.images..src.images.len() {
+         let s = src.images[i]
+-        dst.images.push(ImageAt { node: shifted_index(s.node, a.nodes, base), ..s })
++        let first = if s.slots > 0 { shifted_index(s.first, a.liquids, dst.liquids.len()) } else { 0u32 }
++        dst.images.push(ImageAt { node: shifted_index(s.node, a.nodes, base), first, ..s })
+     }
++    append_tail(src.liquids, a.liquids, mut dst.liquids)
+     reserve_tail(src.icons.len(), a.icons, mut dst.icons)
+     for i in a.icons..src.icons.len() {
+         let s = src.icons[i]
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index dc7d10a..1485c94 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -890,6 +890,7 @@ pub struct Decl {
+     canvas_clip: Vec<ui.Rect>
+     drift: Vec<ui.canvas.Drift>
+     images: Vec<ui.engine.ImageAt>
++    liquids: Vec<ui.engine.ClipRect> = []
+     icons: Vec<ui.engine.IconAt>
+     surfaces: Vec<ui.engine.SurfaceAt> = []
+     tris: Vec<ui.engine.TriAt> = []
+@@ -907,7 +908,7 @@ pub struct Decl {
+ 
+ /// Node `node` shows uploaded image `image`, stretched over its rect.
+ @derive(Eq, Copy)
+-pub struct ImageAt { node: u32, image: ui.ImageId }
++pub struct ImageAt { node: u32, image: ui.ImageId, first: u32 = 0, slots: u32 = 0 }
+ 
+ /// Node `node` carries shared tag `tag`: the node that takes the tag next grows out of its rect.
+ @derive(Eq, Copy)
+@@ -1065,6 +1066,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
+     d.canvas_clip.clear()
+     d.drift.clear()
+     d.images.clear()
++    d.liquids.clear()
+     d.icons.clear()
+     d.surfaces.clear()
+     d.tris.clear()
+diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
+index bbcbc50..b39793a 100644
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -2847,6 +2847,16 @@ pub fn View.image_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, imag
+     v.decl.images.push(ui.engine.ImageAt { node, image })
+ }
+ 
++/// One still body of liquid, clipped to its box. Up to 48 strokes and one drop.
++pub fn View.liquid<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, body: ui.canvas.Liquid) {
++    v.liquid_styled(key, size, body, ui.StyleId.none())
++}
++
++pub fn View.liquid_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, body: ui.canvas.Liquid, style: ui.StyleId) {
++    let (node, _) = ui.canvas_begin_styled(mut v, key, size, style)
++    if !v.is_probe { v.decl.liquid(node, body) }
++}
++
+ /// A native subview placeholder slot (`WKWebView`, `NSView`, etc.) sized like a leaf. Phase 3
+ /// resolves its rect, corner radii, clip, visibility, and overlay layer into `Shown.surfaces`
+ /// and emits accessibility role `Role.Embed`.

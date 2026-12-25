@@ -1,0 +1,116 @@
+/// Bloodia on macOS. Chromium drives the main run loop, and everything here runs on the main thread except `on_write`.
+///
+/// The bridge calls in through the four functions below. It never does so inside one of the engine's calls, except to ask
+/// about a key: what the engine reports waits in the bridge until the next turn.
+namespace mac
+
+extern service Mac {
+    @c_symbol("bloodia_step") fn step() -> std.ffi.CFn<fn(u64, bool) -> u64>
+    @c_symbol("bloodia_key") fn key() -> std.ffi.CFn<fn(u64, u64, u32, u32, u32) -> bool>
+    @c_symbol("bloodia_header") fn header() -> std.ffi.CFn<fn(u64, u64) -> bool>
+    @c_symbol("bloodia_write") fn write() -> std.ffi.CFn<fn(u64) -> u64>
+    fn run(
+        step: std.ffi.CFn<fn(u64, bool) -> u64>, key: std.ffi.CFn<fn(u64, u64, u32, u32, u32) -> bool>
+        header: std.ffi.CFn<fn(u64, u64) -> bool>, write: std.ffi.CFn<fn(u64) -> u64>
+        root: [u8]
+    ) -> i32 = "bloodia_run"
+    fn next(mut into: Notice) -> bool = "bloodia_next"
+    fn take(mut into: [u8]) = "bloodia_take"
+    fn quit() = "bloodia_quit"
+    /// How the system looks, as `look_of` reads it. Changes come as notices from then on.
+    fn look() -> u32 = "bloodia_look"
+    /// The folder in the app bundle that holds `look/`.
+    fn resources() -> std.ffi.CStr = "bloodia_resources"
+    fn wake_after(ms: u64) = "bloodia_wake_after"
+    /// Has `on_write` run on another thread, one box at a time and in order.
+    fn save(writes: u64) = "bloodia_save"
+    /// A box of writes that failed, or 0. With `wait` it lets the ones under way finish first.
+    fn unsaved(wait: bool) -> u64 = "bloodia_unsaved"
+    fn open_window(host: u64, window: u64) -> bool = "bloodia_open_window"
+    fn window_shown(window: u64) = "bloodia_window_shown"
+    fn exposed(window: u64) -> bool = "bloodia_exposed"
+    fn close_window(window: u64) = "bloodia_close_window"
+    fn place(window: u64, x: f32, y: f32, width: f32, height: f32) = "bloodia_place"
+    /// Where the three window buttons go. An empty box hides them.
+    fn buttons(window: u64, x: f32, y: f32, width: f32, height: f32) = "bloodia_buttons"
+    fn cover(window: u64, boxes: [f32]) = "bloodia_cover"
+    fn focus_window(window: u64) = "bloodia_focus_window"
+    fn open_page(page: u64, window: u64, profile: [u8], url: [u8], like: u64, adopt: u64) = "bloodia_open_page"
+    fn load(page: u64, url: [u8]) = "bloodia_load"
+    /// What every page shows before its first frame, as `0xRRGGBB`.
+    fn page_color(rgb: u32) = "bloodia_page_color"
+    fn mute(page: u64, muted: bool) = "bloodia_mute"
+    fn show(page: u64) = "bloodia_show"
+    fn hide(page: u64) = "bloodia_hide"
+    fn close_page(page: u64) = "bloodia_close_page"
+    fn ask_to_close(page: u64) = "bloodia_ask_to_close"
+    fn refuse(offer: u64) = "bloodia_refuse"
+    /// The answer is a notice with the same `number`.
+    fn stored_icon(number: u64, profile: [u8], url: [u8]) = "bloodia_stored_icon"
+    fn focus(page: u64) = "bloodia_focus"
+    fn back(page: u64) = "bloodia_back"
+    fn forward(page: u64) = "bloodia_forward"
+    fn reload(page: u64, fresh: bool) = "bloodia_reload"
+    fn stop(page: u64) = "bloodia_stop"
+}
+
+pub fn main() -> u8 {
+    provide { Mac, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let given = std.sys.Env.var("ARDIA_DATA_DIR")
+        let .Some(root) = if given.is_some() { given } else { store.root_folder(true) } else {
+            std.sys.Stdio.eprintln("bloodia: the system does not say where home is")
+            return 1
+        }
+        // The engine reads this when it opens a profile, and it opens the default one by itself.
+        let refused = try { store.refuse_all_downloads(root)?; true } catch { std.sys.IoError { .. } => false }
+        if !refused {
+            std.sys.Stdio.eprintln("bloodia: cannot refuse downloads in $root, so Bloodia does not start")
+            return 1
+        }
+        if Mac.run(Mac.step(), Mac.key(), Mac.header(), Mac.write(), std.bytes.of_str(root).view_of()) == 0 { 0 } else { 1 }
+    }
+}
+
+/// Starts the app for a `handle` of 0 and returns its handle, or 0 when it cannot start. Otherwise it is a turn, or with
+/// `stopping` the end.
+@c_fn("bloodia_step")
+priv fn on_step(handle: u64, stopping: bool) -> u64 {
+    provide { Mac, ui.WindowHost, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.Random.Live } {
+        if handle == 0 { return start() }
+        if stopping { stop(handle); return 0 }
+        turn(handle)
+        handle
+    }
+}
+
+/// Whether Bloodia uses this key. The engine asks with `ASKED`, as often as it likes. The other two act on the key, and a
+/// turn follows before the next one.
+@c_fn("bloodia_key")
+priv fn on_key(handle: u64, window: u64, code: u32, bits: u32, stage: u32) -> bool {
+    let chord = shortcut(code, bits)
+    let id = app.WindowId { n: window }
+    return std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        let take = if stage == LEFT_OVER { a.browser.takes_leftover_key(id, chord) } else { a.browser.takes_key(id, chord) }
+        if take && stage != ASKED { a.pressed.push(.KeyPressed { window: id, chord: chord.clone() }) }
+        take
+    }
+}
+
+/// The numbers of `bridge.h`.
+priv const ASKED: u32 = 0
+priv const LEFT_OVER: u32 = 2
+
+/// Whether the pointer is over no control, so that a press in the window's header drags the window.
+@c_fn("bloodia_header")
+priv fn on_header(handle: u64, window: u64) -> bool {
+    return std.hot.with_box<App, bool>(handle) { a =>
+        let .Some(w) = a.window_index(app.WindowId { n: window }) else { return false }
+        a.windows[w].scene.hovered().is_none()
+    }
+}
+
+/// Runs a box of writes and returns a box of those that failed, or 0.
+@c_fn("bloodia_write")
+priv fn on_write(writes: u64) -> u64 {
+    provide { std.sys.SystemFs } { write_all(writes) }
+}

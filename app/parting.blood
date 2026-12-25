@@ -1,0 +1,41 @@
+/// Closing a whole group. Each open page is asked first, because it may hold unsaved work, and may stay.
+namespace app
+
+/// A group that was closed, until its last tab is gone.
+struct Parting {
+    group: GroupId
+    /// The tabs that close together, in order. Some may be gone already, and some may stay.
+    tabs: Vec<TabId>
+}
+
+/// Closes the group's tabs. One with an open page goes when the engine says its page is gone. One whose person stays keeps
+/// its place in the group.
+fn Browser.close_group(mut b: Browser, group: GroupId) {
+    let tabs = b.model.group_tabs(group)
+    let asked: Vec<PageId> = []
+    let gone: Vec<TabId> = []
+    for id in tabs {
+        let page: Option<PageId> = if b.model.tab(id) is .Some(t) { t.page } else { .None }
+        if page is .Some(p) && b.is_open(p) { asked.push(p) } else { gone.push(id) }
+    }
+    if !gone.is_empty() { b.carry(b.model.close_in_group(group, gone, tabs, b.tick())) }
+    b.partings.retain { p => p.group != group }
+    if asked.is_empty() { return }
+    b.partings.push(Parting { group, tabs })
+    for page in asked { b.out.push(.AskToClose { page }) }
+}
+
+/// Closes the tab of a page that is gone with the rest of its group. False when the tab was not closed with one.
+fn Browser.part(mut b: Browser, page: PageId) -> bool {
+    let .Some(id) = b.model.tab_of_page(page) else { return false }
+    let group: Option<GroupId> = if b.model.tab(id) is .Some(t) { t.group } else { .None }
+    let .Some(p) = b.partings.find_index { p => group == .Some(p.group) && p.tabs.contains(id) } else { return false }
+    let (from, all) = (b.partings[p].group, b.partings[p].tabs.clone())
+    b.model.page_slept(page)
+    b.carry(b.model.close_in_group(from, [id], all, b.tick()))
+    if b.model.group_spot(from).is_none() { let _ = b.partings.try_remove(p) }
+    true
+}
+
+/// The person closes this tab by itself.
+fn Browser.leave_parting(mut b: Browser, id: TabId) { for p in mut b.partings { p.tabs.retain { t => t != id } } }

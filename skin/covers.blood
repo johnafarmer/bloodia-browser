@@ -1,0 +1,42 @@
+/// What of ours lies over a page, for the app to name as covers.
+namespace skin
+
+/// How wide the sidebar is as far as the page is concerned: a sidebar that is out for a moment moves nothing.
+fn WindowView.page_side(win: WindowView) -> f32 { if win.side_shown { win.side } else { 0.0 } }
+
+/// The boxes of the window that belong to us over the page, in a window `w` by `h`. None while the new tab page shows.
+pub fn covers(win: WindowView, w: f32, h: f32) -> Vec<ui.Rect> {
+    let list: Vec<ui.Rect> = []
+    if !(win.body is .Page) { return list }
+    let page = page_area(win.frame, w, h, win.page_side())
+    if win.peek && !win.side_shown { list.push(peek_box(win.frame, win.side, h)) }
+    if win.command is .Some(c) && !c.closing { list.push(if win.tints_page { page } else { matted(command_box(win, w, h)) }) }
+    if !win.notice.is_empty() { list.push(notice_box(page)) }
+    if win.menu is .Some(m) {
+        let at = menu_box(m, w, h)
+        if at.right() > page.x && at.bottom() > page.y { list.push(at) }
+    }
+    list
+}
+
+/// The sidebar out over the page, its edge line included.
+pub fn peek_box(frame: Frame, side: f32, h: f32) -> ui.Rect {
+    let top = top_of(frame)
+    ui.Rect.new(0.0, top, side + 1.0, h - top)
+}
+
+/// Where macOS's three window buttons belong, from the first one's left to the last one's right. They are part of the
+/// sidebar's header: with the sidebar hidden there is none, and the app hides them until it is out again.
+pub fn mac_buttons(win: WindowView) -> Option<ui.Rect> {
+    if win.frame == .Mac && (win.side_shown || win.peek) { .Some(ui.Rect.new(21.0, 22.0, 58.0, 12.0)) } else { .None }
+}
+
+const NOTICE_W: f32 = 300.0
+const NOTICE_H: f32 = 38.0
+
+/// A notice sits in the middle of the page's foot.
+pub fn notice_box(page: ui.Rect) -> ui.Rect {
+    let w = std.num.min(NOTICE_W, page.w - 16.0)
+    let up = std.num.min(24.0, page.h - NOTICE_H)
+    ui.Rect.new((page.x + (page.w - w) / 2.0).round(), page.bottom() - up - NOTICE_H, w, NOTICE_H)
+}

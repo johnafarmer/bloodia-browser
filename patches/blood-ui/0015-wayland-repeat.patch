@@ -1,0 +1,83 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index d6cf62d..9cecbe7 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -530,13 +530,16 @@ pub extern service NativeWindowHost {
+     /// xdg_toplevel, 0 while waiting, or -1 on failure. After that use wayland_dispatch.
+     fn wayland_ready(host: u64, mut surfaces: [u64]) -> i32 = "blood_ui_wayland_ready"
+     /// Dispatch pending events on our private queue. Before each press, ask the owner whether to
+-    /// queue it for ui (nonzero), passing context, Wayland time, key, modifiers and the XKB name.
++    /// queue it for ui (1), skip it (0), queue only repeats (2) or only the press (3).
++    /// Pass context, Wayland time, key, modifiers and the XKB name.
+     /// Report presses over the child in the same order, so the owner can move the keyboard.
+     fn wayland_dispatch(host: u64, context: u64,
+         filter: std.ffi.CFn<fn(u64, u32, u32, u32, std.ffi.CStr) -> i32>,
+         child_press: std.ffi.CFn<fn(u64) -> ()>) = "blood_ui_wayland_dispatch"
+     /// Cancel an unfinished compose sequence and key repeat when keyboard ownership changes.
+     fn wayland_reset_keys(host: u64) = "blood_ui_wayland_reset_keys"
++    /// Next key repeat on WindowHost.now_ns's clock, or zero if none.
++    fn wayland_repeat_at(host: u64) -> u64 = "blood_ui_wayland_repeat_at"
+     /// Give a borrowed wl_surface a subsurface role below this window, above the children it has. Coordinates are
+     /// surface-local. Returns 0 on failure, and with eight children.
+     fn wayland_child(host: u64, surface: u64, x: i32, y: i32) -> i32 = "blood_ui_wayland_child"
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index 23a2264..9f261e4 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -475,8 +475,9 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
+     uint32_t kc = key + 8u;
+     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+         wl_clip_set_serial(s, ser);
++        s->rep_active = false;
++        int route = 1;
+         if (s->wl_filter) {
+-            s->rep_active = false;
+             if (!s->xkb_st) return;
+             xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, kc);
+             if ((sym >= XKB_KEY_Shift_L && sym <= XKB_KEY_Hyper_R) ||
+@@ -484,9 +485,11 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
+             char name[64];
+             if (sym == XKB_KEY_ISO_Left_Tab) sym = XKB_KEY_Tab;
+             if (xkb_keysym_get_name(xkb_keysym_to_lower(sym), name, sizeof(name)) < 0) name[0] = 0;
+-            if (!s->wl_filter(s->wl_key_context, t, key, xkb_mods(s->xkb_st), name)) return;
++            route = s->wl_filter(s->wl_key_context, t, key, xkb_mods(s->xkb_st), name);
++            if (!route) return;
+         }
+-        key_down(s, kc);
++        if (route != 2) key_down(s, kc);
++        if (route == 3) return;
+         if (s->xkb_map && s->rep_rate > 0 && xkb_keymap_key_repeats(s->xkb_map, kc)) {
+             s->rep_active = true;
+             s->rep_key = kc;
+@@ -501,7 +504,9 @@ static void kbd_mods(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t dep,
+     LinuxShell *s = d;
+     if (s->no_key || (s->wl_queue && !s->focused)) return;
+     if (s->xkb_st) {
+-        xkb_state_update_mask(s->xkb_st, dep, lat, lock, 0, 0, grp);
++        enum xkb_state_component changed = xkb_state_update_mask(s->xkb_st, dep, lat, lock, 0, 0, grp);
++        if (changed & (XKB_STATE_MODS_EFFECTIVE | XKB_STATE_MODS_LOCKED | XKB_STATE_LAYOUT_EFFECTIVE))
++            s->rep_active = false;
+         ui_linux_push(s, (HostEvent){ .kind = EV_MODS, .mods = xkb_mods(s->xkb_st), .t_ns = mono_ns() });
+     }
+ }
+@@ -514,7 +519,7 @@ static void kbd_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t del
+     } else {
+         s->rep_rate = rate > 1000 ? 1000 : rate;
+     }
+-    s->rep_delay_ms = delay > 0 ? delay : 400;
++    s->rep_delay_ms = delay >= 0 ? delay : 400;
+ }
+ static const struct wl_keyboard_listener kbd_l = {
+     .keymap = kbd_keymap, .enter = kbd_enter, .leave = kbd_leave,
+@@ -1316,6 +1321,11 @@ void blood_ui_wayland_reset_keys(uint64_t host) {
+     compose_reset(s);
+ }
+ 
++uint64_t blood_ui_wayland_repeat_at(uint64_t host) {
++    BORROW_SHELL(s, host);
++    return s && s->wl_queue && s->rep_active ? s->rep_next_ns : 0;
++}
++
+ int32_t blood_ui_wayland_child(uint64_t host, uint64_t surface, int32_t x, int32_t y) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !s->wl_subcomp || !s->configured || s->wl_children == 8 || !surface) return 0;

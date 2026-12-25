@@ -1,0 +1,144 @@
+/// How well a text fits a page's address and title, by the rules of Ardia 0.2.53 (`crates/ardia-omnibox/src/suggest/`).
+/// Ported from Rust and changed. Apache-2.0, see NOTICE.
+namespace app
+
+/// The text as it is looked for: lowercase, without `http://` or `https://`.
+struct Query {
+    text: str
+    words: Vec<str>
+    /// The text after a dot and after a slash, where a part of an address starts. None if it has one of them itself.
+    parts: Vec<str>
+    /// One character fits too many places to count inside a word.
+    long: bool
+    /// Titles need slower folding for these.
+    beyond_ascii: bool
+}
+
+fn Query.new(typed: str) -> Query {
+    let text = std.text.lower(typed)
+    let words = text.split_whitespace()
+    let beyond_ascii = text.skip_bytes(0, { b => b < 0x80 }) < text.len()
+    let long = !text.is_empty() && std.text.decode_char(text, 0).len < text.len()
+    let parts: Vec<str> = if text.contains(".") || text.contains("/") { [] } else { [".$text", "/$text"] }
+    Query { text, words, parts, long, beyond_ascii }
+}
+
+/// 0 when the page does not fit. The start of the address counts 100, the start of a part of it 60, any other place 30.
+/// The start of the title adds 40, any other place 20. Several words may also fit one by one, for less.
+fn Query.fit(q: Query, url: str, title: str) -> f64 {
+    // The search below ignores the case of ASCII letters alone.
+    if q.beyond_ascii { q.fit_folded(url, std.text.lower(title)) } else { q.fit_folded(url, title) }
+}
+
+priv fn Query.fit_folded(q: Query, url: str, title: str) -> f64 {
+    if q.words.len() == 1 { q.fit_word(short_address(url), title) } else { q.fit_words(short_address(url), title) }
+}
+
+priv fn Query.fit_word(q: Query, address: str, title: str) -> f64 {
+    let fit: f64 = 0.0
+    if find(address, q.text, 0) is .Some(at) {
+        if at == 0 { fit = 100.0 } else if q.starts_a_part(address) { fit = 60.0 } else if q.long { fit = 30.0 }
+    }
+    if find(title, q.text, 0) is .Some(at) {
+        if at == 0 { fit += 40.0 } else if q.long || starts_a_word(title, q.text, at) { fit += 20.0 }
+    }
+    fit
+}
+
+priv fn Query.fit_words(q: Query, address: str, title: str) -> f64 {
+    if find(title, q.text, 0) is .Some(at) { return if at == 0 { 40.0 } else { 20.0 } }
+    let fit: f64 = 0.0
+    for word in q.words {
+        let (in_title, in_address) = (find(title, word, 0), find(address, word, 0))
+        if in_title is .None && in_address is .None { return 0.0 }
+        if in_title is .Some(at) && starts_a_word(title, word, at) { fit += 15.0 }
+        else if in_address is .Some(at) && starts_a_word(address, word, at) { fit += 10.0 }
+        else if word.len() >= 3 { fit += 5.0 }
+        else { return 0.0 }
+    }
+    fit
+}
+
+priv fn find(text: str, wanted: str, from: u64) -> Option<u64> { (try std.text.find_fold_from(text, wanted, from)).ok() }
+
+priv fn is_word_byte(b: u8) -> bool { std.text.is_ascii_lower(std.text.ascii_lower(b)) || (b >= '0' && b <= '9') }
+
+/// Whether `word`, first seen at `first`, stands at the start of a word anywhere. A word with other than ASCII letters
+/// and digits has no known start.
+priv fn starts_a_word(text: str, word: str, first: u64) -> bool {
+    if word.skip_bytes(0, { b => is_word_byte(b) }) < word.len() { return false }
+    let bytes: [u8] = text
+    let at = first
+    loop {
+        if at == 0 || !is_word_byte(bytes[at - 1]) { return true }
+        if find(text, word, at + 1) is .Some(next) { at = next } else { return false }
+    }
+}
+
+priv fn Query.starts_a_part(q: Query, address: str) -> bool {
+    for part in q.parts { if find(address, part, 0) is .Some(_) { return true } }
+    false
+}
+
+/// The address as it is matched and completed: without scheme, `www.` and a last slash.
+priv fn short_address(url: str) -> view str {
+    let start = after_web_scheme(url)
+    if start > 0 && starts_with_fold(url[start..], "www.") { start += 4 }
+    let end = if url.ends_with("/") && has_no_query(url) { url.len() - 1 } else { url.len() }
+    url[start..std.num.max(start, end)]
+}
+
+priv fn has_no_query(url: str) -> bool { url.skip_bytes(0, { b => b != '?' && b != '#' }) == url.len() }
+
+/// Whether the text is the whole address of this page, or its host.
+fn Query.names(q: Query, url: str) -> bool {
+    let address: view str = short_address(url)
+    let end = host_end(address)
+    (q.text.len() == end || q.text.len() == address.len()) && starts_with_fold(address, q.text)
+}
+
+/// Whether the text is the start of this page's host or, once it has a slash, of its address.
+fn Query.completes(q: Query, url: str) -> bool {
+    let address: view str = short_address(url)
+    if !starts_with_fold(address, q.text) { return false }
+    q.text.len() <= host_end(address) || (q.text.contains("/") && has_no_query(url))
+}
+
+/// The completed text and the address it opens: the site for a host, or else the page.
+fn Query.complete(q: Query, url: str) -> (str, str) {
+    let address: view str = short_address(url)
+    let end = host_end(address)
+    if q.text.len() > end { return (address.to_owned(), url.clone()) }
+    let host: view str = address[0..end]
+    let site: view str = origin(url)
+    (host.to_owned(), "$site/")
+}
+
+/// The scheme, host and port of a web address.
+fn origin(url: str) -> view str {
+    let start = after_web_scheme(url)
+    if start == 0 { url[0..0] } else { url[0..start + host_end(url[start..])] }
+}
+
+/// Whether the address is a whole site and no page in it.
+fn is_site(url: str) -> bool { url.len() == origin(url).len() + 1 }
+
+/// What two addresses of one page have in common: all but a last slash and the place in the page after `#`. A `#/` or
+/// `#!/` is a page of its own, as some web apps use it.
+fn page_key(url: str) -> view str {
+    let bytes: [u8] = url
+    let hash = std.bytes.find_byte(bytes, 0, bytes.len, '#')
+    let end = if url[hash..].starts_with("#/") || url[hash..].starts_with("#!/") { url.len() } else { hash }
+    if end > 0 && url.byte(end - 1) == '/' { end -= 1 }
+    url[0..end]
+}
+
+/// The address as the engine writes it in the history: scheme and host in lowercase, and a slash after a bare host.
+fn normal(url: str) -> str {
+    let start: view str = origin(url)
+    if start.is_empty() { return url.clone() }
+    let out = std.text.lower(start)
+    if start.len() == url.len() || url.byte(start.len()) != '/' { out.push("/") }
+    out.push(url[start.len()..])
+    out
+}

@@ -1,0 +1,144 @@
+namespace skin.gallery
+
+/// `gallery OUT [NAME]`, from the top of the repo: writes OUT/NAME.png for every scene, or the one named.
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln("Use: gallery OUT [NAME]")
+            return 2
+        }
+        let only = if args.len() > 1 { args[1].clone() } else { "" }
+        try { draw_all(args[0], only)? } catch {
+            skin.pictures.Missing { path } => {
+                std.sys.Stdio.eprintln("Cannot read $path")
+                return 1
+            }
+        }
+    }
+}
+
+/// How many scenes could not be drawn.
+priv fn draw_all(out: str, only: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } fails { skin.pictures.Missing } {
+    let failed: u8 = 0
+    let none: [ui.ImageId; 23] = [ui.ImageId.none(); 23]
+    for i in 0..scenes(none).len() {
+        // A window's images are its own, so the scene is made again with this window's.
+        let sized = scenes(none)
+        if !only.is_empty() && sized[i].name != only { continue }
+        let sh = ui.Window.open(sized[i].w, sized[i].h, "gallery", .Dark, .Headless)
+        if !sh.is_open() {
+            std.sys.Stdio.eprintln("No graphics driver")
+            return 1
+        }
+        let art = skin.pictures.load(mut sh, "look")?
+        if sized[i].bare { art = skin.Art { abbey_dark: ui.ImageId.none(), abbey_light: ui.ImageId.none(), ..art } }
+        let sites = site_icons(mut sh)?
+        let list = scenes(sites)
+        let scene = list.swap_remove(i) catch { NotFound { .. } => continue }
+        let _ = sh.set_theme(if scene.win.light { .Light } else { .Dark })
+        let name = scene.name.clone()
+        let done = picture(mut sh, move scene, art, "$out/$name.png")
+        if !done { failed += 1 }
+        std.sys.Stdio.eprintln("$name: ${if done { "ok" } else { "failed" }}")
+        sh.close()
+    }
+    failed
+}
+
+/// Cuts `sites.png`, a row of 32 point squares, into images.
+priv fn site_icons(mut sh: ui.Window) -> [ui.ImageId; 23] needs { ui.WindowHost, std.sys.Fs } fails { skin.pictures.Missing } {
+    let path = "skin/gallery/sites.png"
+    let ids: [ui.ImageId; 23] = [ui.ImageId.none(); 23]
+    try {
+        let strip = image.decode(std.sys.Fs.read(path)?, image.Caps.default())?
+        for i in 0..SITES {
+            let cell: Vec<u8> = []
+            for y in 0u64..32u64 {
+                let from = (y * strip.w.to_u64() + i * 32) * 4
+                for k in from..from + 128 { cell.push(strip.pixels[k]) }
+            }
+            ids[i] = sh.upload_image(cell.view_of(), 32, 32)
+        }
+    } catch { _ => fail skin.pictures.Missing { path } }
+    ids
+}
+
+priv fn paint(s: Shot, mut v: ui.View<skin.Act>) {
+    if s.scene.name == "liquid" { liquid(mut v, s.art); return }
+    let win = s.scene.win
+    if !s.scene.page {
+        skin.draw(win, s.art, mut v)
+        return
+    }
+    v.stack("desk", ui.Box { h: .Fill }) { mut v =>
+        let at = skin.page_area(win.frame, s.scene.w, s.scene.h, if win.side_shown { win.side } else { 0.0 })
+        // A blank page stands in for a web page.
+        spot(mut v, "page", at, .Some(ui.Color.srgb(255, 255, 255, 1.0))) { mut _v => }
+        // A system dims a page by its color numbers. This picture blends light, so the rest of the dimming is here.
+        if win.command is .Some(c) && !c.closing && win.tints_page { spot(mut v, "dim", at, .Some(ui.Color.srgb(0, 0, 0, 0.56))) { mut _v => } }
+        v.stack("window-of", ui.Box { h: .Fill }) { mut v => skin.draw(win, s.art, mut v) }
+        // macOS draws these itself.
+        if skin.mac_buttons(win) is .Some(b) {
+            for i in 0..3 {
+                let color = [ui.Color.srgb(255, 95, 87, 1.0), ui.Color.srgb(254, 188, 46, 1.0), ui.Color.srgb(40, 200, 64, 1.0)][i]
+                spot(mut v, "light-$i", ui.Rect.new(b.x + i.to_f32() * 23.0, b.y, 12.0, 12.0), .Some(color)) { mut _v => }
+            }
+        }
+    }
+}
+
+fn spot(mut v: ui.View<skin.Act>, key: str, at: ui.Rect, color: Option<ui.Color>, body: |mut ui.View<skin.Act>| -> ()) {
+    v.col(key, ui.Box { w: .Fixed { pt: at.right() }, h: .Fixed { pt: at.bottom() }, align: .End, justify: .End }) { mut v =>
+        let style = v.style(ui.Style { bg: color, clip_children: true, radius: if at.w == 12.0 { 6.0 } else { 0.0 } })
+        v.stack("in", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style }) { mut v => body(mut v) }
+    }
+}
+
+priv fn ignore(mut _s: Shot, move _act: skin.Act, move cmds: ui.Cmds<skin.Act>) -> ui.Cmds<skin.Act> { move cmds }
+
+struct Shot { pub scene: Scene, pub art: skin.Art }
+
+/// Draws one scene as a window would, pointer and keys included, and saves what the graphics driver made.
+priv fn picture(mut sh: ui.Window, move scene: Scene, art: skin.Art, path: str) -> bool needs { ui.WindowHost } {
+    let w = ui.Scene.open<skin.Act>(1024, scene.w, scene.h)
+    let over = scene.over
+    let tabs = scene.tabs
+    let typing = scene.typing
+    let closing = scene.closing
+    let window = if !scene.page { ui.key("window") } else { ui.key("desk").child("window-of").child("window") }
+    if scene.win.command is .Some(c) {
+        let field = c.field.clone()
+        skin.measure_typed(mut field, sh)
+        scene.win.command = .Some(skin.CommandView { field: move field, rows: c.rows.clone(), selected: c.selected })
+    }
+    let shot = Shot { scene: move scene, art }
+    show(mut sh, mut w, shot)
+    if over is .Some(at) {
+        w.input_with(mut shot, .Move { x: at.0, y: at.1 }, paint, ignore)
+        show(mut sh, mut w, shot)
+    }
+    for _ in 0..tabs { w.input_with(mut shot, .Key { key: .Tab }, paint, ignore) }
+    if typing {
+        // With a page under it the window is one step further down than `command_field` says.
+        let bar = window.child("command").child("in").child("panel").child("in").child("typed").child("in").child("field")
+        let line = if shot.scene.win.command is .Some(_) { bar } else { window.child("address").child("in").child("field") }
+        w.input_with(mut shot, .Focus { id: line }, paint, ignore)
+    }
+    if tabs > 0 || typing { show(mut sh, mut w, shot) }
+    if closing > 0 {
+        w.input_with(mut shot, .Tick { now_ns: 1_000_000_000 }, paint, ignore)
+        show(mut sh, mut w, shot)
+        if shot.scene.win.command is .Some(c) { shot.scene.win.command = .Some(skin.CommandView { field: c.field.clone(), rows: c.rows.clone(), closing: true }) }
+        w.invalidate()
+        show(mut sh, mut w, shot)
+        w.input_with(mut shot, .Tick { now_ns: 1_000_000_000 + closing * 1_000_000 }, paint, ignore)
+        show(mut sh, mut w, shot)
+    }
+    sh.screenshot(path)
+}
+
+priv fn show(mut sh: ui.Window, mut w: ui.Scene<skin.Act>, shot: Shot) needs { ui.WindowHost } {
+    let kind = w.step_host_with(shot, mut sh, paint)
+    let _ = sh.present_offscreen(mut w, kind, false)
+}

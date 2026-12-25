@@ -1,0 +1,107 @@
+/// What the engine reports, turned into the browser's events.
+namespace linux
+
+/// Keeps the news for the next turn. Only a page's end can not wait: the engine destroys its surface next.
+fn hear(handle: u64, topic: str, json: str) needs { Live } {
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.news.push((topic.clone(), json.clone())) }
+    if topic == "tab" { if closed_page(json) is .Some(page) { drop_surface(handle, page) } }
+    wake(handle)
+}
+
+priv fn closed_page(json: str) -> Option<app.PageId> {
+    // Most news is not this, and is read once, later.
+    if !json.contains("\"windowClose\"") { return .None }
+    let at = std.json.Cursor.new(json)
+    try { if at.str_or("name", "")? == "windowClose" { page_of_key(at.str_or("key", "")?) } else { .None } } catch { std.json.Bad { .. } => .None }
+}
+
+/// `json` comes from the engine and holds text from web pages. News that does not read as expected is dropped.
+fn engine_event(handle: u64, topic: str, json: str) needs { Live } {
+    try {
+        let at = std.json.Cursor.new(json)
+        match topic {
+            "tab" => {
+                let .Some(page) = page_of_key(at.str_or("key", "")?) else { return }
+                page_event(handle, page, at.str_or("name", "")?, at.field("data")?)?
+            }
+            "tab.opened" => handle_events(handle, [offer(at)?])
+            "bridge" => bridge_event(handle, at.str_or("event", "")?, at)?
+            "engine" => refuse_download(handle, at)?
+            _ => {}
+        }
+    } catch { std.json.Bad { .. } => std.sys.Stdio.eprintln("bloodia: could not read news of $topic") }
+}
+
+priv fn offer(at: std.json.Cursor) -> app.Event fails { std.json.Bad } {
+    .PageOffered {
+        opener: page_of_key(at.opt_str("opener")? ?? ""), adopt: at.str_or("adopt", "")?, url: at.str_or("url", "")?
+        background: !at.bool_or("foreground", true)?
+    }
+}
+
+priv fn page_event(handle: u64, page: app.PageId, name: str, data: std.json.Cursor) needs { Live } fails { std.json.Bad } {
+    let news: Vec<app.PageChange> = match name {
+        "navigation" => navigated(handle, page, data)?
+        "favicon" => [.Icon { address: data.str_or("url", "")? }]
+        "media" => [.Sound { playing: data.bool_or("audible", false)? }]
+        "crashed" => [.Crashed]
+        "loadError" => {
+            std.hot.with_box_mut<App, ()>(handle) { mut a => if a.page_index(page) is .Some(p) { a.pages[p].failed = true } }
+            return
+        }
+        "fullscreen" => {
+            if data.bool_or("fullscreen", false)? { leave_full_screen(handle, page) }
+            return
+        }
+        "downloadNavigation" => {
+            // The engine has refused the file already, and says nothing more about it.
+            handle_events(handle, [app.Event.Refused { page: .Some(page), wish: .Download }])
+            return
+        }
+        "windowClose" => {
+            forget(handle, page)
+            handle_events(handle, [app.Event.PageClosed { page }])
+            return
+        }
+        _ => return
+    }
+    handle_events(handle, [app.Event.PageChanged { page, change: c.clone() } for c in news])
+}
+
+/// The engine repeats all of this whenever any of it changes. The address goes first: it decides what a title names.
+priv fn navigated(handle: u64, page: app.PageId, data: std.json.Cursor) -> Vec<app.PageChange> needs { Live } fails { std.json.Bad } {
+    let url = data.str_or("committedUrl", "")?
+    let documents = data.i64_or("documentCount", 0)?
+    let loading = data.bool_or("isLoading", false)?
+    let commit = std.hot.with_box_mut<App, Option<bool>>(handle) { mut a =>
+        let .Some(p) = a.page_index(page) else { return .None }
+        if documents != a.pages[p].documents {
+            a.pages[p].documents = documents
+            a.pages[p].failed = false
+        }
+        let now = Option.Some((url.clone(), documents, a.pages[p].failed))
+        if url.is_empty() || a.pages[p].told == now { return .None }
+        a.pages[p].told = move now
+        .Some(a.pages[p].failed)
+    }
+    if !url.is_empty() && !loading { first_document(handle, page) }
+    let news: Vec<app.PageChange> = []
+    if commit is .Some(failed) { news.push(.Committed { url, failed }) }
+    news.push(.Titled { title: data.str_or("title", "")? })
+    news.push(.Loading { loading })
+    news.push(.CanGo { back: data.bool_or("canGoBack", false)?, forward: data.bool_or("canGoForward", false)? })
+    news
+}
+
+priv fn bridge_event(handle: u64, event: str, at: std.json.Cursor) needs { Live } fails { std.json.Bad } {
+    match event {
+        "activation" => if page_of_key(at.str_or("key", "")?) is .Some(page) {
+            handle_events(handle, [app.Event.PageWanted { page }])
+            close_prompt(handle, page)
+        }
+        "willShutDown" => handle_events(handle, [app.Event.Quitting])
+        "quitCancelled" => handle_events(handle, [app.Event.QuitCancelled])
+        "extensionInstallPrompt" => refuse_extension(handle, at.field("prompt")?.str_or("requestId", "")?)
+        _ => {}
+    }
+}

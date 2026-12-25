@@ -1,0 +1,63 @@
+Bloodia
+Copyright 2026 The Bloodia authors
+
+Bloodia is licensed under the GNU General Public License, version 3 (see LICENSE). It comes with ABSOLUTELY NO WARRANTY;
+see sections 15 and 16 of LICENSE. The parts below come from others and keep their own licenses. The license texts are in
+docs/licenses/ unless another place is named.
+
+Bloodia is an independent project. It is not made or endorsed by Ardia, by Anomaly or by anyone else named here.
+
+- Ardia, copyright 2026 Mantra Patel, https://github.com/ardia-browser/ardia
+  Ardia's own source files are licensed under the Apache License 2.0 (docs/licenses/Apache-2.0.txt). Its notice at v0.2.53
+  is in docs/licenses/Ardia-NOTICE.txt; most of what that lists is not in Bloodia.
+  What Bloodia takes from Ardia v0.2.53, and how it was changed:
+  - app/commands.blood, app/address.blood, app/fit.blood, app/suggest.blood and app/bar_keys.blood are ported from its Rust
+    source, rewritten in Blood and cut down to what Bloodia has.
+  - The rules for tabs, groups, pins and reopening in app/ follow its crates/ardia-state, written anew in Blood.
+  - The C interface in engine/ and linux/ and the Objective-C declarations in mac/ follow its headers and documentation,
+    cut down to the calls Bloodia uses.
+  Ardia as distributed, with its Chromium engine, is licensed under the GPL-3.0, because the engine is built with Helium's
+  patches. Bloodia's tools download that engine. This repository does not hold it, and Bloodia does not change it.
+
+- The Public Suffix List, https://publicsuffix.org, Mozilla Public License 2.0 (docs/licenses/MPL-2.0.txt)
+  app/endings.blood holds its top-level names, taken from Ardia v0.2.53's packages/core/src/tlds.ts and put in Blood. That
+  file stays under the MPL-2.0.
+
+- Blood and its `ui` package, copyright (c) 2026 Anomaly, https://github.com/anomalyco/blood, MIT License (below)
+  patches/blood-ui/ changes files of `ui` at v0.0.22, and those changes contain lines of the original. Blood's compiler
+  and packages are downloaded, not held here.
+
+- The pictures in look/assets/ all come from one picture made with OpenAI's image tool on December 23, 2026:
+  engraving-dark.jpg, and engraving-light.webp, moon.png and abbey-window.jpg made from it. "Engraving" names its style.
+  Its references for style and layout were wallpapers of Bellerophon, a theme for Omarchy, copyright (c) 2026
+  Ahmed Al Ali, https://github.com/janooh37-hue/omarchy-bellerophon-theme, MIT License (below).
+
+- Lucide, copyright (c) 2026 Lucide Icons and Contributors, https://lucide.dev, ISC License. Some of its icons come from
+  Feather, copyright (c) 2013-present Cole Bemis, MIT License. Both texts are in docs/licenses/Lucide.txt.
+  skin/icons.blood holds the paths of the icons the window uses, and skin/gallery/sites.png has drawings of others.
+
+- Libertinus Sans, copyright 2025 The Libertinus Sans Project Authors, https://github.com/googlefonts/libertinus,
+  SIL Open Font License 1.1, unchanged in look/fonts/ with its license, look/fonts/OFL.txt.
+
+- wgpu-native, https://github.com/gfx-rs/wgpu-native, MIT or Apache-2.0, is downloaded for Linux builds to draw `ui`. It is
+  not held here.
+
+The MIT License, for Blood, copyright (c) 2026 Anomaly, and for Bellerophon, copyright (c) 2026 Ahmed Al Ali:
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.

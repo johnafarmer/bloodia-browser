@@ -1,0 +1,716 @@
+diff --git a/pkg/ui/linux/text_fallback.h b/pkg/ui/linux/text_fallback.h
+new file mode 100644
+index 0000000..0bb7760
+--- /dev/null
++++ b/pkg/ui/linux/text_fallback.h
+@@ -0,0 +1,133 @@
++// The faces that stand in for characters an app's own face lacks (pkg/ui/linux/text_fallback.h):
++// Fontconfig's list for this system, in its order of preference. text_linux.c draws with them and
++// wgpu_linux.c measures with them, each through its own copy of this state, so both pick the same.
++#pragma once
++#include <pthread.h>
++#include <fontconfig/fontconfig.h>
++#include <ft2build.h>
++#include FT_FREETYPE_H
++#include <hb.h>
++#include "../ui_ime.h"
++
++#define UI_FALLBACK_CACHE 1024u
++#define UI_FALLBACK_NONE  UINT32_MAX
++
++typedef struct { uint32_t cp, face; } UiFallbackPick;
++
++static pthread_mutex_t g_ui_fallback_mu = PTHREAD_MUTEX_INITIALIZER;
++static bool            g_ui_fallback_ready;
++// Kept for the life of the process: a face's number is its place here.
++static FcFontSet      *g_ui_fallback_set;
++// Direct-mapped by character. Character 0 marks an empty place.
++static UiFallbackPick  g_ui_fallback_picks[UI_FALLBACK_CACHE];
++
++// The first face on the list that has character cp, or UI_FALLBACK_NONE when the system has none.
++static inline uint32_t ui_fallback_face(uint32_t cp) {
++    if (cp == 0u) return UI_FALLBACK_NONE;
++    pthread_mutex_lock(&g_ui_fallback_mu);
++    if (!g_ui_fallback_ready) {
++        g_ui_fallback_ready = true;
++        FcPattern *pat = FcPatternCreate();
++        if (pat) {
++            FcPatternAddString(pat, FC_FAMILY, (const FcChar8 *)"sans-serif");
++            FcPatternAddInteger(pat, FC_WEIGHT, FC_WEIGHT_REGULAR);
++            FcConfigSubstitute(NULL, pat, FcMatchPattern);
++            FcDefaultSubstitute(pat);
++            FcResult res = FcResultNoMatch;
++            // Trimmed: a face that adds no character to those before it is left out.
++            g_ui_fallback_set = FcFontSort(NULL, pat, FcTrue, NULL, &res);
++            FcPatternDestroy(pat);
++        }
++    }
++    UiFallbackPick *pick = &g_ui_fallback_picks[(cp * 0x9E3779B1u) >> 22];
++    if (pick->cp != cp) {
++        *pick = (UiFallbackPick){ .cp = cp, .face = UI_FALLBACK_NONE };
++        for (int i = 0; g_ui_fallback_set && i < g_ui_fallback_set->nfont; i++) {
++            FcPattern *p = g_ui_fallback_set->fonts[i];
++            FcCharSet *has = NULL;
++            FcBool outline = FcFalse, color = FcFalse;
++            // The atlas holds coverage alone, so bitmaps and colours have nothing to give it.
++            if (FcPatternGetBool(p, FC_OUTLINE, 0, &outline) != FcResultMatch || !outline) continue;
++            if (FcPatternGetBool(p, FC_COLOR, 0, &color) == FcResultMatch && color) continue;
++            if (FcPatternGetCharSet(p, FC_CHARSET, 0, &has) == FcResultMatch && FcCharSetHasChar(has, cp)) {
++                pick->face = (uint32_t)i;
++                break;
++            }
++        }
++    }
++    uint32_t face = pick->face;
++    pthread_mutex_unlock(&g_ui_fallback_mu);
++    return face;
++}
++
++// Where a face that ui_fallback_face answered lives. The path stays valid.
++static inline const char *ui_fallback_file(uint32_t face, int *index) {
++    FcChar8 *file = NULL;
++    FcPattern *p = g_ui_fallback_set->fonts[face];
++    if (FcPatternGetString(p, FC_FILE, 0, &file) != FcResultMatch) return NULL;
++    if (FcPatternGetInteger(p, FC_INDEX, 0, index) != FcResultMatch) *index = 0;
++    // The high half names an instance of a variable face, and 0x8000 there stands for all of them.
++    if ((*index >> 16) == 0x8000) *index &= 0xFFFF;
++    return (const char *)file;
++}
++
++// Characters that change their neighbours and draw nothing themselves.
++static inline bool ui_fallback_invisible(uint32_t cp) {
++    return (cp >= 0x200Bu && cp <= 0x200Fu) || (cp >= 0x2060u && cp <= 0x206Fu) ||
++           (cp >= 0xFE00u && cp <= 0xFE0Fu) || (cp >= 0xE0000u && cp <= 0xE0FFFu);
++}
++
++// Glyphs [g0, g1) of a shaped run, made from bytes [b0, b1), that one other face can draw.
++typedef struct {
++    uint32_t g0, g1, b0, b1, face;
++} UiFallbackSpan;
++
++// The next such glyphs at or after 'at' in a run shaped with 'f'. A cluster goes to the other face
++// whole, and neighbours with the same face go together, so that their letters join.
++static inline bool ui_fallback_next(
++    hb_font_t *f, const hb_glyph_info_t *info, uint32_t n, bool backward,
++    const uint8_t *s, uint32_t len, uint32_t at, UiFallbackSpan *out
++) {
++    *out = (UiFallbackSpan){ .face = UI_FALLBACK_NONE };
++    while (at < n) {
++        uint32_t end = at, cluster = info[at].cluster;
++        bool missing = false;
++        for (; end < n && info[end].cluster == cluster; end++) missing |= info[end].codepoint == 0u;
++        uint32_t face = UI_FALLBACK_NONE, b1 = len;
++        if (missing) {
++            // Clusters run up the text, or down it when the run reads right to left.
++            if (backward) { if (at > 0u) b1 = info[at - 1u].cluster; }
++            else if (end < n) b1 = info[end].cluster;
++            for (uint32_t b = cluster; b < b1; ) {
++                uint32_t cp = ui_utf8_scalar_at(s, len, b);
++                hb_codepoint_t gid = 0;
++                if (!ui_fallback_invisible(cp) && !hb_font_get_nominal_glyph(f, cp, &gid)) {
++                    face = ui_fallback_face(cp);
++                    break;
++                }
++                do b++; while (b < b1 && (s[b] & 0xC0u) == 0x80u);
++            }
++        }
++        if (out->face != UI_FALLBACK_NONE && face != out->face) return true;
++        if (face != UI_FALLBACK_NONE) {
++            if (out->face == UI_FALLBACK_NONE) *out = (UiFallbackSpan){ .g0 = at, .b0 = cluster, .b1 = b1, .face = face };
++            if (cluster < out->b0) out->b0 = cluster;
++            if (b1 > out->b1) out->b1 = b1;
++            out->g1 = end;
++        }
++        at = end;
++    }
++    return out->face != UI_FALLBACK_NONE;
++}
++
++// Shapes a span's bytes with its own face into buf. Clusters stay places in 's'.
++static inline void ui_fallback_shape(hb_font_t *f, hb_buffer_t *buf, bool backward, const uint8_t *s, uint32_t len, const UiFallbackSpan *span) {
++    hb_buffer_clear_contents(buf);
++    hb_buffer_add_utf8(buf, (const char *)s, (int)len, span->b0, (int)(span->b1 - span->b0));
++    hb_buffer_guess_segment_properties(buf);
++    // Signs that belong to no script follow the run they stand in.
++    if (hb_buffer_get_script(buf) == HB_SCRIPT_INVALID) {
++        hb_buffer_set_direction(buf, backward ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
++    }
++    hb_shape(f, buf, NULL, 0);
++}
+diff --git a/pkg/ui/linux/text_linux.c b/pkg/ui/linux/text_linux.c
+index 2ba0579..9877766 100644
+--- a/pkg/ui/linux/text_linux.c
++++ b/pkg/ui/linux/text_linux.c
+@@ -22,6 +22,7 @@ UI_LINUX_DEP_LIB("freetype");
+ #include FT_TRUETYPE_TABLES_H
+ #include <hb.h>
+ #include <hb-ft.h>
++#include "text_fallback.h"
+ 
+ #define FONT_CACHE   96u
+ // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
+@@ -38,7 +39,7 @@ _Static_assert(SHAPE_CACHE_MAX_GLYPHS <= SHAPE_CAP, "SHAPE_CACHE_MAX_GLYPHS must
+ #define MAX_LINES    64u
+ #define PATH_CAP     1024u
+ #define GLYPH_MAX_PX 256u
+-// The fallback face takes the slot after the last registrable one.
++// The faces for characters a run's own face lacks (text_fallback.h) take the slots after the last registrable one.
+ #define FALLBACK_SLOT UI_FACE_SLOTS
+ 
+ // Where a face slot's glyphs come from: a font file and the face inside it.
+@@ -68,21 +69,20 @@ typedef struct {
+     bool     used;
+ } GlyphEntry;
+ 
+-// One shaped glyph: its id in its face (the fallback face when fb), its advance and offsets in pixels.
++// One shaped glyph: its id in its face (a fallback slot, or 0 for the run's own), its advance and offsets in pixels.
+ typedef struct {
+     uint32_t gid;
+     uint32_t cluster;
+     float    adv, dx, dy;
+-    bool     fb;
++    uint32_t slot;
+ } Shaped;
+ 
+-// One cached shaped run: keyed by (font_key, fb_key, byte_len, bytes[0..byte_len]).
++// One cached shaped run: keyed by (font_key, byte_len, bytes[0..byte_len]).
+ // `buf` holds a single allocation: `glyph_count` `Shaped` records followed by `byte_len` UTF-8 bytes.
+ typedef struct {
+     uint64_t hash;
+     uint64_t last_use;
+     uint32_t font_key;
+-    uint32_t fb_key;
+     uint32_t byte_len;
+     uint32_t glyph_count;
+     float    width_px;
+@@ -102,8 +102,9 @@ struct UiText {
+     FT_Library   ft;
+     float        scale;
+     FaceFile     faces[UI_FACE_SLOTS];
+-    FaceFile     fallback;
+     SizedFont    fonts[FONT_CACHE];
++    // The font of the run being drawn, which making others must not evict.
++    SizedFont   *run_font;
+     uint64_t     clock;
+     GlyphEntry   glyphs[GLYPH_CAP];
+     uint8_t     *atlas;
+@@ -112,6 +113,7 @@ struct UiText {
+     // Set when a glyph did not fit: ui_text_begin_frame starts the atlas over.
+     bool         atlas_full;
+     hb_buffer_t *buf;
++    hb_buffer_t *fb_buf;
+     Shaped       shaped[SHAPE_CAP];
+     ShapeEntry   shapes[SHAPE_CACHE_CAP];
+ };
+@@ -190,7 +192,8 @@ UiText *ui_text_create(float scale) {
+     if (!t) return NULL;
+     t->atlas = calloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM, 1);
+     t->buf = hb_buffer_create();
+-    if (!t->atlas || !hb_buffer_allocation_successful(t->buf) || FT_Init_FreeType(&t->ft) != 0 || !FcInit()) {
++    t->fb_buf = hb_buffer_create();
++    if (!t->atlas || !hb_buffer_allocation_successful(t->buf) || !hb_buffer_allocation_successful(t->fb_buf) || FT_Init_FreeType(&t->ft) != 0 || !FcInit()) {
+         ui_text_destroy(t);
+         return NULL;
+     }
+@@ -199,10 +202,6 @@ UiText *ui_text_create(float scale) {
+     fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_MONO]);
+     fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &t->faces[UI_FACE_LIGHT]);
+     fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_TABULAR_MONO]);
+-    if (!fc_find(FC_FAMILY, "DejaVu Sans", FC_WEIGHT_REGULAR, true, &t->fallback) &&
+-        !fc_find(FC_FAMILY, "Noto Sans", FC_WEIGHT_REGULAR, true, &t->fallback)) {
+-        t->fallback = t->faces[0];
+-    }
+     if (!t->faces[0].set) {
+         fprintf(stderr, "ui text: Fontconfig found no sans-serif face\n");
+         ui_text_destroy(t);
+@@ -218,6 +217,7 @@ void ui_text_destroy(UiText *t) {
+         if (t->fonts[i].used) drop_font(&t->fonts[i]);
+     }
+     if (t->buf) hb_buffer_destroy(t->buf);
++    if (t->fb_buf) hb_buffer_destroy(t->fb_buf);
+     if (t->ft) FT_Done_FreeType(t->ft);
+     free(t->atlas);
+     forget_shapes(t);
+@@ -275,37 +275,43 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
+ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+     // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
+     if (!t || size_milli == 0u) return NULL;
+-    const FaceFile *ff;
+-    if (slot == FALLBACK_SLOT) {
+-        ff = &t->fallback;
+-    } else {
+-        if (slot >= UI_FACE_SLOTS || !t->faces[slot].set) slot = 0;
+-        ff = &t->faces[slot];
+-    }
++    if (slot < FALLBACK_SLOT && !t->faces[slot].set) slot = 0;
+     float pt = (float)size_milli / 16.0f;
+     if (pt < 6.0f) pt = 6.0f;
+     float q4 = roundf(pt * t->scale * 4.0f);
+     uint32_t px_q4 = q4 < 24.0f ? 24u : (q4 > 65535.0f ? 65535u : (uint32_t)q4);
+     uint32_t key = (slot << 16) | px_q4;
+-    uint32_t free_ix = FONT_CACHE, cold = FONT_CACHE;
+     for (uint32_t i = 0; i < FONT_CACHE; i++) {
+         SizedFont *f = &t->fonts[i];
+-        if (f->used && f->key == key) {
++        if (f->key == key && f->used) {
+             f->last_use = ++t->clock;
+             return f;
+         }
++    }
++    uint32_t free_ix = FONT_CACHE, cold = FONT_CACHE;
++    for (uint32_t i = 0; i < FONT_CACHE; i++) {
++        SizedFont *f = &t->fonts[i];
+         if (!f->used) {
+             if (free_ix == FONT_CACHE) free_ix = i;
+-        } else if (cold == FONT_CACHE || f->last_use < t->fonts[cold].last_use) {
++        } else if (f != t->run_font && (cold == FONT_CACHE || f->last_use < t->fonts[cold].last_use)) {
+             cold = i;
+         }
+     }
++    int index = 0;
++    const char *path;
++    if (slot >= FALLBACK_SLOT) {
++        path = ui_fallback_file(slot - FALLBACK_SLOT, &index);
++        if (!path) return NULL;
++    } else {
++        path = t->faces[slot].path;
++        index = t->faces[slot].index;
++    }
+     // Evicting a sized face leaves the atlas alone: a raster stays keyed by slot, size and glyph,
+     // and the face made again for that key is the same face.
+     SizedFont *f = &t->fonts[free_ix < FONT_CACHE ? free_ix : cold];
+     if (f->used) drop_font(f);
+     FT_Face face = NULL;
+-    if (FT_New_Face(t->ft, ff->path, ff->index, &face) != 0) return NULL;
++    if (FT_New_Face(t->ft, path, index, &face) != 0) return NULL;
+     if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
+         FT_Done_Face(face);
+         return NULL;
+@@ -343,7 +349,7 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+ }
+ 
+ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin) {
+-    // slot and size 25 bits | glyph 24 | subpixel bin 2.
++    // slot and size 38 bits | glyph 24 | subpixel bin 2.
+     uint64_t key = ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
+     uint32_t home = (uint32_t)((key * 0x9E3779B97F4A7C15uLL) >> (64u - GLYPH_BITS));
+     uint32_t ix = GLYPH_CAP;
+@@ -400,11 +406,10 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+     return e;
+ }
+ 
+-static uint64_t hash_shape_key(uint32_t font_key, uint32_t fb_key, const uint8_t *s, uint32_t len) {
++static uint64_t hash_shape_key(uint32_t font_key, const uint8_t *s, uint32_t len) {
+     uint64_t h = 0xcbf29ce484222325uLL;
+-    uint64_t hdr = ((uint64_t)font_key << 32) | (uint64_t)fb_key;
+-    for (uint32_t b = 0; b < 8u; b++) {
+-        h = (h ^ ((hdr >> (b * 8u)) & 0xFFuLL)) * 0x00000100000001b3uLL;
++    for (uint32_t b = 0; b < 4u; b++) {
++        h = (h ^ (((uint64_t)font_key >> (b * 8u)) & 0xFFuLL)) * 0x00000100000001b3uLL;
+     }
+     for (uint32_t b = 0; b < 4u; b++) {
+         h = (h ^ (((uint64_t)len >> (b * 8u)) & 0xFFuLL)) * 0x00000100000001b3uLL;
+@@ -417,24 +422,37 @@ static uint64_t hash_shape_key(uint32_t font_key, uint32_t fb_key, const uint8_t
+     return h ^ (h >> 31);
+ }
+ 
+-// Shapes 'len' bytes; a glyph 'f' lacks comes from the fallback face. Answers the glyph count
++// Adds glyphs [i0, i1) of a shaped buffer, all from 'slot', to t->shaped. Answers the new count.
++static uint32_t add_shaped(UiText *t, uint32_t n, const hb_glyph_info_t *info, const hb_glyph_position_t *pos, uint32_t i0, uint32_t i1, uint32_t slot, float *w) {
++    for (uint32_t i = i0; i < i1 && n < SHAPE_CAP; i++) {
++        t->shaped[n] = (Shaped){
++            .gid = info[i].codepoint, .cluster = info[i].cluster,
++            .adv = (float)pos[i].x_advance / 64.0f,
++            .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f,
++            .slot = slot,
++        };
++        *w += t->shaped[n++].adv;
++    }
++    return n;
++}
++
++// Shapes 'len' bytes; what 'f' lacks comes from the system's other faces. Answers the glyph count
+ // and, through width_px, their whole advance, and returns the glyphs in *out_glyphs.
+-static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px, const Shaped **out_glyphs) {
++static uint32_t shape(UiText *t, SizedFont *f, uint16_t size_milli, const uint8_t *s, uint32_t len, float *width_px, const Shaped **out_glyphs) {
+     if (!s || len == 0u) {
+         *width_px = 0.0f;
+         *out_glyphs = t->shaped;
+         return 0u;
+     }
+-    uint32_t fb_key = fb ? fb->key : 0u;
+     bool cacheable = len <= SHAPE_CACHE_MAX_BYTES;
+     uint64_t key_hash = 0uLL;
+     ShapeEntry *victim = NULL;
+     if (cacheable) {
+-        key_hash = hash_shape_key(f->key, fb_key, s, len);
++        key_hash = hash_shape_key(f->key, s, len);
+         ShapeEntry *set = &t->shapes[(key_hash & (SHAPE_CACHE_SETS - 1u)) * SHAPE_CACHE_WAYS];
+         for (uint32_t way = 0; way < SHAPE_CACHE_WAYS; way++) {
+             if (set[way].used && set[way].hash == key_hash && set[way].font_key == f->key &&
+-                set[way].fb_key == fb_key && set[way].byte_len == len &&
++                set[way].byte_len == len &&
+                 memcmp(shape_entry_bytes(&set[way]), s, (size_t)len) == 0) {
+                 set[way].last_use = ++t->clock;
+                 *width_px = set[way].width_px;
+@@ -457,26 +475,28 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
+     unsigned int count = 0;
+     const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->buf, &count);
+     const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
+-    uint32_t n = count < SHAPE_CAP ? (uint32_t)count : SHAPE_CAP;
++    bool backward = HB_DIRECTION_IS_BACKWARD(hb_buffer_get_direction(t->buf));
++    uint32_t n = 0, at = 0;
+     float w = 0.0f;
+-    for (uint32_t i = 0; i < n; i++) {
+-        Shaped g = {
+-            .gid = info[i].codepoint, .cluster = info[i].cluster,
+-            .adv = (float)pos[i].x_advance / 64.0f,
+-            .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f,
+-            .fb = false,
+-        };
+-        if (g.gid == 0 && fb) {
+-            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(s, len, g.cluster));
+-            if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+-                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
+-            }
++    UiFallbackSpan span;
++    while (ui_fallback_next(f->hb, info, count, backward, s, (uint32_t)hb_len, at, &span)) {
++        n = add_shaped(t, n, info, pos, at, span.g0, 0u, &w);
++        at = span.g1;
++        uint32_t slot = FALLBACK_SLOT + span.face;
++        SizedFont *fb = get_font(t, slot, size_milli);
++        if (!fb) {
++            n = add_shaped(t, n, info, pos, span.g0, at, 0u, &w);
++            continue;
+         }
+-        t->shaped[i] = g;
+-        w += g.adv;
++        ui_fallback_shape(fb->hb, t->fb_buf, backward, s, (uint32_t)hb_len, &span);
++        unsigned int fb_count = 0;
++        const hb_glyph_info_t *fb_info = hb_buffer_get_glyph_infos(t->fb_buf, &fb_count);
++        const hb_glyph_position_t *fb_pos = hb_buffer_get_glyph_positions(t->fb_buf, &fb_count);
++        n = add_shaped(t, n, fb_info, fb_pos, 0u, fb_count, slot, &w);
+     }
++    n = add_shaped(t, n, info, pos, at, count, 0u, &w);
+     *width_px = w;
+-    if (cacheable && victim && count <= SHAPE_CACHE_MAX_GLYPHS) {
++    if (cacheable && victim && n <= SHAPE_CACHE_MAX_GLYPHS) {
+         size_t glyph_bytes = (size_t)n * sizeof(Shaped);
+         size_t total = glyph_bytes + (size_t)len;
+         void *raw = malloc(total);
+@@ -486,7 +506,7 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
+             free(victim->buf);
+             *victim = (ShapeEntry){
+                 .hash = key_hash, .last_use = ++t->clock,
+-                .font_key = f->key, .fb_key = fb_key,
++                .font_key = f->key,
+                 .byte_len = len, .glyph_count = n, .width_px = w,
+                 .buf = raw, .used = true,
+             };
+@@ -535,21 +555,29 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+ }
+ 
+ // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
+-static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const Shaped *shaped, uint32_t i0, uint32_t i1, float x_px, float base_px) {
++static void emit_range(UiText *t, Emit *em, SizedFont *f, uint16_t size_milli, const Shaped *shaped, uint32_t i0, uint32_t i1, float x_px, float base_px) {
+     float pen = x_px;
++    // The other face last used: most runs need only one, on and off between spaces.
++    uint32_t slot = 0;
++    SizedFont *other = NULL;
+     for (uint32_t i = i0; i < i1; i++) {
+         const Shaped *g = &shaped[i];
+-        emit_glyph(t, em, g->fb ? fb : f, g->gid, pen + g->dx, base_px, g->dy);
++        if (g->slot != 0u && g->slot != slot) {
++            slot = g->slot;
++            other = get_font(t, slot, size_milli);
++        }
++        SizedFont *from = g->slot ? other : f;
++        if (from) emit_glyph(t, em, from, g->gid, pen + g->dx, base_px, g->dy);
+         pen += g->adv;
+     }
+ }
+ 
+-static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, const TextRun *tr) {
++static void emit_line(UiText *t, Emit *em, SizedFont *f, const uint8_t *s, uint32_t len, const TextRun *tr) {
+     float sc = t->scale;
+     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
+     float tw = 0.0f;
+     const Shaped *shaped = NULL;
+-    uint32_t n = shape(t, f, fb, s, len, &tw, &shaped);
++    uint32_t n = shape(t, f, tr->size_milli, s, len, &tw, &shaped);
+     uint32_t keep = n;
+     uint32_t ell = 0;
+     if (tw > (tr->rect[2] + 1.0f) * sc && tr->rect[2] > 20.0f) {
+@@ -569,7 +597,7 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
+     float base = ((tr->align & UI_RUN_TRIM_CAP) != 0u && f->cap_px > 0.0f)
+         ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
+         : (tr->rect[1] * sc + (tr->rect[3] * sc + f->ascent_px - f->descent_px) * 0.5f);
+-    emit_range(t, em, f, fb, shaped, 0, keep, ox, base);
++    emit_range(t, em, f, tr->size_milli, shaped, 0, keep, ox, base);
+     if (keep < n && ell) {
+         float pen = ox;
+         for (uint32_t i = 0; i < keep; i++) pen += shaped[i].adv;
+@@ -578,7 +606,7 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
+ }
+ 
+ // A run taller than 2.2 lines: each paragraph wrapped greedily at its spaces.
+-static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, const TextRun *tr) {
++static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, const uint8_t *s, uint32_t len, const TextRun *tr) {
+     float sc = t->scale;
+     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
+     float bottom = (tr->rect[1] + tr->rect[3]) * sc;
+@@ -591,7 +619,7 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
+         while (p1 < len && s[p1] != '\n') p1++;
+         float pw = 0.0f;
+         const Shaped *shaped = NULL;
+-        uint32_t n = p1 > p0 ? shape(t, f, fb, s + p0, p1 - p0, &pw, &shaped) : 0u;
++        uint32_t n = p1 > p0 ? shape(t, f, tr->size_milli, s + p0, p1 - p0, &pw, &shaped) : 0u;
+         uint32_t start = 0;
+         do {
+             if (base + f->descent_px > bottom + 0.5f || lines >= MAX_LINES) return;
+@@ -611,7 +639,7 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
+             }
+             uint32_t end = i, next = i;
+             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
+-            emit_range(t, em, f, fb, shaped, start, end, box_x, base);
++            emit_range(t, em, f, tr->size_milli, shaped, start, end, box_x, base);
+             lines++;
+             base += pitch;
+             start = next;
+@@ -692,9 +720,9 @@ uint32_t ui_text_shape_band(
+         if (!isfinite(cx) || !isfinite(cy) || !(cw > 0.5f) || !(ch > 0.5f)) continue;
+         // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
+         if (!clips || !clip_count || *clip_count >= clip_cap) continue;
+-        SizedFont *fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
+         SizedFont *f = get_font(t, tr->face, tr->size_milli);
+         if (!f) continue;
++        t->run_font = f;
+         uint32_t slot = (*clip_count)++;
+         float clip_y = cy, clip_h = ch;
+         uint32_t clip_ix = slot;
+@@ -722,13 +750,10 @@ uint32_t ui_text_shape_band(
+             (_Float16)(srgb_to_lin(tr->rgba[0]) * a), (_Float16)(srgb_to_lin(tr->rgba[1]) * a),
+             (_Float16)(srgb_to_lin(tr->rgba[2]) * a), (_Float16)a,
+         };
+-        // Making f may have evicted fb; the fallback is optional, so look it up once more.
+-        if (fb && !fb->used) fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
+-        if (fb == f) fb = NULL;
+         const uint8_t *s = text_bytes + tr->byte_off;
+         float size_pt = (float)tr->size_milli / 16.0f;
+-        if ((tr->align & UI_RUN_TRIM_CAP) == 0u && tr->rect[3] > size_pt * 2.2f) emit_wrapped(t, &em, f, fb, s, tr->byte_len, tr);
+-        else emit_line(t, &em, f, fb, s, tr->byte_len, tr);
++        if ((tr->align & UI_RUN_TRIM_CAP) == 0u && tr->rect[3] > size_pt * 2.2f) emit_wrapped(t, &em, f, s, tr->byte_len, tr);
++        else emit_line(t, &em, f, s, tr->byte_len, tr);
+     }
+     return em.n - start;
+ }
+@@ -759,7 +784,7 @@ bool ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4])
+     if (!t || !out) return false;
+     uint16_t sm = ft_size_milli(size_pt);
+     if (sm == 0u) return false;
+-    // Clamp out-of-range face slots to 0 so face == UI_FACE_SLOTS never selects FALLBACK_SLOT.
++    // Clamp out-of-range face slots to 0 so face == UI_FACE_SLOTS never selects a fallback.
+     uint32_t slot = face < UI_FACE_SLOTS ? face : 0u;
+     SizedFont *f = get_font(t, slot, sm);
+     if (!f) return false;
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index f2313a6..7e8cdd4 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -2184,6 +2184,7 @@ UI_LINUX_DEP_LIB("freetype");
+ #include FT_FREETYPE_H
+ #include <hb.h>
+ #include <hb-ft.h>
++#include "text_fallback.h"
+ 
+ #define MEASURE_PATH_CAP  1024u
+ #define MEASURE_FONT_CAP  64u
+@@ -2220,8 +2221,8 @@ typedef struct {
+     bool              failed;
+     FT_Library        ft;
+     hb_buffer_t      *buf;
++    hb_buffer_t      *fb_buf;
+     MeasureFaceFile   sys_faces[UI_FACE_USER];
+-    MeasureFaceFile   fallback;
+     MeasureRegFace    reg_faces[MEASURE_REG_CAP];
+     MeasureSizedFont  fonts[MEASURE_FONT_CAP];
+     uint64_t          clock;
+@@ -2303,8 +2304,10 @@ static bool ui_measure_ensure_init_locked(void) {
+     if (g_measure.inited) return !g_measure.failed;
+     g_measure.inited = true;
+     g_measure.buf = hb_buffer_create();
+-    if (!hb_buffer_allocation_successful(g_measure.buf) || FT_Init_FreeType(&g_measure.ft) != 0 || !FcInit()) {
++    g_measure.fb_buf = hb_buffer_create();
++    if (!hb_buffer_allocation_successful(g_measure.buf) || !hb_buffer_allocation_successful(g_measure.fb_buf) || FT_Init_FreeType(&g_measure.ft) != 0 || !FcInit()) {
+         if (g_measure.buf) { hb_buffer_destroy(g_measure.buf); g_measure.buf = NULL; }
++        if (g_measure.fb_buf) { hb_buffer_destroy(g_measure.fb_buf); g_measure.fb_buf = NULL; }
+         if (g_measure.ft) { FT_Done_FreeType(g_measure.ft); g_measure.ft = NULL; }
+         g_measure.failed = true;
+         return false;
+@@ -2315,10 +2318,6 @@ static bool ui_measure_ensure_init_locked(void) {
+     ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
+     ui_measure_fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
+     ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
+-    if (!ui_measure_fc_find(FC_FAMILY, "DejaVu Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback) &&
+-        !ui_measure_fc_find(FC_FAMILY, "Noto Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback)) {
+-        g_measure.fallback = g_measure.sys_faces[0];
+-    }
+     if (!g_measure.sys_faces[0].set) {
+         g_measure.failed = true;
+         return false;
+@@ -2384,6 +2383,27 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff,
+     return slot;
+ }
+ 
++static double ui_measure_advances(const hb_glyph_position_t *pos, uint32_t i0, uint32_t i1) {
++    double w_px = 0.0;
++    for (uint32_t i = i0; i < i1; i++) w_px += (double)pos[i].x_advance / 64.0;
++    return w_px;
++}
++
++// The width of a span the run's own face lacks, or a negative one when its other face won't open.
++static double ui_measure_span_locked(const UiFallbackSpan *span, bool backward, uint32_t px_q4, const uint8_t *text, uint32_t text_len) {
++    MeasureFaceFile ff = { .set = true };
++    const char *path = ui_fallback_file(span->face, &ff.face_ix);
++    int nw = path ? snprintf(ff.path, sizeof(ff.path), "%s", path) : -1;
++    if (nw <= 0 || (size_t)nw >= sizeof(ff.path)) return -1.0;
++    ff.path_hash = ui_measure_fnv1a((const uint8_t *)ff.path, (size_t)nw);
++    MeasureSizedFont *fb = ui_measure_get_sized_locked(&ff, px_q4);
++    if (!fb) return -1.0;
++    ui_fallback_shape(fb->hb, g_measure.fb_buf, backward, text, text_len, span);
++    unsigned int count = 0;
++    const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.fb_buf, &count);
++    return ui_measure_advances(pos, 0u, count);
++}
++
+ static const MeasureRegFace *ui_measure_find_reg_locked(const UiText *t, uint8_t face) {
+     for (uint32_t i = 0u; i < MEASURE_REG_CAP; i++) {
+         if (g_measure.reg_faces[i].used &&
+@@ -2528,17 +2548,11 @@ float ui_text_measure(
+         if (!ff) ff = &g_measure.sys_faces[0];
+     }
+ 
+-    MeasureSizedFont *fb = ui_measure_get_sized_locked(&g_measure.fallback, px_q4);
+     MeasureSizedFont *f = ui_measure_get_sized_locked(ff, px_q4);
+     if (!f) {
+         pthread_mutex_unlock(&g_measure_mu);
+         return 0.0f;
+     }
+-    if (fb && (!fb->used || fb->px_q4 != px_q4 || fb->path_hash != g_measure.fallback.path_hash ||
+-               fb->face_ix != g_measure.fallback.face_ix || strcmp(fb->path, g_measure.fallback.path) != 0)) {
+-        fb = NULL;
+-    }
+-    if (fb == f) fb = NULL;
+ 
+     hb_buffer_clear_contents(g_measure.buf);
+     hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, 0, (int)text_len);
+@@ -2547,17 +2561,20 @@ float ui_text_measure(
+     unsigned int count = 0;
+     const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
+     const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
++    bool backward = HB_DIRECTION_IS_BACKWARD(hb_buffer_get_direction(g_measure.buf));
+     double w_px = 0.0;
+-    for (unsigned int i = 0; i < count; i++) {
+-        if (info[i].codepoint == 0u && fb && fb->used) {
+-            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
+-            if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+-                w_px += (double)fb->ft->glyph->advance.x / 64.0;
+-                continue;
+-            }
+-        }
+-        w_px += (double)pos[i].x_advance / 64.0;
+-    }
++    uint32_t at = 0;
++    // A reference of its own: opening other faces may evict this one from the cache.
++    hb_font_t *hb = hb_font_reference(f->hb);
++    UiFallbackSpan span;
++    while (ui_fallback_next(hb, info, count, backward, text, (uint32_t)text_len, at, &span)) {
++        w_px += ui_measure_advances(pos, at, span.g0);
++        double wide = ui_measure_span_locked(&span, backward, px_q4, text, (uint32_t)text_len);
++        w_px += wide >= 0.0 ? wide : ui_measure_advances(pos, span.g0, span.g1);
++        at = span.g1;
++    }
++    w_px += ui_measure_advances(pos, at, count);
++    hb_font_destroy(hb);
+     float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
+     if (cacheable) {
+         ui_measure_width_store(
+diff --git a/pkg/ui/linux_fallback_tests.blood b/pkg/ui/linux_fallback_tests.blood
+new file mode 100644
+index 0000000..16c208a
+--- /dev/null
++++ b/pkg/ui/linux_fallback_tests.blood
+@@ -0,0 +1,73 @@
++namespace ui
++
++priv fn run_fallback_tool(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
++    let cmd = std.sys.command(argv[0u64])
++    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
++    std.sys.Process.run_status(cmd)?
++}
++
++test "Linux draws and measures a character its face lacks with another face the system has" {
++    if std.os.target_os() != 0u8 { return }
++    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
++        let flags = run_fallback_tool(["pkg-config", "--cflags", "--libs", "freetype2", "harfbuzz", "fontconfig"])?
++        if !(flags.status is std.sys.Exit.Code { code: 0 }) { return }
++        let td = std.r#test.TempDir.with_prefix("ui_linux_fallback")?
++        defer std.r#test.TempDir.close_quiet(move td)
++        let src = td.join("fallback.c")?
++        let bin = td.join("fallback")?
++        std.sys.write_text(src, r##"#include "pkg/ui/linux/ui_linux.h"
++#include "pkg/ui/linux/text_fallback.h"
++#include <math.h>
++#include <string.h>
++
++static uint32_t draw(UiText *t, const char *s, uint8_t align, GlyphInst *out) {
++    TextRun run = { .rect = {0, 0, 400, 20}, .size_milli = 16 * 16, .align = align,
++                    .rgba = {255, 255, 255, 255}, .byte_len = (uint32_t)strlen(s) };
++    ClipRect clip;
++    uint32_t clips = 0;
++    return ui_text_shape(t, &run, 1, (const uint8_t *)s, run.byte_len, false, out, 0, 16, &clip, &clips, 1, 0);
++}
++
++static float wide(UiText *t, const char *s) { return ui_text_measure(t, 1.0f, (const uint8_t *)s, strlen(s), 16.0f, 0, NULL, 0); }
++
++int main(void) {
++    UiText *t = ui_text_create(1.0f);
++    if (!t) return 1;
++    GlyphInst left[16], right[16];
++    // Nothing has a private character: the run's own face draws its box.
++    const char *none = "\xF3\xB0\x80\x80";
++    if (ui_fallback_face(0xF0000u) != UI_FALLBACK_NONE || draw(t, none, 0, left) != 1) return 2;
++    blood_f16x2 box = left[0].uv_pos;
++    const struct { uint32_t cp; const char *s; } all[] = {
++        {0x65E5, "\xE6\x97\xA5"}, {0xD55C, "\xED\x95\x9C"}, {0x0645, "\xD9\x85"}, {0x05D0, "\xD7\x90"},
++        {0x0915, "\xE0\xA4\x95"}, {0x0E01, "\xE0\xB8\x81"}, {0x2654, "\xE2\x99\x94"}, {0x1F600, "\xF0\x9F\x98\x80"},
++    };
++    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
++        if (ui_fallback_face(all[i].cp) == UI_FALLBACK_NONE) continue;
++        if (draw(t, all[i].s, 0, left) != 1 || draw(t, all[i].s, 2, right) != 1) return 3;
++        // Another place in the atlas than the box: another glyph.
++        if (left[0].uv_pos[0] == box[0] && left[0].uv_pos[1] == box[1]) return 4;
++        // Drawing and measuring agree on the width.
++        if (fabsf(right[0].pos[0] - left[0].pos[0] - (400.0f - wide(t, all[i].s))) > 1.0f) return 5;
++    }
++    // Far more characters than the cache holds still get the face a fresh search finds.
++    for (uint32_t cp = 0x4E00; cp < 0x4E00 + 4 * UI_FALLBACK_CACHE; cp++) {
++        uint32_t face = ui_fallback_face(cp);
++        ui_fallback_face(cp + UI_FALLBACK_CACHE);
++        if (ui_fallback_face(cp) != face) return 6;
++    }
++    ui_text_destroy(t);
++    return 0;
++}
++"##)?
++        let args: Vec<str> = [std.sys.Env.var("BLOOD_CC") ?? "clang", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-I.", "-UUI_LINUX_HAS_WGPU", "-DUI_LINUX_HAS_WGPU=0", src, "-o", bin.clone()]
++        args.push("pkg/ui/linux/text_linux.c")
++        args.push("pkg/ui/linux/wgpu_linux.c")
++        for f in std.text.split_whitespace(flags.stdout) { args.push(f.clone()) }
++        args.push("-lm")
++        let built = run_fallback_tool(args)?
++        assert built.status is std.sys.Exit.Code { code: 0 }
++        let ran = run_fallback_tool([bin])?
++        assert ran.status is std.sys.Exit.Code { code: 0 }
++    }
++}

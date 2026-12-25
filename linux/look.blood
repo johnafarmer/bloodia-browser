@@ -1,0 +1,89 @@
+/// The look on Linux: its pictures and font, the desktop's light or dark, and the window's own frame.
+namespace linux
+
+pub extern service Desktop {
+    /// The folder this library is in.
+    fn folder() -> std.ffi.CStr = "bloodia_folder"
+    fn open_look() -> i32 = "bloodia_look_open"
+    /// See `desktop.c` for the bits.
+    fn read_look() -> i32 = "bloodia_look_read"
+    fn close_look() = "bloodia_look_close"
+}
+
+/// `look/` and `icon.png` lie beside the library; see `tools/run`.
+priv fn beside(name: str) -> str needs { Desktop } { std.path.join(Desktop.folder().to_str() ?? "", name) }
+
+/// Gives a new window its font, pictures and icon. Without them Bloodia still works, and says what is missing.
+fn dress(mut window: ui.Window, x11: bool) -> skin.Art needs { ui.WindowHost, ui.NativeWindowHost, std.sys.Fs, std.sys.Stdio, Desktop } {
+    if x11 {
+        try {
+            let icon = image.decode(std.sys.Fs.read(beside("icon.png"))?, image.Caps.default())?
+            ui.NativeWindowHost.window_icon(window.host_handle(), icon.pixels.view_of(), icon.w.to_u64(), icon.h.to_u64())
+        } catch { _ => std.sys.Stdio.eprintln("bloodia: cannot read ${beside("icon.png")}") }
+    }
+    skin.pictures.load(mut window, beside("look")) catch {
+        skin.pictures.Missing { path } => {
+            std.sys.Stdio.eprintln("bloodia: cannot read $path")
+            skin.Art {}
+        }
+    }
+}
+
+/// Follows the desktop's settings while Bloodia runs.
+fn watch_look(handle: u64) needs { Live } {
+    let fd = Desktop.open_look()
+    if fd < 0 { return }
+    let watch = table_of(handle).watch_readable(fd, Callbacks.look_changed(), handle)
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.look_watch = watch }
+}
+
+fn read_look(handle: u64) needs { Live } {
+    let news = Desktop.read_look()
+    if news == 0 { return }
+    if news < 0 { return stop_look(handle) }
+    handle_events(handle, [app.Event.SystemLook { light: news & 2 != 0, less_motion: news & 4 != 0 }])
+}
+
+fn stop_look(handle: u64) needs { engine.Calls, Desktop } {
+    let (table, watch) = std.hot.with_box_mut<App, (engine.Table, u64)>(handle) { mut a =>
+        let watch = a.look_watch
+        a.look_watch = 0
+        (a.table, watch)
+    }
+    if watch != 0 { table.unwatch(watch) }
+    Desktop.close_look()
+}
+
+fn keep_theme(handle: u64, theme: skin.Theme) needs { Live } {
+    let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return }
+    store.keep_theme(root, theme) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodia: could not keep the theme") }
+}
+
+fn keep_blood(handle: u64, blood: u8) needs { Live } {
+    let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return }
+    store.keep_blood(root, blood) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodia: could not keep the amount of blood") }
+}
+
+/// What the desktop last said of the window.
+@derive(Copy, Eq)
+struct FrameState { framed: bool = false, active: bool = true, maximized: bool = false }
+
+/// Passes on what the desktop did with the window since the last look.
+fn check_frame(handle: u64, window: app.WindowId) needs { Live } {
+    let .Some(info) = window_of(handle, window) else { return }
+    if !info.announced { return }
+    let bits = ui.NativeWindowHost.frame_state(info.host)
+    let now = FrameState { framed: bits & 1 != 0, active: bits & 2 != 0, maximized: bits & 4 != 0 }
+    let was = std.hot.with_box_mut<App, FrameState>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return now }
+        let was = a.windows[w].state
+        a.windows[w].state = now
+        // Two title bars would be one too many. Some desktops change their mind once the window is there.
+        if was.framed != now.framed { a.browser.frame = if now.framed { .LinuxFramed } else { .Linux } }
+        was
+    }
+    if was == now { return }
+    if was.framed != now.framed { handle_events(handle, [app.Event.Tick]) }
+    if was.maximized != now.maximized && !is_x11(handle) { cover_wayland(handle, window) }
+    if was.active != now.active { handle_events(handle, [if now.active { app.Event.WindowFocused { window } } else { app.Event.WindowBlurred { window } }]) }
+}

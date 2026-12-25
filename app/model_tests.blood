@@ -1,0 +1,387 @@
+namespace app
+
+/// A model with one window whose tabs are at the addresses given, the last one selected.
+fn with_tabs(addresses: Vec<str>) -> (Model, WindowId) {
+    let m = Model.new()
+    let _ = m.open_window(DEFAULT_PROFILE, addresses[0], 1)
+    let window = m.windows[0].id
+    for i in 1..addresses.len() { let _ = m.open(window, NewTab { url: addresses[i].clone() }, i + 1) }
+    (move m, window)
+}
+
+fn abc() -> (Model, WindowId) { with_tabs(["https://a.test/", "https://b.test/", "https://c.test/"]) }
+
+/// The window's rows as text: the first letter of each host, `*` pinned, `!` selected, `(` `)` around a group.
+fn picture(m: Model, window: WindowId) -> str {
+    let .Some(list) = m.shown_list(window) else { return "none" }
+    let out = ""
+    let group: Option<GroupId> = .None
+    for tab in list.tabs {
+        if tab.group != group {
+            if group.is_some() { out.push(")") }
+            if tab.group.is_some() { out.push("(") }
+            group = tab.group
+        }
+        let address = tab.address()
+        out.push(if address.is_empty() { "_" } else { address[8..9] })
+        if tab.pinned { out.push("*") }
+        if list.selected == .Some(tab.id) { out.push("!") }
+    }
+    if group.is_some() { out.push(")") }
+    out
+}
+
+fn id_of(m: Model, address: str) -> TabId {
+    let .Some(s) = m.spot_where({ t => t.address() == address }) else { return TabId { n: 0 } }
+    m.at(s).id
+}
+
+fn page_of(m: Model, address: str) -> PageId {
+    let .Some(tab) = m.tab(id_of(m, address)) else { return PageId { n: 0 } }
+    tab.page ?? PageId { n: 0 }
+}
+
+fn shown_address(m: Model, tab: TabId) -> str { if m.tab(tab) is .Some(t) { t.url.clone() } else { "no tab" } }
+
+fn opened(ops: Vec<PageOp>) -> u64 {
+    let n: u64 = 0
+    for op in ops { if op is .Open { .. } { n += 1 } }
+    n
+}
+
+test "a window opens with its page, and the page is shown" {
+    let m = Model.new()
+    let ops = m.open_window(DEFAULT_PROFILE, "https://a.test/", 1)
+    let window = m.windows[0].id
+    let page = page_of(m, "https://a.test/")
+    assert ops == [
+        PageOp.OpenWindow { window }
+        PageOp.Open { page, window, profile: DEFAULT_PROFILE, url: "https://a.test/", like: .None, adopt: "" }
+        PageOp.Show { window, page }
+    ]
+}
+
+test "a new tab page needs no engine page and hides the one before" {
+    let (m, window) = abc()
+    let c = page_of(m, "https://c.test/")
+    assert m.open(window, NewTab {}, 9) == [PageOp.Hide { page: c }]
+    assert picture(m, window) == "abc_!"
+}
+
+test "switching shows the new page before it hides the old one" {
+    let (m, window) = abc()
+    let (a, c) = (page_of(m, "https://a.test/"), page_of(m, "https://c.test/"))
+    assert m.switch_to(id_of(m, "https://a.test/"), 9) == [PageOp.Show { window, page: a }, PageOp.Hide { page: c }]
+    assert m.switch_to(id_of(m, "https://a.test/"), 10) == []
+}
+
+test "a tab without an opener goes to the end" {
+    let (m, window) = abc()
+    let _ = m.switch_to(id_of(m, "https://a.test/"), 8)
+    let _ = m.open(window, NewTab { url: "https://d.test/" }, 9)
+    assert picture(m, window) == "abcd!"
+}
+
+test "a tab opened from another lands right below it" {
+    let (m, window) = abc()
+    let a = id_of(m, "https://a.test/")
+    let _ = m.switch_to(a, 8)
+    let _ = m.open(window, NewTab { url: "https://d.test/", opener: .Some(a) }, 9)
+    assert picture(m, window) == "ad!bc"
+}
+
+test "background tabs from one opener line up below it, load, and are not selected" {
+    let (m, window) = abc()
+    let a = id_of(m, "https://a.test/")
+    let _ = m.switch_to(a, 8)
+    let ops = m.open(window, NewTab { url: "https://d.test/", opener: .Some(a), background: true }, 9)
+    assert opened(ops) == 1 && ops.len() == 1
+    let _ = m.open(window, NewTab { url: "https://e.test/", opener: .Some(a), background: true }, 10)
+    assert picture(m, window) == "a!debc"
+    // Going from one of them to an unrelated tab ends the run, so the next one starts right below again.
+    let _ = m.switch_to(id_of(m, "https://e.test/"), 11)
+    let _ = m.switch_to(id_of(m, "https://c.test/"), 11)
+    let _ = m.switch_to(a, 12)
+    let _ = m.open(window, NewTab { url: "https://f.test/", opener: .Some(a), background: true }, 13)
+    assert picture(m, window) == "a!fdebc"
+}
+
+test "a tab opened from a pin starts the tab list, and one opened from a group joins it" {
+    let (m, window) = abc()
+    let a = id_of(m, "https://a.test/")
+    let _ = m.pin(a)
+    let _ = m.open(window, NewTab { url: "https://d.test/", opener: .Some(a), background: true }, 9)
+    assert picture(m, window) == "a*dbc!"
+    let _ = m.make_group([id_of(m, "https://b.test/")], "g")
+    let _ = m.open(window, NewTab { url: "https://e.test/", opener: .Some(id_of(m, "https://b.test/")) }, 10)
+    assert picture(m, window) == "a*d(be!)c"
+}
+
+test "a page the engine already made is adopted" {
+    let (m, window) = abc()
+    let ops = m.open(window, NewTab { adopt: "7" }, 9)
+    assert opened(ops) == 1
+    if ops[0] is .Open { adopt, .. } { assert adopt == "7" }
+}
+
+test "the tab used last is selected after a close" {
+    let (m, window) = abc()
+    let _ = m.switch_to(id_of(m, "https://a.test/"), 8)
+    let _ = m.switch_to(id_of(m, "https://c.test/"), 9)
+    let c = page_of(m, "https://c.test/")
+    let a = page_of(m, "https://a.test/")
+    assert m.close(id_of(m, "https://c.test/"), 10) == [PageOp.Show { window, page: a }, PageOp.Close { page: c }]
+    assert picture(m, window) == "a!b"
+}
+
+test "tabs never looked at are chosen last after a close" {
+    let (m, window) = abc()
+    let c = id_of(m, "https://c.test/")
+    let _ = m.open(window, NewTab { url: "https://d.test/", opener: .Some(c), background: true }, 9)
+    let _ = m.close(c, 10)
+    assert picture(m, window) == "ab!d"
+}
+
+test "closing a tab in the background only closes its page" {
+    let (m, window) = abc()
+    let a = page_of(m, "https://a.test/")
+    assert m.close(id_of(m, "https://a.test/"), 9) == [PageOp.Close { page: a }]
+    assert picture(m, window) == "bc!"
+}
+
+test "closing the last tab closes the window, and reopening brings it back" {
+    let (m, window) = with_tabs(["https://a.test/"])
+    let page = page_of(m, "https://a.test/")
+    assert m.close(id_of(m, "https://a.test/"), 9) == [PageOp.CloseWindow { window }, PageOp.Close { page }]
+    assert m.windows.is_empty()
+    let ops = m.reopen(.None, 10)
+    assert m.windows.len() == 1 && opened(ops) == 1
+    assert picture(m, m.windows[0].id) == "a!"
+    assert m.windows[0].id != window
+}
+
+test "closing the last tab shows another profile that has a page open there" {
+    let (m, window) = with_tabs(["https://a.test/"])
+    assert m.make_profile("Work", 5)
+    let work = ProfileId { n: 5 }
+    let _ = m.switch_profile(window, work, 2)
+    assert picture(m, window) == "_!"
+    let _ = m.navigate(id_of(m, ""), "https://w.test/")
+    let _ = m.close(id_of(m, "https://w.test/"), 4)
+    assert m.windows[0].shows == DEFAULT_PROFILE && picture(m, window) == "a!"
+    // What was closed in the profile that was left is still the next to reopen.
+    let _ = m.reopen(.Some(window), 5)
+    assert m.windows[0].shows == work && picture(m, window) == "w!"
+}
+
+test "closing a pin keeps it, puts it back at its address and goes to an unpinned tab" {
+    let (m, window) = abc()
+    let a = id_of(m, "https://a.test/")
+    let _ = m.pin(a)
+    let page = page_of(m, "https://a.test/")
+    m.page_changed(page, .Committed { url: "https://a.test/", failed: false }, 6)
+    m.page_changed(page, .Titled { title: "Home" }, 6)
+    m.page_changed(page, .Committed { url: "https://z.test/", failed: false }, 7)
+    m.page_changed(page, .Titled { title: "Away" }, 7)
+    let _ = m.switch_to(a, 8)
+    let ops = m.close(a, 9)
+    assert ops.contains(PageOp.Close { page })
+    assert picture(m, window) == "a*bc!"
+    let .Some(pin) = m.tab(a) else { return }
+    assert pin.title == "Home" && pin.page == .None
+    // Reopening goes back to where the pin was, on a new page.
+    let _ = m.reopen(.Some(window), 10)
+    assert picture(m, window) == "z*!bc"
+    assert page_of(m, "https://z.test/") != page
+}
+
+test "closing the only pin with nothing else open leaves a new tab" {
+    let (m, window) = with_tabs(["https://a.test/"])
+    let a = id_of(m, "https://a.test/")
+    let _ = m.pin(a)
+    let _ = m.close(a, 9)
+    assert picture(m, window) == "a*_!"
+}
+
+test "closed pins do not keep a window, and wait for the next one" {
+    let (m, window) = with_tabs(["https://a.test/", "https://b.test/"])
+    let _ = m.pin(id_of(m, "https://a.test/"))
+    let _ = m.close(id_of(m, "https://a.test/"), 8)
+    let ops = m.close(id_of(m, "https://b.test/"), 9)
+    assert ops.contains(PageOp.CloseWindow { window })
+    let _ = m.open_window(DEFAULT_PROFILE, "", 10)
+    assert picture(m, m.windows[0].id) == "a*_!"
+}
+
+test "a closed window's pins go to another window of the profile" {
+    let (m, first) = with_tabs(["https://a.test/", "https://b.test/"])
+    let _ = m.pin(id_of(m, "https://a.test/"))
+    let _ = m.open_window(DEFAULT_PROFILE, "https://c.test/", 8)
+    let _ = m.close_window(first)
+    assert picture(m, m.windows[0].id) == "a*c!"
+    let _ = m.reopen(.None, 9)
+    assert picture(m, m.windows[1].id) == "b!"
+}
+
+test "reopening puts a tab back in its place and group, and works group by group" {
+    let (m, window) = abc()
+    let (made, _) = m.make_group([id_of(m, "https://a.test/"), id_of(m, "https://b.test/")], " Reading ")
+    let group = made ?? GroupId { n: 0 }
+    assert picture(m, window) == "(ab)c!"
+    let _ = m.close(id_of(m, "https://a.test/"), 9)
+    let _ = m.reopen(.Some(window), 10)
+    assert picture(m, window) == "(a!b)c"
+    let _ = m.delete_group(group, 11)
+    assert picture(m, window) == "c!"
+    let _ = m.reopen(.Some(window), 12)
+    assert picture(m, window) == "(a!b)c"
+    assert m.windows[0].lists[0].groups[0].name == "Reading"
+    assert m.reopen(.Some(window), 13) == []
+}
+
+test "a group that ended with its last tab comes back with it" {
+    let (m, window) = abc()
+    let _ = m.make_group([id_of(m, "https://b.test/")], "g")
+    let _ = m.close(id_of(m, "https://b.test/"), 9)
+    assert m.windows[0].lists[0].groups.is_empty()
+    let _ = m.reopen(.Some(window), 10)
+    assert picture(m, window) == "a(b!)c"
+}
+
+test "deleting a group with the selected tab goes to the open tab above it, and never closes the window" {
+    let (m, window) = with_tabs(["https://a.test/", "https://b.test/", "https://c.test/", "https://d.test/"])
+    let (made, _) = m.make_group([id_of(m, "https://c.test/")], "g")
+    let _ = m.switch_to(id_of(m, "https://c.test/"), 8)
+    let _ = m.delete_group(made ?? GroupId { n: 0 }, 9)
+    assert picture(m, window) == "ab!d"
+    let (all, _) = m.make_group([id_of(m, "https://a.test/"), id_of(m, "https://b.test/"), id_of(m, "https://d.test/")], "g")
+    let _ = m.delete_group(all ?? GroupId { n: 0 }, 10)
+    assert picture(m, window) == "_!"
+}
+
+test "tabs move into, out of and around groups" {
+    let (m, window) = with_tabs(["https://a.test/", "https://b.test/", "https://c.test/", "https://d.test/"])
+    let (made, _) = m.make_group([id_of(m, "https://b.test/"), id_of(m, "https://d.test/")], "g")
+    let group = made ?? GroupId { n: 0 }
+    assert picture(m, window) == "a(bd!)c"
+    let _ = m.add_to_group(id_of(m, "https://c.test/"), group)
+    assert picture(m, window) == "a(bd!c)"
+    let _ = m.leave_group(id_of(m, "https://b.test/"))
+    assert picture(m, window) == "a(d!c)b"
+    let _ = m.move_tab(id_of(m, "https://a.test/"), .Some(id_of(m, "https://c.test/")), .Some(group))
+    assert picture(m, window) == "(d!ac)b"
+    // Dropped between a group's tabs without joining, a tab lands below the group.
+    let _ = m.move_tab(id_of(m, "https://b.test/"), .Some(id_of(m, "https://a.test/")), .None)
+    assert picture(m, window) == "(d!ac)b"
+    let _ = m.move_tab(id_of(m, "https://b.test/"), .Some(id_of(m, "https://d.test/")), .None)
+    assert picture(m, window) == "b(d!ac)"
+    let _ = m.ungroup(group)
+    assert picture(m, window) == "bd!ac" && m.windows[0].lists[0].groups.is_empty()
+}
+
+test "pins stay above the tabs, leave their group, and an unpinned tab tops the list" {
+    let (m, window) = abc()
+    let _ = m.make_group([id_of(m, "https://c.test/")], "g")
+    let _ = m.pin(id_of(m, "https://c.test/"))
+    let _ = m.pin(id_of(m, "https://b.test/"))
+    assert picture(m, window) == "c*!b*a"
+    let _ = m.move_tab(id_of(m, "https://b.test/"), .Some(id_of(m, "https://c.test/")), .None)
+    assert picture(m, window) == "b*c*!a"
+    let _ = m.move_tab(id_of(m, "https://b.test/"), .None, .None)
+    assert picture(m, window) == "c*!b*a"
+    let _ = m.unpin(id_of(m, "https://c.test/"))
+    assert picture(m, window) == "b*c!a"
+}
+
+test "stepping goes around, and a folded group is one stop" {
+    let (m, window) = with_tabs(["https://a.test/", "https://b.test/", "https://c.test/", "https://d.test/"])
+    let _ = m.step(window, true, 10)
+    assert picture(m, window) == "a!bcd"
+    let _ = m.step(window, false, 11)
+    assert picture(m, window) == "abcd!"
+    let (made, _) = m.make_group([id_of(m, "https://b.test/"), id_of(m, "https://c.test/")], "g")
+    let _ = m.fold_group(made ?? GroupId { n: 0 }, true)
+    let _ = m.step(window, false, 12)
+    assert picture(m, window) == "a(bc!)d"
+    let _ = m.step(window, false, 13)
+    assert picture(m, window) == "a!(bc)d"
+    let _ = m.select_row(window, .Some(1), 14)
+    assert picture(m, window) == "a(bc!)d"
+    let _ = m.select_row(window, .None, 15)
+    assert picture(m, window) == "a(bc)d!"
+}
+
+test "a copy opens below, in the group, from the page it copies" {
+    let (m, window) = abc()
+    let _ = m.make_group([id_of(m, "https://a.test/"), id_of(m, "https://b.test/")], "g")
+    let page = page_of(m, "https://a.test/")
+    let ops = m.duplicate(id_of(m, "https://a.test/"), 9)
+    assert picture(m, window) == "(aa!b)c"
+    if ops[0] is .Open { like, .. } { assert like == .Some(page) } else { assert false }
+}
+
+test "the address shown is only ever the engine's" {
+    let (m, window) = abc()
+    let c = id_of(m, "https://c.test/")
+    let page = page_of(m, "https://c.test/")
+    assert shown_address(m, c) == ""
+    m.page_changed(page, .Committed { url: "https://real.test/", failed: false }, 5)
+    assert m.navigate(c, "https://bank.test/") == [PageOp.Load { page, url: "https://bank.test/" }]
+    assert shown_address(m, c) == "https://real.test/"
+    let _ = m.navigate(c, "")
+    assert picture(m, window) == "ab_!"
+}
+
+test "history has each page once with its count, and no failed loads" {
+    let (m, _) = with_tabs(["https://a.test/"])
+    let page = page_of(m, "https://a.test/")
+    m.page_changed(page, .Committed { url: "https://a.test/", failed: true }, 5)
+    m.page_changed(page, .Titled { title: "Cannot reach this page" }, 5)
+    assert m.profiles[0].history.pages.is_empty()
+    m.page_changed(page, .Committed { url: "https://a.test/", failed: false }, 6)
+    m.page_changed(page, .Titled { title: "First" }, 6)
+    m.page_changed(page, .Committed { url: "https://a.test/", failed: false }, 7)
+    m.page_changed(page, .Committed { url: "https://b.test/", failed: false }, 8)
+    m.page_changed(page, .Committed { url: "file:///etc/passwd", failed: false }, 9)
+    m.page_changed(page, .Committed { url: "https://a.test/", failed: false }, 10)
+    assert m.profiles[0].history.pages == [
+        Visited { address: "https://b.test/", title: "", last: 8, count: 1 }
+        Visited { address: "https://a.test/", title: "First", last: 10, count: 2 }
+    ]
+    assert m.profiles[0].history.search("FIRST", 9).len() == 1
+    assert m.profiles[0].history.search("", 1)[0].address == "https://a.test/"
+}
+
+test "history drops the oldest pages at its limit" {
+    let h = History.new()
+    for i in 0..MAX_VISITED + 3 { h.visit("https://a.test/$i", i) }
+    assert h.pages.len() == MAX_VISITED && h.pages[0].address == "https://a.test/3"
+}
+
+test "a page that could not be made is tried again only when its tab is chosen" {
+    let (m, window) = abc()
+    let c = id_of(m, "https://c.test/")
+    m.page_changed(page_of(m, "https://c.test/"), .NotOpened, 9)
+    assert opened(m.mute(c, true)) == 0
+    let _ = m.switch_to(id_of(m, "https://a.test/"), 10)
+    assert opened(m.switch_to(c, 11)) == 1
+    assert picture(m, window) == "abc!"
+}
+
+test "a page that closes itself closes its tab, and its late events find nothing" {
+    let (m, window) = abc()
+    let page = page_of(m, "https://c.test/")
+    let b = page_of(m, "https://b.test/")
+    assert m.page_closed(page, 9) == [PageOp.Show { window, page: b }]
+    m.page_changed(page, .Titled { title: "x" }, 10)
+    assert m.tab_of_page(page) == .None && picture(m, window) == "ab!"
+}
+
+test "a profile's name in the engine is safe whatever the person called it" {
+    let m = Model.new()
+    assert !m.make_profile("  ", 9)
+    assert m.make_profile("../../etc", 0xABCDEF)
+    assert !m.make_profile("Again", 0xABCDEF)
+    assert m.profiles[1].id.engine_name() == "p0000000000abcdef"
+    assert DEFAULT_PROFILE.engine_name() == ""
+}

@@ -1,0 +1,23 @@
+/// The amount of blood, in a file of its own like the theme.
+namespace store
+
+priv fn blood_slot(root: str) -> Slot { Slot { path: std.path.join(state_folder(root), "blood"), kind: "blood" } }
+
+/// The kept amount, at most 100, or the usual one when there is none that can be read. It writes nothing.
+pub fn load_blood(root: str) -> u8 needs { std.sys.Fs } {
+    blood_slot(root).load<u8>({ body => amount(body) }).value ?? skin.BLOOD
+}
+
+priv fn amount(body: str) -> Option<u8> {
+    let n = std.num.parse_u64(body) ?? return .None
+    .Some(std.num.min(n, 100).to_u8())
+}
+
+pub fn keep_blood(root: str, blood: u8) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let slot = blood_slot(root)
+    // A file of a newer Bloodia stays as it is.
+    if !slot.load<u8>({ body => amount(body) }).writable { return }
+    make_private_folder(root)?
+    make_private_folder(state_folder(root))?
+    slot.save("$blood")?
+}

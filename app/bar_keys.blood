@@ -1,0 +1,77 @@
+/// What a key does in the open command bar, as in Ardia 0.2.53 (`crates/ardia-ui/src/omnibox/`).
+/// Ported from Rust and changed. Apache-2.0, see NOTICE.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Place { Here, NewTab, NewWindow }
+
+@derive(Eq, Show)
+pub enum BarStep {
+    Select { row: u64 }
+    /// Makes this the typed text, with the cursor at its end.
+    Fill { text: str }
+    SwitchTo { tab: u64 }
+    Open { url: str, place: Place }
+    /// The key is the bar's, but there is nothing to do.
+    Stay
+}
+
+/// `.None` for a key that is not the bar's: the text field gets it. `selected` is a row of `listed`, the first one until
+/// the person moves.
+pub fn bar_key(system: System, chord: Chord, typed: str, listed: Suggestions, selected: u64) -> Option<BarStep> {
+    let bare = !chord.ctrl && !chord.alt && !chord.cmd
+    match chord.key {
+        "Up" if bare && !chord.shift => .Some(listed.move_from(selected, false))
+        "Down" if bare && !chord.shift => .Some(listed.move_from(selected, true))
+        "Tab" if bare => .Some(if chord.shift { listed.move_from(selected, false) } else { listed.tab(typed, selected) })
+        "Enter" => listed.enter(system, chord, typed, selected)
+        _ => .None
+    }
+}
+
+/// From the last row to the first and back.
+priv fn Suggestions.move_from(s: Suggestions, selected: u64, down: bool) -> BarStep {
+    let n = s.rows.len()
+    if n == 0 { return .Stay }
+    .Select { row: (selected + if down { 1 } else { n - 1 }) % n }
+}
+
+/// Takes the completion, or else the selected row's address, or else goes to the next row.
+priv fn Suggestions.tab(s: Suggestions, typed: str, selected: u64) -> BarStep {
+    if selected == 0 && !s.completion.is_empty() { return .Fill { text: "$typed${s.completion}" } }
+    if selected < s.rows.len() {
+        match s.rows[selected] {
+            .Tab { url, .. } | .Page { url, .. } if url != typed => return .Fill { text: url.clone() }
+            _ => {}
+        }
+    }
+    s.move_from(selected, true)
+}
+
+priv fn Suggestions.enter(s: Suggestions, system: System, chord: Chord, typed: str, selected: u64) -> Option<BarStep> {
+    // The command key with Shift searches for just what is typed.
+    if chord.cmd && chord.shift && !chord.ctrl && !chord.alt {
+        let text = trimmed(typed)
+        return .Some(if text.is_empty() { .Stay } else { .Open { url: search_url(text), place: .Here } })
+    }
+    let in_window: Place = if chord.shift { .NewWindow } else { .Here }
+    if chord.ctrl && !chord.alt && !chord.cmd {
+        // A lone word becomes a site.
+        let word = trimmed(typed)
+        if is_label(word) { return .Some(.Open { url: "https://www.$word.com", place: in_window }) }
+        return .Some(s.open(selected, in_window))
+    }
+    let new_tab = match system { .Linux => chord.alt && !chord.cmd, .Mac => chord.cmd && !chord.alt }
+    if new_tab && !chord.shift && !chord.ctrl { return .Some(s.open(selected, .NewTab)) }
+    if chord.ctrl || chord.alt || chord.cmd { return .None }
+    .Some(s.open(selected, in_window))
+}
+
+priv fn Suggestions.open(s: Suggestions, selected: u64, place: Place) -> BarStep {
+    if selected >= s.rows.len() { return .Stay }
+    match s.rows[selected] {
+        // Only a web page opens a second time.
+        .Tab { id, url, .. } => if place == .Here || after_web_scheme(url) == 0 { .SwitchTo { tab: id } } else { .Open { url: url.clone(), place } }
+        .Page { url, .. } | .Search { url, .. } => .Open { url: url.clone(), place }
+    }
+}

@@ -1,0 +1,8 @@
+clang-19
+libfontconfig-dev
+libfreetype-dev
+libharfbuzz-dev
+libwayland-dev
+libxcb-randr0-dev
+libxcb1-dev
+libxkbcommon-dev

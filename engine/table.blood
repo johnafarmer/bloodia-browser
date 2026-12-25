@@ -1,0 +1,177 @@
+/// The functions the engine lends the app, from Ardia's ardia_engine_api.h at v0.2.53 (Apache-2.0, see NOTICE).
+/// Everything here runs on the engine's UI thread. Strings are copied by whoever receives them, so an argument only has to
+/// live for its call.
+namespace engine
+
+pub const FD_READABLE: u32 = 1
+pub const SURFACE_X11: u32 = 2
+pub const SURFACE_WAYLAND: u32 = 3
+
+priv const MIN_VERSION: u32 = 2
+priv const SIZE: u32 = 104
+
+/// Where each call sits in the table, in eight-byte words. Word 0 holds the version and the size.
+priv const SET_EVENT_SINK: u64 = 1
+priv const HOST_CALL: u64 = 2
+priv const ENGINE_CALL: u64 = 3
+priv const POST_TASK: u64 = 5
+priv const WATCH_FD: u64 = 6
+priv const UNWATCH_FD: u64 = 7
+priv const DISPLAY: u64 = 8
+priv const ATTACH_WINDOW: u64 = 9
+priv const DETACH_WINDOW: u64 = 10
+priv const SET_QUESTIONS: u64 = 11
+priv const DISPLAY_DISPATCH: u64 = 12
+
+@repr(C) @derive(Copy)
+priv struct RawDisplay {
+    size: u32
+    kind: u32
+    name: u64
+    native_display: u64
+}
+
+/// How the engine is told about a window. The last four fields are for Wayland.
+@repr(C) @derive(Copy)
+priv struct WindowSurface {
+    size: u32
+    kind: u32
+    window: u64
+    native_display: u64
+    native_surface: u64
+    native_shell_surface: u64
+    native_toplevel: u64
+}
+
+pub extern service Calls {
+    @indirect priv fn host_call(fp: u64, verb: std.ffi.CStr, args: std.ffi.CStr, window: u64, reply: std.ffi.CFn<fn(u64, Option<std.ffi.CStr>) -> ()>, context: u64);
+    @indirect priv fn engine_call(fp: u64, name: std.ffi.CStr, profile: std.ffi.CStr, args: std.ffi.CStr, reply: std.ffi.CFn<fn(u64, Option<std.ffi.CStr>) -> ()>, context: u64);
+    @indirect priv fn set_event_sink(fp: u64, sink: Option<std.ffi.CFn<fn(u64, Option<std.ffi.CStr>, Option<std.ffi.CStr>) -> ()>>, context: u64);
+    @indirect priv fn post_task(fp: u64, delay_us: u64, task: std.ffi.CFn<fn(u64) -> ()>, context: u64) -> i32;
+    @indirect priv fn watch_fd(fp: u64, fd: i32, interest: u32, ready: std.ffi.CFn<fn(u64, i32, u32) -> ()>, context: u64) -> u64;
+    @indirect priv fn unwatch_fd(fp: u64, watch: u64);
+    @indirect priv fn display(fp: u64) -> u64;
+    @indirect priv fn attach_window(fp: u64, surface: WindowSurface) -> i32;
+    @indirect priv fn detach_window(fp: u64, window: u64);
+    @indirect priv fn set_questions(fp: u64, ask: Option<std.ffi.CFn<fn(u64, Option<std.ffi.CStr>, u64, u64) -> ()>>, context: u64);
+    @indirect priv fn answer(fp: u64, context: u64, json: std.ffi.CStr);
+    @indirect priv fn set_dispatch(fp: u64, task: Option<std.ffi.CFn<fn(u64) -> ()>>, context: u64);
+}
+
+/// An engine this app cannot use.
+@derive(Copy, Eq, Show)
+pub enum Refused { TooOld, MissingCalls }
+
+/// The hot calls and the engine's table for installing and clearing callbacks. It lives until app stop returns.
+@derive(Copy)
+pub struct Table {
+    priv host_call: u64
+    priv post_task: u64
+    priv watch_fd: u64
+    priv unwatch_fd: u64
+    priv display: u64
+    priv attach_window: u64
+    priv detach_window: u64
+    priv address: u64
+}
+
+/// `address` is the engine's own table, readable for at least the eight bytes that state its version and size.
+pub fn Table.read(address: u64) -> Table needs { std.Unsafe } fails { Refused } {
+    let head = std.ffi.Ptr.from_raw<u32>(address)
+    if head.is_null() || head.read_at(0) < MIN_VERSION || head.read_at(1) < SIZE { fail .TooOld }
+    let words = std.ffi.Ptr.from_raw<u64>(address)
+    for at in [SET_EVENT_SINK, HOST_CALL, ENGINE_CALL, POST_TASK, WATCH_FD, UNWATCH_FD, DISPLAY, ATTACH_WINDOW, DETACH_WINDOW, SET_QUESTIONS] {
+        if words.read_at(at) == 0 { fail .MissingCalls }
+    }
+    Table {
+        host_call: words.read_at(HOST_CALL), post_task: words.read_at(POST_TASK)
+        watch_fd: words.read_at(WATCH_FD), unwatch_fd: words.read_at(UNWATCH_FD), display: words.read_at(DISPLAY)
+        attach_window: words.read_at(ATTACH_WINDOW), detach_window: words.read_at(DETACH_WINDOW)
+        address
+    }
+}
+
+/// The windowing system the engine draws on, or 0 for an incomplete display.
+pub fn Table.display_kind(t: Table) -> u32 needs { Calls, std.Unsafe } {
+    let display = std.ffi.Ptr.from_raw<u32>(Calls.display(t.display))
+    if display.is_null() || display.read() < 8 { 0 } else { display.read_at(1) }
+}
+
+/// The borrowed wl_display, only if the engine can also wake us after reading it.
+pub fn Table.wayland_display(t: Table) -> u64 needs { Calls, std.Unsafe } {
+    let address = Calls.display(t.display)
+    if t.slot(DISPLAY_DISPATCH) == 0 || address == 0 || std.ffi.Ptr.from_raw<u32>(address).read() < 24 { return 0 }
+    let display = std.ffi.Ptr.from_raw<RawDisplay>(address).read()
+    if display.kind == SURFACE_WAYLAND { display.native_display } else { 0 }
+}
+
+priv fn Table.slot(t: Table, at: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u64>(t.address).read_at(at)
+}
+
+pub fn Table.set_dispatch(t: Table, task: Option<std.ffi.CFn<fn(u64) -> ()>>, context: u64) needs { Calls, std.Unsafe } {
+    let fp = t.slot(DISPLAY_DISPATCH)
+    if fp != 0 { Calls.set_dispatch(fp, task, context) }
+}
+
+/// Installs the UI thread's question handler. Its last two arguments are the answer function and its context.
+pub fn Table.set_questions(t: Table, ask: Option<std.ffi.CFn<fn(u64, Option<std.ffi.CStr>, u64, u64) -> ()>>, context: u64) needs { Calls, std.Unsafe } {
+    Calls.set_questions(t.slot(SET_QUESTIONS), ask, context)
+}
+
+/// Call at most once, before the question handler returns. Silence leaves the engine's default in place.
+pub fn answer(fp: u64, context: u64, yes: bool) needs { Calls } {
+    Calls.answer(fp, context, if yes { c"true" } else { c"false" })
+}
+
+/// Asks the engine for `verb` in `window`. `args` is JSON, and so is the reply, which comes once: inside this call or later.
+pub fn Table.host_call(t: Table, verb: str, args: str, window: u64, reply: std.ffi.CFn<fn(u64, Option<std.ffi.CStr>) -> ()>, context: u64) needs { Calls } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        Calls.host_call(t.host_call, std.ffi.CStr.from_str(verb)?, std.ffi.CStr.from_str(args)?, window, reply, context)
+    }
+}
+
+/// Asks one of the engine's services, such as its downloads, about `profile`. Otherwise like `host_call`.
+pub fn Table.engine_call(t: Table, name: str, profile: str, args: str, reply: std.ffi.CFn<fn(u64, Option<std.ffi.CStr>) -> ()>, context: u64) needs { Calls, std.Unsafe } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        Calls.engine_call(t.slot(ENGINE_CALL), std.ffi.CStr.from_str(name)?, std.ffi.CStr.from_str(profile)?, std.ffi.CStr.from_str(args)?, reply, context)
+    }
+}
+
+/// Has the engine report what happens as `sink(context, topic, json)`. It may do so inside any call to it.
+pub fn Table.set_event_sink(t: Table, sink: Option<std.ffi.CFn<fn(u64, Option<std.ffi.CStr>, Option<std.ffi.CStr>) -> ()>>, context: u64) needs { Calls, std.Unsafe } {
+    Calls.set_event_sink(t.slot(SET_EVENT_SINK), sink, context)
+}
+
+/// Runs `task(context)` once from the engine's loop, never inside this call. False once the engine is stopping.
+pub fn Table.post_task(t: Table, delay_us: u64, task: std.ffi.CFn<fn(u64) -> ()>, context: u64) -> bool needs { Calls } {
+    Calls.post_task(t.post_task, delay_us, task, context) == 0
+}
+
+/// Runs `ready` for as long as `fd` can be read. Returns the watch, or 0 when refused.
+pub fn Table.watch_readable(t: Table, fd: i32, ready: std.ffi.CFn<fn(u64, i32, u32) -> ()>, context: u64) -> u64 needs { Calls } {
+    Calls.watch_fd(t.watch_fd, fd, FD_READABLE, ready, context)
+}
+
+pub fn Table.unwatch(t: Table, watch: u64) needs { Calls } { Calls.unwatch_fd(t.unwatch_fd, watch) }
+
+/// Lets the engine put pages in the X11 window `xid`.
+pub fn Table.attach_x11(t: Table, xid: u64) -> bool needs { Calls } {
+    let surface = WindowSurface {
+        size: 48, kind: SURFACE_X11, window: xid
+        native_display: 0, native_surface: 0, native_shell_surface: 0, native_toplevel: 0
+    }
+    Calls.attach_window(t.attach_window, surface) == 0
+}
+
+/// The wl_surface doubles as the window handle. Popups need the shell surface and toplevel too.
+pub fn Table.attach_wayland(t: Table, display: u64, surface: u64, shell: u64, top: u64) -> bool needs { Calls } {
+    let window = WindowSurface {
+        size: 48, kind: SURFACE_WAYLAND, window: surface
+        native_display: display, native_surface: surface, native_shell_surface: shell, native_toplevel: top
+    }
+    Calls.attach_window(t.attach_window, window) == 0
+}
+
+/// Takes the window's pages away. Call it before the window goes.
+pub fn Table.detach(t: Table, window: u64) needs { Calls } { Calls.detach_window(t.detach_window, window) }

@@ -1,0 +1,32 @@
+/// Where Bloodia keeps its things.
+///
+///     ROOT/state/                     the session and each profile's history, written by this package
+///     ROOT/Chromium/Default/          the default profile's cookies, logins and site data, written by the engine
+///     ROOT/Chromium/Profile NAME/     the same for any other profile, NAME being `ProfileId.engine_name`
+///
+/// ROOT is what the engine must get as `ARDIA_DATA_DIR`, and ROOT/Chromium as `--user-data-dir`. Without them the engine
+/// uses the folders of an installed Ardia.
+namespace store
+
+/// Bloodia's folder for this person: `$XDG_DATA_HOME/bloodia` on Linux, by default `~/.local/share/bloodia`, and
+/// `~/Library/Application Support/Bloodia` on macOS. `None` when the system does not say where home is.
+pub fn root_folder(macos: bool) -> Option<str> needs { std.sys.Env } {
+    let home = absolute("HOME")
+    if macos {
+        let .Some(h) = home else { return .None }
+        return .Some(std.path.join(h, "Library/Application Support/Bloodia"))
+    }
+    if absolute("XDG_DATA_HOME") is .Some(data) { return .Some(std.path.join(data, "bloodia")) }
+    let .Some(h) = home else { return .None }
+    .Some(std.path.join(h, ".local/share/bloodia"))
+}
+
+/// The XDG rules say to ignore a relative path.
+priv fn absolute(name: str) -> Option<str> needs { std.sys.Env } {
+    let .Some(path) = std.sys.Env.var_non_empty(name) else { return .None }
+    if path.starts_with("/") { .Some(path) } else { .None }
+}
+
+pub fn state_folder(root: str) -> str { std.path.join(root, "state") }
+
+pub fn engine_folder(root: str) -> str { std.path.join(root, "Chromium") }

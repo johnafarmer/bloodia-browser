@@ -1,0 +1,238 @@
+/// The whole window drawn with no graphics and no real font, and what a person's input makes of it.
+namespace skin
+
+struct Desk { pub win: WindowView, pub did: Vec<Act> }
+
+fn desk(frame: Frame, move body: Body) -> Desk {
+    Desk {
+        did: []
+        win: WindowView {
+            frame, body, title: "Page", light: false
+            sidebar: SidebarView {
+                header: HeaderView { back: true }, profile: "Home", host: "nga.gov"
+                pins: [Pin { id: 90, title: "Mail" }, Pin { id: 91, title: "Diary" }]
+                rows: [
+                    .Tab(TabRow { id: 1, title: "One", selected: true })
+                    .Group(GroupRow { id: 50, title: "Group" })
+                    .Tab(TabRow { id: 2, title: "Two", in_group: true, sound: .Playing })
+                    .Tab(TabRow { id: 3, title: "Three", state: .Failed })
+                ]
+            }
+        }
+    }
+}
+
+fn paint_desk(d: Desk, mut v: ui.View<Act>) { draw(d.win, Art {}, mut v) }
+
+fn on_desk(mut d: Desk, move act: Act, move cmds: ui.Cmds<Act>) -> ui.Cmds<Act> {
+    d.did.push(move act)
+    move cmds
+}
+
+fn open(d: Desk) -> ui.Scene<Act> {
+    let w = ui.Scene.open<Act>(1024, 1000.0, 700.0)
+    step(mut w, d)
+    w
+}
+
+fn step(mut w: ui.Scene<Act>, d: Desk) { let _ = w.step_with(d, mut ui.FakeShell {}, ui.OutlineText {}, paint_desk) }
+
+fn click(mut w: ui.Scene<Act>, mut d: Desk, x: f32, y: f32) {
+    w.input_with(mut d, .Move { x, y }, paint_desk, on_desk)
+    step(mut w, d)
+    w.input_with(mut d, .Down { x, y }, paint_desk, on_desk)
+    step(mut w, d)
+    w.input_with(mut d, .Up { x, y }, paint_desk, on_desk)
+    step(mut w, d)
+}
+
+test "each control says what was done to it" {
+    let d = desk(.Mac, .Page)
+    let w = open(d)
+    // On macOS with two pins: header 0, profile 52, address 98, pins 134, list 170.
+    click(mut w, mut d, 192.0, 28.0)
+    click(mut w, mut d, 224.0, 28.0)
+    click(mut w, mut d, 40.0, 72.0)
+    click(mut w, mut d, 100.0, 116.0)
+    click(mut w, mut d, 254.0, 116.0)
+    click(mut w, mut d, 100.0, 150.0)
+    click(mut w, mut d, 60.0, 196.0)
+    click(mut w, mut d, 252.0, 196.0)
+    click(mut w, mut d, 60.0, 233.0)
+    // Forward and the site controls are off, so nothing for them.
+    assert d.did == [
+        Act.Back, Act.OpenProfiles, Act.EditAddress, Act.TakeTab { id: 91 }, Act.DropTab { id: 91, kept: false }
+        Act.TakeTab { id: 1 }, Act.DropTab { id: 1, kept: false }, Act.CloseTab { id: 1 }, Act.FoldGroup { id: 50 }
+    ]
+}
+
+test "a playing tab's icon mutes it, and New tab opens one" {
+    let d = desk(.Linux, .Page)
+    let w = open(d)
+    // 28 lower than on macOS.
+    click(mut w, mut d, 100.0, 298.0)
+    click(mut w, mut d, 229.0, 298.0)
+    click(mut w, mut d, 100.0, 377.0)
+    assert d.did == [Act.TakeTab { id: 2 }, Act.DropTab { id: 2, kept: false }, Act.ToggleSound { id: 2 }, Act.NewTab]
+}
+
+test "Tab reaches the first control, and the ring shows" {
+    let d = desk(.Mac, .Page)
+    let w = open(d)
+    w.input_with(mut d, .Key { key: .Tab }, paint_desk, on_desk)
+    step(mut w, d)
+    assert !w.focused().is_none()
+    assert w.focus_visible()
+    let ring = w.slab.shown.focus_anchor.to_u64()
+    assert ring < w.slab.shown.id.len()
+    assert w.slab.shown.presented[ring] == ui.Rect.new(148.5, 16.5, 23.0, 23.0)
+    w.input_with(mut d, .Key { key: .Enter }, paint_desk, on_desk)
+    assert d.did == [Act.ToggleSidebar]
+}
+
+test "a press picks a tab, and dragging it far enough moves it" {
+    let d = desk(.Mac, .Page)
+    let w = open(d)
+    w.input_with(mut d, .Move { x: 60.0, y: 196.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Down { x: 60.0, y: 196.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Move { x: 60.0, y: 198.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Move { x: 60.0, y: 236.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Up { x: 60.0, y: 236.0 }, paint_desk, on_desk)
+    assert d.did == [Act.TakeTab { id: 1 }, Act.DragTab { id: 1, x: 60.0, y: 219.0 }, Act.DropTab { id: 1, kept: true }]
+}
+
+test "a menu takes the press outside it, and Escape" {
+    let d = desk(.Mac, .Page)
+    d.win.menu = .Some(MenuView {
+        x: 300.0, y: 300.0
+        items: [.Entry { id: 7, label: "Pin", keys: "", enabled: true, checked: false }, .Line
+            .Entry { id: 8, label: "Move", keys: "Ctrl+M", enabled: false, checked: false }]
+    })
+    let w = open(d)
+    click(mut w, mut d, 60.0, 196.0)
+    click(mut w, mut d, 340.0, 320.0)
+    click(mut w, mut d, 340.0, 362.0)
+    w.input_with(mut d, .Key { key: .Escape }, paint_desk, on_desk)
+    assert d.did == [Act.CloseMenu, Act.PickMenu { id: 7 }, Act.CloseMenu]
+}
+
+test "the wheel scrolls the list, over a row or beside one" {
+    let d = desk(.Mac, .Page)
+    let w = open(d)
+    w.input_with(mut d, .Wheel { x: 60.0, y: 196.0, dy: 30.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Wheel { x: 60.0, y: 600.0, dy: -5.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Wheel { x: 60.0, y: 28.0, dy: 30.0 }, paint_desk, on_desk)
+    assert d.did == [Act.Scroll { by: 30.0 }, Act.Scroll { by: -5.0 }]
+}
+
+test "nothing is painted where the page goes" {
+    for frame in [Frame.Mac, Frame.Linux] {
+        let d = desk(frame, .Page)
+        let w = open(d)
+        let page = page_area(frame, 1000.0, 700.0, 280.0)
+        let shown = w.slab.shown
+        let inside: u64 = 0
+        for i in 0..shown.id.len() {
+            let paints = shown.style[i].bg is .Some(c) && c.a > 0.0
+            let at = shown.presented[i]
+            if paints && at.right() > page.x + 0.01 && at.bottom() > page.y + 0.01 { inside += 1 }
+        }
+        assert inside == 0
+    }
+}
+
+test "with motion off a folded group is folded at once, and with it on it takes its time" {
+    for (pref, moves) in [(ui.MotionPref.Full, true), (ui.MotionPref.Reduced, false), (ui.MotionPref.Instant, false)] {
+        let d = desk(.Mac, .Page)
+        let w = ui.Scene.open<Act>(1024, 1000.0, 700.0)
+        w.prefer(pref)
+        w.input_with(mut d, .Tick { now_ns: 1_000_000_000 }, paint_desk, on_desk)
+        step(mut w, d)
+        let three = ui.key("window").child("sidebar").child("in").child("list").child("in").child("rows").child("tab-3").child("in")
+        let before = w.rect_of(three)
+        d.win.sidebar.rows[1] = .Group(GroupRow { id: 50, title: "Group", folded: true })
+        w.invalidate()
+        step(mut w, d)
+        w.input_with(mut d, .Tick { now_ns: 1_050_000_000 }, paint_desk, on_desk)
+        step(mut w, d)
+        if before is .Some(a) && w.rect_of(three) is .Some(b) {
+            if moves { assert b.y < a.y && b.y > a.y - 37.0 } else { assert b.y == a.y - 37.0 }
+        } else {
+            assert false
+        }
+    }
+}
+
+test "no two parts share a name, which would cross their clicks" {
+    for frame in [Frame.Mac, Frame.Linux] {
+        let d = desk(frame, .NewTab(NewTabView { recent: [Recent { id: 1, title: "One", host: "a.example" }] }))
+        d.win.sidebar.on_new_tab = .Some(4)
+        d.win.menu = .Some(MenuView { kind: .Profile, x: 9.0, y: 9.0, items: [.Line, .Line] })
+        let w = open(d)
+        let seen: Set<u64> = Set.new()
+        for id in w.slab.shown.id { assert seen.insert(id.bits) }
+    }
+}
+
+test "the new tab page takes typing, Enter and a recent page" {
+    let d = desk(.Mac, .NewTab(NewTabView { recent: [Recent { id: 4, title: "One", host: "a.example" }] }))
+    let w = open(d)
+    // At 1000 by 700 the line is at (321, 290) and the first page at 348.
+    click(mut w, mut d, 400.0, 310.0)
+    w.input_with(mut d, .Commit { text: "x" }, paint_desk, on_desk)
+    w.input_with(mut d, .Key { key: .Enter }, paint_desk, on_desk)
+    click(mut w, mut d, 360.0, 364.0)
+    assert d.did == [Act.Type { text: "x" }, Act.Go { mods: ui.Mods {} }, Act.PickRecent { id: 4 }]
+}
+
+test "a pin can be dragged, and a middle click closes it" {
+    let d = desk(.Mac, .Page)
+    let w = open(d)
+    w.input_with(mut d, .Down { x: 40.0, y: 150.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Move { x: 60.0, y: 250.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Up { x: 60.0, y: 250.0 }, paint_desk, on_desk)
+    assert d.did == [Act.TakeTab { id: 90 }, Act.DragTab { id: 90, x: 60.0, y: 234.0 }, Act.DropTab { id: 90, kept: true }]
+}
+
+test "the app's keys come through a menu and the command bar, and Tab with Control is one of them" {
+    let hot = Hot { key: .Tab, mods: ui.Mods { cmd: true } }
+    for over in 0..3 {
+        let d = desk(.Linux, .Page)
+        d.win.keys = [hot]
+        if over == 1 { d.win.menu = .Some(theme_menu(.Linux, 280.0, .Dark, BLOOD)) }
+        if over == 2 { d.win.command = .Some(CommandView { field: ui.TextField {}, rows: [] }) }
+        let w = open(d)
+        if over == 2 { w.input_with(mut d, .Focus { id: command_field() }, paint_desk, on_desk) }
+        w.input_with(mut d, .Key { key: hot.key, mods: hot.mods }, paint_desk, on_desk)
+        assert d.did == [Act.Key { hot }]
+    }
+}
+
+test "a desktop's own title bar leaves the window without ours" {
+    assert top_of(.LinuxFramed) == 0.0
+    assert parts(.LinuxFramed, 280.0, 0).header_h == parts(.Linux, 280.0, 0).header_h
+    assert page_area(.LinuxFramed, 1000.0, 700.0, 280.0) == ui.Rect.new(281.0, 0.0, 719.0, 700.0)
+}
+
+/// The quickest of five frames with `count` tabs, all in one folded group or in none.
+fn frame_ns(count: u64, in_group: bool) -> u64 needs { std.sys.Clock } {
+    let d = desk(.Linux, .Page)
+    d.win.sidebar.rows = if in_group { [.Group(GroupRow { id: 1, title: "Group", folded: true })] } else { [] }
+    for i in 0..count { d.win.sidebar.rows.push(.Tab(TabRow { id: i + 2, title: "Tab", in_group })) }
+    let w = open(d)
+    let best: u64 = 0
+    for i in 0..5 {
+        w.invalidate()
+        let start = std.sys.Clock.now()
+        step(mut w, d)
+        let took = std.sys.Clock.now() - start
+        if i == 0 || took < best { best = took }
+    }
+    best
+}
+
+test "a frame with a huge folded group takes about as long as one with as many loose tabs" {
+    provide { std.sys.Clock.Live } {
+        assert frame_ns(20000, true) < frame_ns(20000, false) * 3
+    }
+}

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>Bloodia · Moonlit Lancet</title>
+  <path fill="currentColor" fill-rule="evenodd"
+        d="M3 14V8Q3 4 8 0Q13 4 13 8V14H14V16H2V14Z
+           M5 14H7V9Q7 8 6 7.5Q5 8 5 9Z
+           M11 14H9V9Q9 8 10 7.5Q11 8 11 9Z
+           M5.75 5A2.25 2.25 0 1 0 10.25 5A2.25 2.25 0 1 0 5.75 5Z
+           M7 5A1 1 0 1 0 9 5A1 1 0 1 0 7 5Z"/>
+</svg>

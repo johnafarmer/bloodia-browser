@@ -1,0 +1,296 @@
+/// What Bloodia does, as one function from what happened to what the engine should do. Each platform feeds it events and
+/// carries out the operations (`ops.blood`); it touches neither the engine nor a window itself.
+namespace app
+
+pub struct Browser {
+    pub model: Model
+    screens: Vec<Screen>
+    pages: Vec<Live>
+    icons: Vec<Icon>
+    /// The model's revision when its icons were last looked at.
+    icons_seen: Option<u64>
+    /// The window the person is in.
+    focus: Option<WindowId>
+    /// The window that is closing, one page at a time.
+    leaving: Option<WindowId>
+    partings: Vec<Parting>
+    quitting: bool
+    /// Counts up with every step, and never goes back.
+    now: u64
+    /// The time as the platform last told it, in milliseconds.
+    clock: u64
+    /// Operations the platform has not taken yet.
+    out: Vec<EngineOp>
+    /// Whose title bar the windows have. The platform sets it before `start` when it is not this system's usual one, and
+    /// again if the desktop turns out to put its own bar there.
+    pub frame: skin.Frame
+    /// Whether what Bloodia paints over a page can let it through: true on Wayland and macOS, false on X11.
+    pub tints_page: bool
+    /// The chosen theme. The platform sets the saved one before `start`.
+    pub theme: skin.Theme
+    /// How much blood every window shows, from 0 to 100. The platform sets the saved amount before `start`.
+    pub blood: u8
+    /// Whether `blood` has changed since it was last written down.
+    blood_changed: bool
+    system_light: bool
+    less_motion: bool
+    /// A number from the system's random source, for the profiles made in this run. The platform sets it before `start`.
+    pub random: u64
+    /// Every shortcut, as the windows listen for it.
+    keys: Vec<skin.Hot>
+}
+
+pub fn Browser.new(move model: Model) -> Browser {
+    let keys: Vec<skin.Hot> = []
+    for (chord, _) in shortcuts(System.current()) {
+        if chord.to_hot() is .Some(hot) { keys.push(hot) }
+        // With Shift held Blood names the brackets by what they type then.
+        for (plain, shifted) in [("[", "{"), ("]", "}")] {
+            let other = Chord { key: shifted.clone(), ..chord.clone() }
+            if chord.shift && chord.key == plain && other.to_hot() is .Some(hot) { keys.push(hot) }
+        }
+    }
+    Browser {
+        model: move model, screens: [], pages: [], icons: [], icons_seen: .None, focus: .None, leaving: .None, partings: [], quitting: false, now: 0, clock: 0, out: []
+        frame: if System.current() == .Mac { .Mac } else { .Linux }, tints_page: true, theme: .System, blood: skin.BLOOD, blood_changed: false, system_light: false, less_motion: false
+        random: 0, keys
+    }
+}
+
+/// Opens the windows the model has, or one for `url`. A `url` beside restored windows opens in a new tab.
+pub fn Browser.start(mut b: Browser, url: str) -> Vec<EngineOp> {
+    let now = b.tick()
+    if b.model.windows.is_empty() { b.carry(b.model.open_window(DEFAULT_PROFILE, url, now)) }
+    else {
+        b.carry(b.model.start(now))
+        if !url.is_empty() { b.carry(b.model.open(b.model.windows[0].id, NewTab { url: url.clone() }, now)) }
+    }
+    b.ask_for_icons()
+    b.take_ops()
+}
+
+/// Tells the time, in milliseconds. Call it before an event and before reading input. Without it tabs still know which was
+/// used last.
+pub fn Browser.set_clock(mut b: Browser, now: u64) {
+    if now < b.clock { b.turn_back(b.clock - now) }
+    b.clock = now
+    b.now = std.num.max(b.now, now)
+}
+
+fn Browser.tick(mut b: Browser) -> u64 {
+    b.now += 1
+    b.now
+}
+
+/// What was asked of the engine since the last call, in order.
+pub fn Browser.take_ops(mut b: Browser) -> Vec<EngineOp> { std.mem.take(mut b.out) }
+
+pub fn Browser.on(mut b: Browser, event: Event) -> Vec<EngineOp> {
+    b.handle(event)
+    b.take_ops()
+}
+
+/// Does what a control or a key asks, leaving the operations for `take_ops`.
+fn Browser.act(mut b: Browser, window: WindowId, move msg: Msg) { b.handle(.Message { window, msg: move msg }) }
+
+fn Browser.handle(mut b: Browser, event: Event) {
+    if event.used_window() is .Some(window) {
+        b.leaving = .None
+        b.focus = .Some(window)
+    }
+    match event {
+        .WindowReady { window, width, height } => {
+            let .Some(s) = b.screen(window) else { return }
+            if b.screens[s].ready { return }
+            b.screens[s].ready = true
+            b.screens[s].width = width
+            b.screens[s].height = height
+            b.focus = .Some(window)
+            b.arrange()
+            b.ask_for(window)
+            b.give_keyboard(window)
+        }
+        .WindowFailed { window } => {
+            // A window that never came up has nothing to bring back.
+            b.carry(b.model.close_window(window))
+        }
+        .WindowResized { window, width, height } => {
+            let .Some(s) = b.screen(window) else { return }
+            if b.screens[s].width == width && b.screens[s].height == height { return }
+            b.screens[s].width = width
+            b.screens[s].height = height
+            if b.model.window(window) is .Some(w) {
+                b.model.place_window(window, WindowPlace { width: width.to_i32(), height: height.to_i32(), ..w.place })
+            }
+        }
+        .WindowFocused { window } => {
+            b.focus = .Some(window)
+            if b.screen(window) is .Some(s) { b.screens[s].chrome.active = true }
+            b.give_keyboard(window)
+        }
+        .WindowBlurred { window } => if b.screen(window) is .Some(s) { b.screens[s].chrome.active = false }
+        .WindowClosed { window } => b.close_window(window)
+        .KeyPressed { window, chord } => {
+            if shortcut_for(System.current(), chord) is .Some(k) { b.receive(window, .Do { command: k.command }) }
+            else if chord.key == "Escape" { b.dismiss(window) }
+        }
+        .PagePressed { window } => {
+            if b.screen(window) is .Some(s) { b.screens[s].chrome.pressed = false }
+            b.dismiss(window)
+        }
+        .Message { window, msg } => b.receive(window, msg)
+        .PageOpened { page } => b.page_opened(page)
+        .PageChanged { page, change } => b.page_changed(page, change)
+        .PageClosed { page } => b.page_closed(page)
+        .IconFetched { address, file } => b.icon_fetched(address, file)
+        .PageWanted { page } => if b.model.tab_of_page(page) is .Some(tab) { b.carry(b.model.switch_to(tab, b.tick())) }
+        .PageOffered { opener, adopt, url, background } => b.take_offer(opener, adopt, url, background)
+        .Quitting => b.quitting = true
+        .QuitCancelled => {
+            b.quitting = false
+            if b.focus is .Some(window) { b.give_keyboard(window) }
+        }
+        .Refused { page, wish } => b.notify(page, wish)
+        .SystemLook { light, less_motion } => {
+            b.system_light = light
+            b.less_motion = less_motion
+        }
+        .Tick => b.time_passed()
+    }
+    let freed = b.close_orphans()
+    b.arrange()
+    for window in freed { b.give_keyboard(window) }
+    b.ask_for_icons()
+}
+
+/// The window the person did this in, for an event that a person makes. It ends the closing of a window that a page held up.
+priv fn Event.used_window(e: Event) -> Option<WindowId> {
+    match e {
+        .KeyPressed { window, .. } | .PagePressed { window } | .Message { window, .. } | .WindowClosed { window } => .Some(window)
+        _ => .None
+    }
+}
+
+/// Puts away what lies over the page, and gives the page the keyboard back.
+priv fn Browser.dismiss(mut b: Browser, window: WindowId) {
+    let .Some(s) = b.screen(window) else { return }
+    let held = b.screens[s].chrome.holds_keyboard()
+    b.close_panels(s)
+    b.at_edge(s, false)
+    if !held { return }
+    b.arrange()
+    b.give_keyboard(window)
+}
+
+fn Browser.receive(mut b: Browser, window: WindowId, msg: Msg) {
+    let .Some(at) = b.screen(window) else { return }
+    let held = b.screens[at].chrome.holds_keyboard()
+    let returns = if msg is .Did { act } { returns_keyboard(act) } else { msg is .SelectTab { .. } }
+    let now = b.tick()
+    // Any other act means the button is up, whether or not the release was seen.
+    if !(msg is .Did { act: .DragTab { .. } }) && !(msg is .Did { act: .DropTab { .. } }) && !(msg is .Did { act: .Settle }) { b.screens[at].chrome.pressed = false }
+    match msg {
+        .Did { act } => b.did(at, act)
+        .Do { command } => b.run(window, command)
+        .SelectTab { tab } => b.carry(b.model.switch_to(tab, now))
+        .CloseTab { tab } => b.close_tab(tab)
+        .MuteTab { tab, muted } => b.carry(b.model.mute(tab, muted))
+        .ShowProfile { profile } => b.carry(b.model.switch_profile(window, profile, now))
+        .Go { address } => if b.model.selected(window) is .Some(tab) { b.carry(b.model.navigate(tab, address)) }
+    }
+    // The window may be gone, or another one.
+    let .Some(s) = b.screen(window) else { return }
+    if held != b.screens[s].chrome.holds_keyboard() || returns {
+        b.arrange()
+        b.give_keyboard(window)
+    }
+}
+
+/// The page the window really shows, if a tab has it. A tab that was just selected may still wait for its own.
+fn Browser.shown_page(b: Browser, window: WindowId) -> Option<PageId> {
+    let .Some(s) = b.screen(window) else { return .None }
+    let .Some(page) = b.screens[s].shown else { return .None }
+    if b.model.tab_of_page(page).is_some() { .Some(page) } else { .None }
+}
+
+/// The tab whose page the window really shows.
+fn Browser.shown_tab(b: Browser, window: WindowId) -> Option<TabId> { b.model.tab_of_page(b.shown_page(window)?) }
+
+/// A page that is open is asked first, because it may hold unsaved work. The tab closes when the engine says it is gone.
+fn Browser.close_tab(mut b: Browser, id: TabId) {
+    b.leave_parting(id)
+    if b.model.tab(id) is .Some(tab) {
+        if tab.page is .Some(page) { if b.is_open(page) { b.out.push(.AskToClose { page }); return } }
+    }
+    b.carry(b.model.close(id, b.tick()))
+}
+
+/// The last window ends the app and keeps its tabs for the next start. Any other asks its pages one after the other, and
+/// closes when all are gone. A page that stays keeps the window.
+fn Browser.close_window(mut b: Browser, window: WindowId) {
+    if b.model.windows.len() <= 1 { b.out.push(.Quit); return }
+    b.leaving = .Some(window)
+    b.leave_next()
+}
+
+/// Asks the next page of the closing window. The shown one is last, so the window is not bare while the others are asked.
+priv fn Browser.leave_next(mut b: Browser) {
+    let .Some(window) = b.leaving else { return }
+    let shown: Option<PageId> = if b.screen(window) is .Some(s) { b.screens[s].shown } else { .None }
+    let next: Option<PageId> = .None
+    for p in b.pages {
+        if p.window != window || p.stage != .Open || p.closing { continue }
+        if next == .None || next == shown { next = .Some(p.page) }
+    }
+    if next is .Some(page) { b.out.push(.AskToClose { page }); return }
+    b.leaving = .None
+    b.carry(b.model.close_window(window))
+}
+
+priv fn Browser.page_closed(mut b: Browser, page: PageId) {
+    let window: Option<WindowId> = if b.live(page) is .Some(p) { .Some(b.pages[p].window) } else { .None }
+    b.forget_page(page)
+    // While the app ends, its pages end with it. The session keeps their tabs.
+    if b.quitting { return }
+    if b.leaving != .None && window == b.leaving {
+        // The tab stays, so the window comes back whole when it is reopened or when a later page holds it.
+        b.model.page_slept(page)
+        b.leave_next()
+        return
+    }
+    if !b.part(page) { b.carry(b.model.page_closed(page, b.tick())) }
+    if window is .Some(w) { b.keep_keyboard(w) }
+}
+
+/// An icon's address is kept in the session and in every row. Longer ones are pictures packed into an address.
+priv const MAX_ICON_ADDRESS: u64 = 65536
+
+priv fn Browser.page_changed(mut b: Browser, page: PageId, change: PageChange) {
+    let now = b.tick()
+    match change {
+        .NotOpened => {
+            let window: Option<WindowId> = if b.live(page) is .Some(p) { .Some(b.pages[p].window) } else { .None }
+            b.model.page_changed(page, change, now)
+            b.forget_page(page)
+            if window is .Some(w) { b.keep_keyboard(w) }
+        }
+        .Icon { address } if address.len() > MAX_ICON_ADDRESS => b.model.page_changed(page, .Icon { address: "" }, now)
+        .Icon { address } => {
+            b.model.page_changed(page, change, now)
+            b.icon_named(address)
+        }
+        _ => b.model.page_changed(page, change, now)
+    }
+}
+
+/// Takes in a page that another page opened, beside its opener and with the opener's cookies.
+priv fn Browser.take_offer(mut b: Browser, opener: Option<PageId>, adopt: str, url: str, background: bool) {
+    let refuse = EngineOp.RefuseOffer { adopt: adopt.clone() }
+    if b.quitting || adopt.is_empty() { b.out.push(move refuse); return }
+    let .Some(from) = opener else { b.out.push(move refuse); return }
+    let .Some(tab) = b.model.tab_of_page(from) else { b.out.push(move refuse); return }
+    let .Some(window) = b.model.window_of(tab) else { b.out.push(move refuse); return }
+    // The tab must not pass for one of Bloodia's own pages.
+    let address = if is_own_page(url) { "about:blank" } else { url.clone() }
+    b.carry(b.model.open(window, NewTab { url: address, opener: .Some(tab), background, adopt: adopt.clone() }, b.tick()))
+}

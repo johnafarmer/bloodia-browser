@@ -1,0 +1,136 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index 5d81e16..f7a0fb7 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -541,2 +541,9 @@ pub extern service NativeWindowHost {
+     fn leave_keyboard(host: u64) -> u64 = "blood_ui_leave_keyboard"
++    /// Focus this X11 window's controls. A press handed back to a native child emits EV_BLUR with a = 1.
++    fn take_keyboard(host: u64) -> u64 = "blood_ui_take_keyboard"
++    /// Sequence native child key presses through the owner's event loop.
++    fn order_child_keys(host: u64) = "blood_ui_order_child_keys"
++    /// Resume X11 after applying focus changes. A return of 1 needs replay_child_key on the native loop.
++    fn resume_keyboard(host: u64) -> u64 = "blood_ui_resume_keyboard"
++    fn replay_child_key(host: u64) = "blood_ui_replay_child_key"
+ }
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 93a81eb..568aa4f 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2307,2 +2307,50 @@ uint64_t blood_ui_leave_keyboard(uint64_t host) {
+ }
++uint64_t blood_ui_take_keyboard(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->kind != UI_SURFACE_XCB) return 0u;
++    // With focus on the parent X11 still sends keys to the child under the pointer.
++    // Focus a sibling instead. It needs no pixels and dies with the parent.
++    if (!s->x11_keyboard) {
++        s->x11_keyboard = xcb_generate_id(s->xcb);
++        uint32_t events = XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_KEY_RELEASE | XCB_EVENT_MASK_FOCUS_CHANGE;
++        xcb_create_window(s->xcb, 0, s->x11_keyboard, s->xwin, -1, -1, 1, 1, 0,
++                          XCB_WINDOW_CLASS_INPUT_ONLY, XCB_COPY_FROM_PARENT, XCB_CW_EVENT_MASK, &events);
++        xcb_map_window(s->xcb, s->x11_keyboard);
++        // A key can dismiss a control. Let the app choose the next key's destination first.
++        xcb_grab_key(s->xcb, 0, s->x11_keyboard, XCB_MOD_MASK_ANY, XCB_GRAB_ANY,
++                     XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_SYNC);
++    }
++    xcb_set_input_focus(s->xcb, XCB_INPUT_FOCUS_PARENT, s->x11_keyboard, XCB_CURRENT_TIME);
++    return xcb_flush(s->xcb) > 0;
++}
++uint64_t blood_ui_resume_keyboard(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || !s->x11_pending_key) return 0;
++    xcb_window_t target = s->x11_pending_key;
++    s->x11_pending_key = XCB_NONE;
++    if (target != s->x11_keyboard) return 1;
++    xcb_ungrab_keyboard(s->xcb, XCB_CURRENT_TIME);
++    xcb_flush(s->xcb);
++    return 0;
++}
++void blood_ui_order_child_keys(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->kind != UI_SURFACE_XCB) return;
++    xcb_query_tree_reply_t *tree = xcb_query_tree_reply(s->xcb, xcb_query_tree(s->xcb, s->xwin), NULL);
++    if (!tree) return;
++    xcb_window_t *children = xcb_query_tree_children(tree);
++    for (int i = 0; i < xcb_query_tree_children_length(tree); i++) {
++        if (children[i] != s->x11_keyboard)
++            xcb_grab_key(s->xcb, 0, children[i], XCB_MOD_MASK_ANY, XCB_GRAB_ANY,
++                         XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_SYNC);
++    }
++    free(tree);
++    xcb_flush(s->xcb);
++}
++void blood_ui_replay_child_key(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->kind != UI_SURFACE_XCB) return;
++    xcb_allow_events(s->xcb, XCB_ALLOW_REPLAY_KEYBOARD, XCB_CURRENT_TIME);
++    xcb_flush(s->xcb);
++}
+ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
+@@ -2688,2 +2736,6 @@ int32_t blood_ui_native_event_fd(uint64_t host) { (void)host; return -1; }
+ uint64_t blood_ui_leave_keyboard(uint64_t host) { (void)host; return 0u; }
++uint64_t blood_ui_take_keyboard(uint64_t host) { (void)host; return 0u; }
++uint64_t blood_ui_resume_keyboard(uint64_t host) { (void)host; return 0u; }
++void blood_ui_order_child_keys(uint64_t host) { (void)host; }
++void blood_ui_replay_child_key(uint64_t host) { (void)host; }
+ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 35788d9..0b7c642 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -212,2 +212,3 @@ typedef struct LinuxShell {
+     xcb_atom_t wm_take_focus;
++    xcb_window_t x11_keyboard, x11_pending_key;
+     uint32_t          x11_last_rel_time;
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index 42d0ed9..9f39813 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1158,2 +1158,20 @@ static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state) {
+
++// While Blood has the keyboard, see the first press on native children too. Window managers
++// may already own the corresponding grabs on the top-level window.
++static void x11_child_buttons(LinuxShell *s, bool take) {
++    xcb_query_tree_reply_t *tree = xcb_query_tree_reply(s->xcb, xcb_query_tree(s->xcb, s->xwin), NULL);
++    if (!tree) return;
++    xcb_window_t *children = xcb_query_tree_children(tree);
++    for (int i = 0; i < xcb_query_tree_children_length(tree); i++) {
++        if (children[i] == s->x11_keyboard) continue;
++        for (uint8_t button = 1; button <= 3; button++) {
++            if (take) xcb_grab_button(s->xcb, 0, children[i], XCB_EVENT_MASK_BUTTON_PRESS,
++                XCB_GRAB_MODE_SYNC, XCB_GRAB_MODE_SYNC, XCB_NONE, XCB_NONE, button, XCB_MOD_MASK_ANY);
++            else xcb_ungrab_button(s->xcb, button, children[i], XCB_MOD_MASK_ANY);
++        }
++    }
++    free(tree);
++    xcb_flush(s->xcb);
++}
++
+ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+@@ -1165,2 +1183,14 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+         bool synthetic = (ev->response_type & 0x80u) != 0u;
++        if (type == XCB_BUTTON_PRESS && s->x11_keyboard && !synthetic) {
++            const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
++            if (bp->event != s->xwin) {
++                // Return the keyboard before replaying the original press, including its timestamp.
++                xcb_set_input_focus(s->xcb, XCB_INPUT_FOCUS_PARENT, bp->event, bp->time);
++                xcb_allow_events(s->xcb, XCB_ALLOW_REPLAY_POINTER, bp->time);
++                xcb_flush(s->xcb);
++                ui_linux_push(s, (HostEvent){ .kind = EV_BLUR, .a = 1, .t_ns = mono_ns() });
++                free(ev);
++                continue;
++            }
++        }
+         if (type == XCB_CLIENT_MESSAGE) {
+@@ -1183,2 +1213,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             const xcb_key_press_event_t *kp = (const xcb_key_press_event_t *)ev;
++            if (!synthetic && kp->event != s->xwin) {
++                s->x11_pending_key = kp->event;
++                // Leave native input intact. X11 replays it to the focused window.
++                if (kp->event != s->x11_keyboard) { free(ev); continue; }
++            }
+             bool is_rep = x11_repeat_consume_press(
+@@ -1211,2 +1246,3 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             if (!s->no_key && fe->mode == XCB_NOTIFY_MODE_NORMAL && fe->detail != XCB_NOTIFY_DETAIL_POINTER) {
++                if (fe->event == s->x11_keyboard) x11_child_buttons(s, type == XCB_FOCUS_IN);
+                 set_focus(s, type == XCB_FOCUS_IN);

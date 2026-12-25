@@ -1,0 +1,24 @@
+namespace store
+
+test "the amount of blood comes back within its bounds, and the usual one stands in for a missing or damaged file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-blood")?
+        defer dir.close_quiet()
+        let root = dir.join("root")?
+        assert load_blood(root) == skin.BLOOD
+        for blood in [0u8, 100, 35] {
+            keep_blood(root, blood)?
+            assert load_blood(root) == blood
+        }
+        for (body, blood) in [("101", 100u8), ("99999999999", 100), ("7", 7)] {
+            blood_slot(root).save(body)?
+            assert load_blood(root) == blood
+        }
+        for name in ["blood", "blood.previous"] { std.sys.Fs.write(std.path.join(state_folder(root), name), std.bytes.of_str("35"))? }
+        assert load_blood(root) == skin.BLOOD
+        for body in ["", "-1", "much"] {
+            for _copy in 0..2 { blood_slot(root).save(body)? }
+            assert load_blood(root) == skin.BLOOD
+        }
+    }
+}

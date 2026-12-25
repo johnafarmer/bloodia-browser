@@ -1,0 +1,239 @@
+/// The menus: what each one lists and what an entry does.
+namespace app
+
+/// What a menu is about.
+@derive(Copy, Eq, Show)
+enum Topic { Tab { id: TabId }, Pin { id: TabId }, Group { id: GroupId }, Profiles, Theme }
+
+@derive(Copy, Eq, Show)
+struct OpenMenu {
+    topic: Topic
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// The entry the arrow keys are on.
+    active: Option<u64> = .None
+}
+
+/// What an entry of a tab's, pin's or group's menu does. Its number in the menu is its place here.
+@derive(Copy, Eq, Show)
+enum Choice { Pin, Unpin, Duplicate, Mute, NewGroup, LeaveGroup, Close, CloseOthers, NewTabInGroup, Rename, Ungroup, CloseGroup }
+
+priv const CHOICES: [Choice; 12] = [
+    .Pin, .Unpin, .Duplicate, .Mute, .NewGroup, .LeaveGroup, .Close, .CloseOthers, .NewTabInGroup, .Rename, .Ungroup, .CloseGroup
+]
+
+/// "Move to" entries count up from here, one for each group, and profiles from `PROFILES`.
+priv const GROUPS: u64 = 100
+priv const PROFILES: u64 = 1000
+priv const NEW_PROFILE: u64 = 1
+priv const RENAME_PROFILE: u64 = 2
+/// More would not fit in a window.
+priv const MOST_LISTED: u64 = 12
+
+fn Browser.open_menu(mut b: Browser, s: u64, topic: Topic, x: f32, y: f32) {
+    b.close_bar(s)
+    b.screens[s].chrome.drag = .None
+    b.screens[s].chrome.menu = .Some(OpenMenu { topic, x, y })
+}
+
+/// Opens the menu, or closes it when it is the one that is open.
+fn Browser.toggle_menu(mut b: Browser, s: u64, topic: Topic) {
+    if b.screens[s].chrome.menu is .Some(m) { if m.topic == topic { b.close_menu(s); return } }
+    let at = skin.parts(b.frame, SIDEBAR, 0).profile + 40.0
+    b.open_menu(s, topic, 12.0, at)
+}
+
+fn Browser.close_menu(mut b: Browser, s: u64) {
+    if b.screens[s].chrome.menu.is_none() { return }
+    b.screens[s].chrome.menu = .None
+    b.save_blood()
+    if b.screens[s].chrome.peek_over {
+        b.screens[s].chrome.peek_over = false
+        b.screens[s].chrome.peek = false
+    }
+}
+
+/// Closes each menu about something that is gone, and each bar that asks for the name of it. Returns the windows whose
+/// keyboard that frees.
+fn Browser.close_orphans(mut b: Browser) -> Vec<WindowId> {
+    let freed: Vec<WindowId> = []
+    for s in 0..b.screens.len() {
+        let window = b.screens[s].id
+        let held = b.screens[s].chrome.holds_keyboard()
+        if b.screens[s].chrome.menu is .Some(m) { if b.menu_view(window, m).is_none() { b.close_menu(s) } }
+        if b.screens[s].chrome.bar.asks is .Some(what) { if b.name_of(what).is_none() { b.close_bar(s) } }
+        if held && !b.screens[s].chrome.holds_keyboard() { freed.push(window) }
+    }
+    freed
+}
+
+/// The open menu as it is drawn. `None` when what it is about is gone.
+fn Browser.menu_view(b: Browser, window: WindowId, m: OpenMenu) -> Option<skin.MenuView> {
+    match m.topic {
+        .Theme => {
+            let v = skin.theme_menu(b.frame, SIDEBAR, b.theme, b.blood)
+            v.active = m.active
+            .Some(v)
+        }
+        .Profiles => .Some(skin.MenuView { kind: .Profile, x: m.x, y: m.y, items: b.profile_items(window), active: m.active })
+        .Tab { id } | .Pin { id } => .Some(skin.MenuView { x: m.x, y: m.y, w: 272.0, items: b.tab_items(id)?, active: m.active })
+        .Group { id } => .Some(skin.MenuView { x: m.x, y: m.y, w: 272.0, items: b.group_items(id)?, active: m.active })
+    }
+}
+
+priv fn entry(choice: Choice, label: str, command: Option<Command>, enabled: bool) -> skin.MenuItem {
+    let keys = if command is .Some(c) { keys_of(System.current(), c) } else { "" }
+    .Entry { id: CHOICES.find_index({ c => c == choice }) ?? 0, label: label.clone(), keys, enabled, checked: false }
+}
+
+priv fn Browser.tab_items(b: Browser, id: TabId) -> Option<Vec<skin.MenuItem>> {
+    let .Some(s) = b.model.spot(id) else { return .None }
+    let list: view TabList = b.model.windows[s.w].lists[s.l]
+    let t: view Tab = list.tabs[s.t]
+    // A key acts on the selected tab, so only that one's menu names keys.
+    let own = list.selected == .Some(id)
+    let blank = t.is_new_tab_page()
+    let items: Vec<skin.MenuItem> = []
+    items.push(if t.pinned { entry(.Unpin, "Unpin", if own { .Some(.TogglePin) } else { .None }, true) } else { entry(.Pin, "Pin", if own { .Some(.TogglePin) } else { .None }, !blank) })
+    items.push(entry(.Duplicate, "Duplicate", .None, true))
+    items.push(entry(.Mute, if t.muted { "Unmute" } else { "Mute" }, .None, !blank))
+    items.push(.Line)
+    if !t.pinned {
+        items.push(entry(.NewGroup, "New group with this tab", if own { .Some(.NewGroupWithTab) } else { .None }, true))
+        for i in 0..std.num.min(list.groups.len(), MOST_LISTED) {
+            let g = list.groups[i].clone()
+            if t.group == .Some(g.id) { continue }
+            items.push(.Entry { id: GROUPS + i, label: "Move to ${group_title(g.name)}", keys: "", enabled: true, checked: false })
+        }
+        if t.group.is_some() { items.push(entry(.LeaveGroup, "Take out of the group", .None, true)) }
+        items.push(.Line)
+    }
+    items.push(entry(.Close, "Close", if own { .Some(.CloseTab) } else { .None }, !t.is_closed_pin()))
+    items.push(entry(.CloseOthers, "Close others", .None, !list.unpinned_but(.Some(id)).is_empty()))
+    .Some(items)
+}
+
+priv fn Browser.group_items(b: Browser, id: GroupId) -> Option<Vec<skin.MenuItem>> {
+    if b.model.group_spot(id).is_none() { return .None }
+    .Some([
+        entry(.NewTabInGroup, "New tab in this group", .None, true)
+        entry(.Rename, "Rename", .None, true)
+        skin.MenuItem.Line
+        entry(.Ungroup, "Ungroup", .None, true)
+        entry(.CloseGroup, "Close the group", .None, true)
+    ])
+}
+
+/// A group without a name still needs one to click on.
+fn group_title(name: str) -> str { if skin.one_line(name).is_empty() { "Group" } else { name.clone() } }
+
+priv fn Browser.profile_items(b: Browser, window: WindowId) -> Vec<skin.MenuItem> {
+    let shows = if b.model.window(window) is .Some(w) { w.shows } else { DEFAULT_PROFILE }
+    let items: Vec<skin.MenuItem> = []
+    for i in 0..std.num.min(b.model.profiles.len(), MOST_LISTED) {
+        let p: view Profile = b.model.profiles[i]
+        let keys = if i < 9 { swap_keys(i) } else { "" }
+        items.push(.Entry { id: PROFILES + i, label: p.name.clone(), keys, enabled: true, checked: p.id == shows })
+    }
+    items.push(.Line)
+    // Without a random number a new profile could land on an old one's cookies.
+    items.push(.Entry { id: NEW_PROFILE, label: "New profile", keys: "", enabled: b.random != 0, checked: false })
+    items.push(.Entry { id: RENAME_PROFILE, label: "Rename this profile", keys: "", enabled: true, checked: false })
+    items
+}
+
+priv fn swap_keys(i: u64) -> str { if System.current() == .Mac { "\u{2303}${i + 1}" } else { "Alt+${i + 1}" } }
+
+/// The keys of the open menu. Up and Down walk it, Enter picks, and the rest move the slider they are on.
+fn Browser.press_menu_key(mut b: Browser, s: u64, key: ui.KeyIn) {
+    let .Some(m) = b.screens[s].chrome.menu else { return }
+    let .Some(v) = b.menu_view(b.screens[s].id, m) else { return }
+    if m.active == .Some(skin.BLOOD_SLIDER) && m.topic == .Theme && key != .Up && key != .Down { return b.step_blood(s, key) }
+    if key == .Enter {
+        if m.active is .Some(id) { b.pick_menu(s, id) }
+        return
+    }
+    if key != .Up && key != .Down { return }
+    let ids: Vec<u64> = []
+    for item in v.items {
+        match item {
+            .Entry { id, enabled, .. } => if enabled { ids.push(id) }
+            .Slider { id, .. } => ids.push(id)
+            .Line => {}
+        }
+    }
+    if ids.is_empty() { return }
+    let n = ids.len()
+    let next = if m.active is .Some(a) && ids.find_index({ id => id == a }) is .Some(i) { (i + if key == .Down { 1 } else { n - 1 }) % n }
+        else if key == .Down { 0 } else { n - 1 }
+    b.screens[s].chrome.menu = .Some(OpenMenu { active: .Some(ids[next]), ..m })
+}
+
+fn Browser.pick_menu(mut b: Browser, s: u64, id: u64) {
+    let .Some(m) = b.screens[s].chrome.menu else { return }
+    b.close_menu(s)
+    let window = b.screens[s].id
+    match m.topic {
+        .Theme => if skin.theme_of(id) is .Some(theme) { b.choose_theme(theme) }
+        .Profiles => {
+            if id == NEW_PROFILE { b.ask_name(s, .NewProfile) }
+            else if id == RENAME_PROFILE { if b.model.window(window) is .Some(w) { b.ask_name(s, .Profile { id: w.shows }) } }
+            else if id >= PROFILES && id - PROFILES < b.model.profiles.len() {
+                let profile = b.model.profiles[id - PROFILES].id
+                b.carry(b.model.switch_profile(window, profile, b.tick()))
+            }
+        }
+        .Tab { id: tab } | .Pin { id: tab } => {
+            if id >= GROUPS {
+                let .Some(p) = b.model.spot(tab) else { return }
+                let groups = [g.id for g in b.model.windows[p.w].lists[p.l].groups]
+                if id - GROUPS < groups.len() { b.carry(b.model.add_to_group(tab, groups[id - GROUPS])) }
+            } else if id < CHOICES.len { b.do_to_tab(s, tab, CHOICES[id]) }
+        }
+        .Group { id: group } => if id < CHOICES.len { b.do_to_group(s, group, CHOICES[id]) }
+    }
+}
+
+priv fn Browser.do_to_tab(mut b: Browser, s: u64, tab: TabId, choice: Choice) {
+    match choice {
+        .Pin => b.carry(b.model.pin(tab))
+        .Unpin => b.carry(b.model.unpin(tab))
+        .Duplicate => b.carry(b.model.duplicate(tab, b.tick()))
+        .Mute => b.turn_sound(tab)
+        .NewGroup => b.group_with(s, tab)
+        .LeaveGroup => b.carry(b.model.leave_group(tab))
+        .Close => b.close_tab(tab)
+        .CloseOthers => {
+            let others = if b.model.spot(tab) is .Some(p) { b.model.windows[p.w].lists[p.l].unpinned_but(.Some(tab)) } else { [] }
+            for id in others { b.close_tab(id) }
+        }
+        _ => {}
+    }
+}
+
+priv fn Browser.do_to_group(mut b: Browser, s: u64, group: GroupId, choice: Choice) {
+    match choice {
+        .NewTabInGroup => b.open_in_group(b.screens[s].id, .Some(group))
+        .Rename => b.ask_name(s, .Group { id: group })
+        .Ungroup => b.carry(b.model.ungroup(group))
+        .CloseGroup => b.close_group(group)
+        _ => {}
+    }
+}
+
+fn Browser.turn_sound(mut b: Browser, tab: TabId) {
+    let muted = if b.model.tab(tab) is .Some(t) { t.muted } else { return }
+    b.carry(b.model.mute(tab, !muted))
+}
+
+/// Groups the tab, then asks for the group's name. Without an answer it keeps this one.
+fn Browser.group_with(mut b: Browser, s: u64, tab: TabId) {
+    let (group, ops) = b.model.make_group([tab], "New group")
+    b.carry(ops)
+    if group is .Some(id) { b.ask_name(s, .Group { id }) }
+}
+
+fn Browser.open_in_group(mut b: Browser, window: WindowId, group: Option<GroupId>) {
+    b.carry(b.model.open(window, NewTab {}, b.tick()))
+    if group is .Some(g) { if b.model.selected(window) is .Some(tab) { b.carry(b.model.add_to_group(tab, g)) } }
+}

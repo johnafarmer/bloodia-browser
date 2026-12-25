@@ -1,0 +1,211 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index 5d81e16..c84d2ff 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -526,9 +526,19 @@ pub extern service MacUnsafeHost {
+ pub extern service NativeWindowHost {
+-    /// Borrow this display around Window.open (clear with 0). Its owner reads the socket and handles seat input.
++    /// Borrow this display around Window.open (clear with 0). Its owner alone reads the socket.
+     fn stage_wayland(display: u64) = "blood_ui_stage_wayland"
+     /// After each read until configured, pump the private queue. Returns 1 with wl_surface, xdg_surface,
+-    /// xdg_toplevel, 0 while waiting, or -1 on failure. After that, poll the window with no wait.
++    /// xdg_toplevel, 0 while waiting, or -1 on failure. After that use wayland_dispatch.
+     fn wayland_ready(host: u64, mut surfaces: [u64]) -> i32 = "blood_ui_wayland_ready"
+-    /// Give one borrowed wl_surface a subsurface role above this window. Coordinates are surface-local.
++    /// Dispatch pending events on our private queue. Before each press, ask the owner whether to
++    /// queue it for ui (nonzero), passing context, Wayland time, key, modifiers and the XKB name.
++    /// Report presses over the child in the same order, so the owner can move the keyboard.
++    fn wayland_dispatch(host: u64, context: u64,
++        filter: std.ffi.CFn<fn(u64, u32, u32, u32, std.ffi.CStr) -> i32>,
++        child_press: std.ffi.CFn<fn(u64) -> ()>) = "blood_ui_wayland_dispatch"
++    /// Cancel an unfinished compose sequence and key repeat when keyboard ownership changes.
++    fn wayland_reset_keys(host: u64) = "blood_ui_wayland_reset_keys"
++    /// Give one borrowed wl_surface a subsurface role below this window. Coordinates are surface-local.
+     fn wayland_child(host: u64, surface: u64, x: i32, y: i32) -> i32 = "blood_ui_wayland_child"
++    /// One child frame followed by any covers, each x,y,width,height in surface coordinates.
++    fn wayland_region(host: u64, rects: [i32]) = "blood_ui_wayland_region"
+     /// The X11 window id, or `0` for a window that is closed, headless or on Wayland.
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 93a81eb..769798e 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -528,3 +528,4 @@ UI_LINUX_INTERNAL void set_size(LinuxShell *s, uint32_t w, uint32_t h) {
+     s->h_pt = h;
+-    resize_gpu_for_shell(s);
++    if (s->wl_queue) s->wl_resize_pending = true;
++    else resize_gpu_for_shell(s);
+     push(s, (HostEvent){ .kind = EV_RESIZE, .a = (int32_t)(w * 16u), .b = (int32_t)(h * 16u), .t_ns = mono_ns() });
+@@ -1236,3 +1237,3 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+         if (s->kind == UI_SURFACE_WAYLAND) {
+-            if (read_wayland) wayland_dispatch_pending(s);
++            if (read_wayland && !s->wl_queue) wayland_dispatch_pending(s);
+         } else {
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 35788d9..c5df61f 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -138,2 +138,6 @@ typedef struct LinuxShell {
+     struct wl_subsurface *wl_child;
++    bool wl_resize_pending, wl_over_child;
++    void (*wl_child_press)(uint64_t);
++    uint64_t wl_key_context;
++    int32_t (*wl_filter)(uint64_t, uint32_t, uint32_t, uint32_t, const char *);
+     struct wl_registry   *wl_reg;
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index e14f282..0a5592f 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -418,2 +418,3 @@ static void kbd_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int32_t fd,
+     LinuxShell *s = d;
++    s->rep_active = false;
+     if (fmt == WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) {
+@@ -450,5 +451,5 @@ static void kbd_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int32_t fd,
+ static void kbd_enter(void *d, struct wl_keyboard *k, uint32_t ser, struct wl_surface *sf, struct wl_array *keys) {
+-    (void)k; (void)sf; (void)keys;
++    (void)k; (void)keys;
+     LinuxShell *s = d;
+-    if (s->no_key) return;
++    if (s->no_key || sf != s->wl_surf) return;
+     wl_clip_set_serial(s, ser);
+@@ -463,4 +464,5 @@ static void reset_keyboard_state(LinuxShell *s) {
+ static void kbd_leave(void *d, struct wl_keyboard *k, uint32_t ser, struct wl_surface *sf) {
+-    (void)k; (void)ser; (void)sf;
++    (void)k; (void)ser;
+     LinuxShell *s = d;
++    if (sf && sf != s->wl_surf) return;
+     reset_keyboard_state(s);
+@@ -469,5 +471,5 @@ static void kbd_leave(void *d, struct wl_keyboard *k, uint32_t ser, struct wl_su
+ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, uint32_t key, uint32_t state) {
+-    (void)k; (void)t;
++    (void)k;
+     LinuxShell *s = d;
+-    if (s->no_key) return;
++    if (s->no_key || (s->wl_queue && !s->focused)) return;
+     uint32_t kc = key + 8u;
+@@ -475,2 +477,13 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
+         wl_clip_set_serial(s, ser);
++        if (s->wl_filter) {
++            s->rep_active = false;
++            if (!s->xkb_st) return;
++            xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, kc);
++            if ((sym >= XKB_KEY_Shift_L && sym <= XKB_KEY_Hyper_R) ||
++                sym == XKB_KEY_ISO_Level3_Shift || sym == XKB_KEY_Num_Lock) return;
++            char name[64];
++            if (sym == XKB_KEY_ISO_Left_Tab) sym = XKB_KEY_Tab;
++            if (xkb_keysym_get_name(xkb_keysym_to_lower(sym), name, sizeof(name)) < 0) name[0] = 0;
++            if (!s->wl_filter(s->wl_key_context, t, key, xkb_mods(s->xkb_st), name)) return;
++        }
+         key_down(s, kc);
+@@ -488,3 +501,3 @@ static void kbd_mods(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t dep,
+     LinuxShell *s = d;
+-    if (s->no_key) return;
++    if (s->no_key || (s->wl_queue && !s->focused)) return;
+     if (s->xkb_st) {
+@@ -538,2 +551,3 @@ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
+     LinuxShell *s = d;
++    s->wl_over_child = sf && s->wl_child && wl_subsurface_get_user_data(s->wl_child) == sf;
+     if (sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
+@@ -557,2 +571,3 @@ static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
+     LinuxShell *s = d;
++    s->wl_over_child = false;
+     if (sf && sf != s->wl_surf) return;
+@@ -560,4 +575,9 @@ static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
+ }
++// A seat bound on a shared connection sees input over other surfaces too.
++static bool pointer_here(LinuxShell *s) {
++    return !s->wl_queue || s->ptr_inside;
++}
+ static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+     (void)p; (void)t;
++    if (!pointer_here(d)) return;
+     LinuxShell *s = d;
+@@ -572,2 +592,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+     LinuxShell *s = d;
++    if (!pointer_here(s)) {
++        if (s->wl_over_child && s->wl_child_press && state == WL_POINTER_BUTTON_STATE_PRESSED)
++            s->wl_child_press(s->wl_key_context);
++        return;
++    }
+     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+@@ -581,2 +606,3 @@ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, w
+     (void)p; (void)t;
++    if (!pointer_here(d)) return;
+     LinuxShell *s = d;
+@@ -667,3 +693,4 @@ static void follow_output_scale(LinuxShell *s) {
+     if (!s->gpu) return;
+-    resize_gpu_for_shell(s);
++    if (s->wl_queue) s->wl_resize_pending = true;
++    else resize_gpu_for_shell(s);
+     ui_linux_request_repaint(s);
+@@ -922,3 +949,3 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+         }
+-    } else if (strcmp(iface, wl_seat_interface.name) == 0 && !s->wl_seat && !s->wl_queue) {
++    } else if (strcmp(iface, wl_seat_interface.name) == 0 && !s->wl_seat) {
+         uint32_t bind_ver = ver < 5u ? ver : 5u;
+@@ -1127,2 +1154,3 @@ static bool wayland_renderer(LinuxShell *s) {
+     if (!s->gpu) return false;
++    if (s->wl_queue) ui_gpu_enable_transparency(s->gpu);
+     s->kind = UI_SURFACE_WAYLAND;
+@@ -1251,2 +1279,24 @@ int32_t blood_ui_wayland_ready(uint64_t host, uint64_t *out, uint64_t cap) {
+
++// The owner decides which presses belong to us before it replays the batch. Polling during
++// the decision drains earlier input without dispatching the queue recursively.
++void blood_ui_wayland_dispatch(uint64_t host, uint64_t context,
++        int32_t (*filter)(uint64_t, uint32_t, uint32_t, uint32_t, const char *), void (*child_press)(uint64_t)) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || !s->wl_queue || s->wl_filter) return;
++    s->wl_key_context = context;
++    s->wl_filter = filter;
++    s->wl_child_press = child_press;
++    wayland_dispatch_pending(s);
++    s->wl_filter = NULL;
++    s->wl_child_press = NULL;
++    s->wl_key_context = 0;
++}
++
++void blood_ui_wayland_reset_keys(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->wl_queue) return;
++    s->rep_active = false;
++    compose_reset(s);
++}
++
+ int32_t blood_ui_wayland_child(uint64_t host, uint64_t surface, int32_t x, int32_t y) {
+@@ -1256,3 +1306,5 @@ int32_t blood_ui_wayland_child(uint64_t host, uint64_t surface, int32_t x, int32
+     if (!s->wl_child) return 0;
+-    // New subsurfaces stack above the parent. Latch the position before the child can draw independently.
++    // Commit the initial stacking and position before the engine maps the page.
++    wl_subsurface_set_user_data(s->wl_child, (void *)(uintptr_t)surface);
++    wl_subsurface_place_below(s->wl_child, s->wl_surf);
+     wl_subsurface_set_position(s->wl_child, x, y);
+@@ -1262,2 +1314,22 @@ int32_t blood_ui_wayland_child(uint64_t host, uint64_t surface, int32_t x, int32
+ }
++
++// Surface coordinates stay logical at every buffer scale. Only the covers take input over the child.
++void blood_ui_wayland_region(uint64_t host, const int32_t *rects, uint64_t count) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || !s->wl_child || !rects || count < 4 || count % 4) return;
++    struct wl_region *region = wl_compositor_create_region(s->wl_comp);
++    if (!region) { shell_die(s); return; }
++    wl_region_add(region, 0, 0, s->w_pt, s->h_pt);
++    wl_subsurface_set_position(s->wl_child, rects[0], rects[1]);
++    if (rects[2] > 0 && rects[3] > 0)
++        wl_region_subtract(region, rects[0], rects[1], rects[2], rects[3]);
++    for (uint64_t i = 4; i < count; i += 4) {
++        if (rects[i+2] > 0 && rects[i+3] > 0)
++            wl_region_add(region, rects[i], rects[i+1], rects[i+2], rects[i+3]);
++    }
++    wl_surface_set_input_region(s->wl_surf, region);
++    wl_region_destroy(region);
++    if (!s->wl_scale_pending) wl_surface_commit(s->wl_surf);
++    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
++}
+ #endif
+@@ -1278,2 +1350,7 @@ static const struct wl_callback_listener frame_l = { .done = frame_done };
+ UI_LINUX_INTERNAL void wayland_request_frame(LinuxShell *s) {
++    // Dispatch runs inside the display owner's read. Only reconfigure Vulkan at presentation.
++    if (s->wl_resize_pending) {
++        s->wl_resize_pending = false;
++        resize_gpu_for_shell(s);
++    }
+     // Otherwise an independently drawn child's old buffer enlarges the bounds again during a shrink.

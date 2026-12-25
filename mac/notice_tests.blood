@@ -1,0 +1,27 @@
+namespace mac
+
+test "news about a page names that page" {
+    let page = app.PageId { n: 7 }
+    let went = event_of(Notice { kind: 1, page: 7, flags: 1 }, "https://a.test/")
+    assert went is .Some(.PageChanged { page: p, change: .Committed { url: "https://a.test/", failed: true } }) && p == page
+    let go = event_of(Notice { kind: 5, page: 7, flags: 2 }, "")
+    assert go is .Some(.PageChanged { change: .CanGo { back: false, forward: true }, .. })
+    assert event_of(Notice { kind: 8, page: 7 }, "") is .Some(.PageClosed { page: p }) && p == page
+}
+
+test "an offer without a known opener says so" {
+    assert event_of(Notice { kind: 10, page: 0, value: 3 }, "") is .Some(.PageOffered { opener: .None, adopt: "3", background: false, .. })
+    assert event_of(Notice { kind: 10, page: 7, value: 4, flags: 1 }, "") is .Some(.PageOffered { opener: .Some(_), adopt: "4", background: true, .. })
+}
+
+test "a notice nobody knows is left alone" { assert event_of(Notice { kind: 99 }, "x") is .None }
+
+test "a refusal names the page when it is known" {
+    assert event_of(Notice { kind: 18, page: 7, value: 1 }, "") is .Some(.Refused { page: .Some(_), wish: .FullScreen })
+    assert event_of(Notice { kind: 18, value: 0 }, "") is .Some(.Refused { page: .None, wish: .Download })
+}
+
+test "the system's look comes as two bits" {
+    assert event_of(Notice { kind: 19, flags: 1 }, "") is .Some(.SystemLook { light: true, less_motion: false })
+    assert event_of(Notice { kind: 19, flags: 2 }, "") is .Some(.SystemLook { light: false, less_motion: true })
+}

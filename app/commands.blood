@@ -1,0 +1,227 @@
+/// Every shortcut Bloodia has, on each system, and what it asks for. The keys are the defaults of Ardia 0.2.53
+/// (`crates/ardia-state/src/commands.rs`), and so is which of them a page may use first (`keybindings.rs`).
+/// Ported from Rust and changed. Apache-2.0, see NOTICE.
+namespace app
+
+/// Whose shortcuts to use. A value, so that each system's table can be tested on the other.
+@derive(Copy, Eq, Show)
+pub enum System { Linux, Mac }
+
+pub fn System.current() -> System { if std.os.target() is .MacOs { .Mac } else { .Linux } }
+
+@derive(Copy, Eq, Show)
+pub enum Command {
+    NewTab
+    CloseTab
+    CloseAllTabs
+    ReopenClosedTab
+    NextTab
+    PreviousTab
+    /// The tab at this place in the sidebar, from 0.
+    SelectTab { index: u64 }
+    SelectLastTab
+    /// The tab used before this one, and with `back` the other way round.
+    SwitchRecentTab { back: bool }
+    MoveTabUp
+    MoveTabDown
+    TogglePin
+    NewTabInGroup
+    NewGroupWithTab
+    CloseGroup
+    NewWindow
+    CloseWindow
+    NextProfile
+    PreviousProfile
+    /// The profile at this place in the list, from 0.
+    SwitchProfile { index: u64 }
+    OpenProfileMenu
+    Back
+    Forward
+    Reload
+    /// Reloads without the cache.
+    ForceReload
+    Stop
+    /// Opens the command bar, on the page's address when there is one.
+    OpenCommandBar
+    ToggleSidebar
+    OpenSettings
+    Quit
+}
+
+/// A command and who gets its key first.
+@derive(Copy, Eq, Show)
+pub struct Shortcut {
+    pub command: Command
+    /// The page sees the key first, and Bloodia acts only if the page leaves it alone. Otherwise the page never sees it.
+    pub page_first: bool
+}
+
+/// What this key asks for. On Linux `cmd` is the Super key. Keys go by what they say without Shift, and by these names:
+/// "Left", "Right", "Up", "Down", "PageUp", "PageDown", "Enter", "Tab", "Escape", "F5".
+pub fn shortcut_for(system: System, chord: Chord) -> Option<Shortcut> {
+    // Some systems report the character Shift makes.
+    let (key, shift): (view str, bool) = match chord.key {
+        "{" => ("[", true)
+        "}" => ("]", true)
+        _ => (chord.key, chord.shift)
+    }
+    let mods = held(chord.ctrl, CTRL) | held(chord.alt, ALT) | held(shift, SHIFT) | held(chord.cmd, CMD)
+    let command = numbered(system, key, mods) ?? match system {
+        .Linux => listed(LINUX, key, mods)
+        .Mac => listed(MAC, key, mods)
+    } ?? return .None
+    .Some(Shortcut { command, page_first: command.is_page_first(system) })
+}
+
+/// Every key of a system with its command.
+pub fn shortcuts(system: System) -> Vec<(Chord, Command)> {
+    let keys = match system { .Linux => with_chords(LINUX), .Mac => with_chords(MAC) }
+    let (tabs, profiles) = match system { .Linux => (CTRL, ALT), .Mac => (CMD, CTRL) }
+    for i in 1..=9 {
+        for mods in [tabs, profiles] {
+            if numbered(system, "$i", mods) is .Some(command) { keys.push((chord_of(mods, "$i"), command)) }
+        }
+    }
+    keys
+}
+
+priv fn with_chords(rows: [Row]) -> Vec<(Chord, Command)> { [(chord_of(r.mods, r.key), r.command) for r in rows] }
+
+priv fn chord_of(mods: u8, key: str) -> Chord {
+    Chord { key: key.clone(), ctrl: mods & CTRL != 0, alt: mods & ALT != 0, shift: mods & SHIFT != 0, cmd: mods & CMD != 0 }
+}
+
+priv struct Row { mods: u8, key: str, command: Command }
+
+/// The command's first key as a menu shows it: "Ctrl+Shift+K", or "\u{21e7}\u{2318}K" on macOS. Empty without one.
+fn keys_of(system: System, command: Command) -> str {
+    let found: Option<Chord> = .None
+    for (chord, does) in shortcuts(system) { if found.is_none() && does == command { found = .Some(chord.clone()) } }
+    let .Some(c) = found else { return "" }
+    let key = if c.key.len() == 1 { std.text.upper(c.key) } else { c.key.clone() }
+    let signs = if system == .Mac { ["\u{2303}", "\u{2325}", "\u{21e7}", "\u{2318}"] } else { ["Ctrl+", "Alt+", "Shift+", "Super+"] }
+    let out = ""
+    for (held, sign) in [(c.ctrl, signs[0].clone()), (c.alt, signs[1].clone()), (c.shift, signs[2].clone()), (c.cmd, signs[3].clone())] { if held { out.push(sign) } }
+    out.push(key)
+    out
+}
+
+priv const CTRL: u8 = 1
+priv const ALT: u8 = 2
+priv const SHIFT: u8 = 4
+priv const CMD: u8 = 8
+
+priv fn held(is: bool, bit: u8) -> u8 { if is { bit } else { 0 } }
+
+priv fn listed(rows: [Row], key: str, mods: u8) -> Option<Command> {
+    for row in rows {
+        if row.mods == mods && row.key == key { return .Some(row.command) }
+    }
+    .None
+}
+
+/// Tabs 1 to 8 and profiles 1 to 9. The key for 9 is the last tab, however many there are.
+priv fn numbered(system: System, key: str, mods: u8) -> Option<Command> {
+    if key.len() != 1 || key.byte(0) < '1' || key.byte(0) > '9' { return .None }
+    let index = (key.byte(0) - '1').to_u64()
+    let (tabs, profiles) = match system { .Linux => (CTRL, ALT), .Mac => (CMD, CTRL) }
+    if mods == tabs { return .Some(if index == 8 { .SelectLastTab } else { .SelectTab { index } }) }
+    if mods == profiles { return .Some(.SwitchProfile { index }) }
+    .None
+}
+
+priv fn Command.is_page_first(c: Command, system: System) -> bool {
+    match c {
+        .CloseAllTabs | .MoveTabUp | .MoveTabDown | .TogglePin | .NewTabInGroup | .NewGroupWithTab | .CloseGroup => true
+        .OpenProfileMenu | .Back | .Forward | .Reload | .ForceReload | .Stop => true
+        .SwitchRecentTab { .. } | .ToggleSidebar => system == .Mac
+        _ => false
+    }
+}
+
+priv const LINUX: [Row; 42] = [
+    Row { mods: CTRL, key: "t", command: .NewTab }
+    Row { mods: CTRL, key: "w", command: .CloseTab }
+    Row { mods: CTRL | SHIFT, key: "k", command: .CloseAllTabs }
+    Row { mods: CTRL | SHIFT, key: "t", command: .ReopenClosedTab }
+    Row { mods: CTRL | SHIFT, key: "]", command: .NextTab }
+    Row { mods: CTRL, key: "PageDown", command: .NextTab }
+    Row { mods: CTRL | ALT, key: "Down", command: .NextTab }
+    Row { mods: CTRL | SHIFT, key: "[", command: .PreviousTab }
+    Row { mods: CTRL, key: "PageUp", command: .PreviousTab }
+    Row { mods: CTRL | ALT, key: "Up", command: .PreviousTab }
+    Row { mods: CTRL, key: "Tab", command: .SwitchRecentTab { back: false } }
+    Row { mods: CTRL | SHIFT, key: "Tab", command: .SwitchRecentTab { back: true } }
+    Row { mods: CTRL | SHIFT, key: "PageUp", command: .MoveTabUp }
+    Row { mods: CTRL | SHIFT, key: "PageDown", command: .MoveTabDown }
+    Row { mods: CTRL | ALT | SHIFT, key: "d", command: .TogglePin }
+    Row { mods: CTRL | ALT, key: "t", command: .NewTabInGroup }
+    Row { mods: CTRL | CMD, key: "c", command: .NewTabInGroup }
+    Row { mods: CTRL | CMD, key: "n", command: .NewGroupWithTab }
+    Row { mods: CTRL | CMD, key: "p", command: .NewGroupWithTab }
+    Row { mods: CTRL | CMD, key: "w", command: .CloseGroup }
+    Row { mods: CTRL, key: "n", command: .NewWindow }
+    Row { mods: CTRL | SHIFT, key: "w", command: .CloseWindow }
+    Row { mods: CTRL | ALT, key: "Right", command: .NextProfile }
+    Row { mods: CTRL | ALT, key: "Left", command: .PreviousProfile }
+    Row { mods: CTRL | SHIFT, key: "m", command: .OpenProfileMenu }
+    Row { mods: CTRL, key: "[", command: .Back }
+    Row { mods: ALT, key: "Left", command: .Back }
+    Row { mods: CTRL, key: "]", command: .Forward }
+    Row { mods: ALT, key: "Right", command: .Forward }
+    Row { mods: CTRL, key: "r", command: .Reload }
+    Row { mods: 0, key: "F5", command: .Reload }
+    Row { mods: CTRL | SHIFT, key: "r", command: .ForceReload }
+    Row { mods: SHIFT, key: "F5", command: .ForceReload }
+    Row { mods: CTRL, key: ".", command: .Stop }
+    Row { mods: CTRL, key: "l", command: .OpenCommandBar }
+    Row { mods: 0, key: "F6", command: .OpenCommandBar }
+    Row { mods: ALT, key: "d", command: .OpenCommandBar }
+    Row { mods: CTRL, key: "s", command: .ToggleSidebar }
+    Row { mods: CTRL | SHIFT, key: "l", command: .ToggleSidebar }
+    Row { mods: CTRL | SHIFT, key: "f", command: .ToggleSidebar }
+    Row { mods: CTRL, key: ",", command: .OpenSettings }
+    Row { mods: CTRL | SHIFT, key: "q", command: .Quit }
+]
+
+priv const MAC: [Row; 39] = [
+    Row { mods: CMD, key: "t", command: .NewTab }
+    Row { mods: CMD, key: "w", command: .CloseTab }
+    Row { mods: CMD | SHIFT, key: "k", command: .CloseAllTabs }
+    Row { mods: CMD | SHIFT, key: "t", command: .ReopenClosedTab }
+    Row { mods: CMD | SHIFT, key: "]", command: .NextTab }
+    Row { mods: CTRL, key: "PageDown", command: .NextTab }
+    Row { mods: CMD | ALT, key: "Down", command: .NextTab }
+    Row { mods: CMD | SHIFT, key: "[", command: .PreviousTab }
+    Row { mods: CTRL, key: "PageUp", command: .PreviousTab }
+    Row { mods: CMD | ALT, key: "Up", command: .PreviousTab }
+    Row { mods: CTRL, key: "Tab", command: .SwitchRecentTab { back: false } }
+    Row { mods: CTRL | SHIFT, key: "Tab", command: .SwitchRecentTab { back: true } }
+    Row { mods: CTRL | SHIFT, key: "PageUp", command: .MoveTabUp }
+    Row { mods: CTRL | SHIFT, key: "PageDown", command: .MoveTabDown }
+    Row { mods: CMD | ALT | SHIFT, key: "d", command: .TogglePin }
+    Row { mods: CMD | ALT, key: "t", command: .NewTabInGroup }
+    Row { mods: CTRL | CMD, key: "c", command: .NewTabInGroup }
+    Row { mods: CTRL | CMD, key: "n", command: .NewGroupWithTab }
+    Row { mods: CTRL | CMD, key: "p", command: .NewGroupWithTab }
+    Row { mods: CTRL | CMD, key: "w", command: .CloseGroup }
+    Row { mods: CMD, key: "n", command: .NewWindow }
+    Row { mods: CMD | SHIFT, key: "w", command: .CloseWindow }
+    Row { mods: CMD | ALT, key: "Right", command: .NextProfile }
+    Row { mods: CMD | ALT, key: "Left", command: .PreviousProfile }
+    Row { mods: CMD | SHIFT, key: "m", command: .OpenProfileMenu }
+    Row { mods: CMD, key: "[", command: .Back }
+    Row { mods: CMD, key: "Left", command: .Back }
+    Row { mods: CMD, key: "]", command: .Forward }
+    Row { mods: CMD, key: "Right", command: .Forward }
+    Row { mods: CMD, key: "r", command: .Reload }
+    Row { mods: CMD | SHIFT, key: "r", command: .ForceReload }
+    Row { mods: CMD, key: ".", command: .Stop }
+    Row { mods: CMD, key: "l", command: .OpenCommandBar }
+    Row { mods: CTRL, key: "F5", command: .OpenCommandBar }
+    Row { mods: CMD, key: "s", command: .ToggleSidebar }
+    Row { mods: CMD | SHIFT, key: "l", command: .ToggleSidebar }
+    Row { mods: CMD | SHIFT, key: "f", command: .ToggleSidebar }
+    Row { mods: CMD, key: ",", command: .OpenSettings }
+    Row { mods: CMD, key: "q", command: .Quit }
+]

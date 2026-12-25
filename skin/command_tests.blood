@@ -1,0 +1,217 @@
+/// The command bar's geometry, and the bar, the peek and the notice drawn with no graphics.
+namespace skin
+
+const SIZES: [(f32, f32); 6] = [(200.0, 150.0), (480.0, 600.0), (800.0, 500.0), (1000.0, 700.0), (1440.0, 960.0), (2200.0, 1300.0)]
+
+test "the bar is where the look page puts it" {
+    let c = command_shape(.Mac, 1440.0, 960.0, 280.0, 6, 0, true)
+    assert c.at == ui.Rect.new(330.0, 150.0, 920.0, 382.0)
+    assert c.count == 6 && c.list == 680.0
+}
+
+test "the bar stays in every window, with whole rows and the selected one among them" {
+    for (w, h) in SIZES {
+        for frame in [Frame.Mac, Frame.Linux] {
+            for side in [0.0f32, 200.0f32, 280.0f32, 400.0f32] {
+                for rows in 0u64..9u64 {
+                    for selected in 0..std.num.max(rows, 1) {
+                        let c = command_shape(frame, w, h, side, rows, selected, true)
+                        let out = matted(c.at)
+                        assert out.x >= 0.0 && out.right() <= w && out.y >= top_of(frame) && out.bottom() <= h
+                        assert c.at.h == command_height(c.count)
+                        assert c.count <= rows && c.first + c.count <= rows
+                        if c.count > 0 { assert selected >= c.first && selected < c.first + c.count }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "the bar keeps off the sidebar while the page has room for it" {
+    let c = command_shape(.Linux, 1000.0, 700.0, 280.0, 6, 0, true)
+    assert c.at.x == 304.0 && c.at.right() == 976.0 && c.count == 6
+    // The abbey goes before the rows get too narrow, and without its picture the rows have its room.
+    assert command_shape(.Linux, 900.0, 700.0, 280.0, 6, 0, true).list == 558.0
+    assert command_shape(.Mac, 1440.0, 960.0, 280.0, 6, 0, false).list == 906.0
+}
+
+test "a long title gives way to its host, which stays whole" {
+    assert found_words(400.0, 100.0, 90.0) == FoundWords { title: 100.0, host_x: 112.0, host: 90.0 }
+    assert found_words(400.0, 900.0, 90.0) == FoundWords { title: 298.0, host_x: 310.0, host: 90.0 }
+    assert found_words(100.0, 900.0, 90.0) == FoundWords { title: 0.0, host_x: 0.0, host: 100.0 }
+    assert found_words(400.0, 0.0, 90.0) == FoundWords { title: 0.0, host_x: 0.0, host: 400.0 }
+}
+
+test "a field's text moves only as far as its cursor needs" {
+    assert field_scroll(90.0, 90.0, 100.0) == 0.0
+    assert field_scroll(0.0, 500.0, 100.0) == 0.0
+    assert field_scroll(500.0, 500.0, 100.0) == 400.0
+    assert field_scroll(200.0, 500.0, 100.0) == 114.0
+}
+
+test "the theme menu checks the chosen theme and reads back what is picked" {
+    for theme in [Theme.Dark, Theme.Light, Theme.System] {
+        let m = theme_menu(.Mac, 280.0, theme, BLOOD)
+        let checked: u64 = 0
+        for item in m.items {
+            if item is .Entry { id, checked: on, .. } && on {
+                checked += 1
+                assert theme_of(id) == .Some(theme)
+            }
+        }
+        assert checked == 1
+    }
+    assert theme_of(9) is .None
+}
+
+priv fn bar() -> CommandView {
+    let field = ui.TextField {}
+    field.set("one.example")
+    field.select(11, 3)
+    CommandView {
+        field: move field
+        rows: [
+            .Tab { title: "One", host: "one.example", icon: ui.ImageId.none() }
+            .Search { text: "one", engine: "Google" }
+            .Page { title: "Switch to tab", host: "evil.example", icon: ui.ImageId.none() }
+        ]
+    }
+}
+
+test "covers name what of ours is over the page" {
+    let d = desk(.Mac, .Page)
+    let page = page_area(.Mac, 1000.0, 700.0, 280.0)
+    assert covers(d.win, 1000.0, 700.0).is_empty()
+    d.win.command = .Some(bar())
+    assert covers(d.win, 1000.0, 700.0) == [page]
+    d.win.tints_page = false
+    assert covers(d.win, 1000.0, 700.0) == [matted(command_box(d.win, 1000.0, 700.0))]
+    d.win.command = .Some(CommandView { closing: true, ..bar() })
+    assert covers(d.win, 1000.0, 700.0).is_empty()
+    d.win.command = .None
+    d.win.notice = "Bloodia can't do this yet"
+    assert covers(d.win, 1000.0, 700.0) == [notice_box(page)]
+    d.win.notice = ""
+    // A peek means nothing with the sidebar shown.
+    d.win.peek = true
+    assert covers(d.win, 1000.0, 700.0).is_empty()
+    d.win.side_shown = false
+    assert covers(d.win, 1000.0, 700.0) == [ui.Rect.new(0.0, 0.0, 281.0, 700.0)]
+    d.win.body = .NewTab(NewTabView { recent: [] })
+    assert covers(d.win, 1000.0, 700.0).is_empty()
+}
+
+test "the macOS window buttons go and come with the sidebar" {
+    let d = desk(.Mac, .Page)
+    assert mac_buttons(d.win) is .Some(_)
+    d.win.side_shown = false
+    assert mac_buttons(d.win) is .None
+    d.win.peek = true
+    assert mac_buttons(d.win) is .Some(_)
+    d.win.frame = .Linux
+    assert mac_buttons(d.win) is .None
+}
+
+/// What is painted in the page but outside `inside`.
+priv fn strays(w: ui.Scene<Act>, page: ui.Rect, inside: ui.Rect) -> u64 {
+    let shown = w.slab.shown
+    let n: u64 = 0
+    for i in 0..shown.id.len() {
+        let paints = shown.style[i].bg is .Some(c) && c.a > 0.0
+        let at = shown.presented[i]
+        if !paints || at.w <= 0.0 || at.h <= 0.0 { continue }
+        let out = at.x < inside.x - 0.01 || at.right() > inside.right() + 0.01 || at.y < inside.y - 0.01 || at.bottom() > inside.bottom() + 0.01
+        if out && at.right() > page.x + 0.01 && at.bottom() > page.y + 0.01 { n += 1 }
+    }
+    n
+}
+
+test "where a page cannot be tinted, nothing is painted outside the covers" {
+    let d = desk(.Linux, .Page)
+    d.win.tints_page = false
+    d.win.command = .Some(bar())
+    let page = page_area(.Linux, 1000.0, 700.0, 280.0)
+    assert strays(open(d), page, covers(d.win, 1000.0, 700.0)[0]) == 0
+    d.win.command = .None
+    d.win.notice = "Bloodia can't do this yet"
+    assert strays(open(d), page, covers(d.win, 1000.0, 700.0)[0]) == 0
+}
+
+test "the bar takes keys, typing, a row and a press outside it" {
+    let d = desk(.Mac, .Page)
+    d.win.command = .Some(bar())
+    let w = open(d)
+    w.input_with(mut d, .Focus { id: command_field() }, paint_desk, on_desk)
+    step(mut w, d)
+    for key in [ui.KeyIn.Down, ui.KeyIn.Tab, ui.KeyIn.Enter] { w.input_with(mut d, .Key { key }, paint_desk, on_desk) }
+    w.input_with(mut d, .Key { key: .Enter, mods: ui.Mods { opt: true } }, paint_desk, on_desk)
+    let none = ui.Mods {}
+    assert d.did == [
+        Act.CommandKey { key: .Down, mods: none }, Act.CommandKey { key: .Tab, mods: none }, Act.CommandKey { key: .Enter, mods: none }
+        Act.CommandKey { key: .Enter, mods: ui.Mods { opt: true } }
+    ]
+    d.did.clear()
+    w.input_with(mut d, .Commit { text: "x" }, paint_desk, on_desk)
+    assert d.did.len() == 1
+    if d.did[0] is .EditCommand { edit } { assert edit.change.text == "x" } else { assert false }
+    d.did.clear()
+    // The third row of a bar at (304, 109).
+    click(mut w, mut d, 400.0, 109.0 + 93.0 + 92.0 + 20.0)
+    click(mut w, mut d, 60.0, 400.0)
+    w.input_with(mut d, .Key { key: .Escape }, paint_desk, on_desk)
+    assert d.did == [Act.PickFound { row: 2 }, Act.CloseCommand, Act.CloseCommand]
+}
+
+test "a closing bar takes nothing" {
+    let d = desk(.Mac, .Page)
+    d.win.command = .Some(bar())
+    let w = open(d)
+    d.win.command = .Some(CommandView { closing: true, ..bar() })
+    w.invalidate()
+    step(mut w, d)
+    click(mut w, mut d, 60.0, 196.0)
+    w.input_with(mut d, .Key { key: .Escape }, paint_desk, on_desk)
+    assert d.did == [Act.TakeTab { id: 1 }, Act.DropTab { id: 1, kept: false }]
+}
+
+test "resting at the edge asks for the hidden sidebar, and leaving it lets it go" {
+    let d = desk(.Mac, .Page)
+    d.win.side_shown = false
+    let w = open(d)
+    w.input_with(mut d, .Move { x: 1.0, y: 300.0 }, paint_desk, on_desk)
+    assert d.did == [Act.AtEdge { on: true }]
+    d.did.clear()
+    d.win.peek = true
+    let out = open(d)
+    out.input_with(mut d, .Move { x: 60.0, y: 196.0 }, paint_desk, on_desk)
+    step(mut out, d)
+    assert d.did.is_empty()
+    out.input_with(mut d, .Move { x: 600.0, y: 196.0 }, paint_desk, on_desk)
+    assert d.did == [Act.AtEdge { on: false }]
+}
+
+test "a notice leaves the pointer and the keyboard alone" {
+    let d = desk(.Mac, .Page)
+    d.win.notice = "Bloodia can't do this yet"
+    let w = open(d)
+    w.input_with(mut d, .Key { key: .Escape }, paint_desk, on_desk)
+    click(mut w, mut d, 60.0, 196.0)
+    let at = notice_box(page_area(.Mac, 1000.0, 700.0, 280.0))
+    click(mut w, mut d, at.x + 20.0, at.y + 10.0)
+    assert d.did == [Act.TakeTab { id: 1 }, Act.DropTab { id: 1, kept: false }]
+}
+
+test "no two parts share a name with everything open" {
+    for frame in [Frame.Mac, Frame.Linux] {
+        let d = desk(frame, .Page)
+        d.win.side_shown = false
+        d.win.peek = true
+        d.win.command = .Some(bar())
+        d.win.notice = "Bloodia can't do this yet"
+        d.win.menu = .Some(theme_menu(frame, 280.0, .System, BLOOD))
+        let w = open(d)
+        let seen: Set<u64> = Set.new()
+        for id in w.slab.shown.id { assert seen.insert(id.bits) }
+    }
+}

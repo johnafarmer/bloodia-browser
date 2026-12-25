@@ -1,0 +1,109 @@
+/// What Bloodia asks of a platform, and what a platform tells it. The same on every system.
+///
+/// **How to run it.** Make a `Browser`, call `start`, and carry out what it returns. After that every call to
+/// `Browser.on_event`, `Browser.on` or `take_ops` returns operations. Carry them out in order, one at a time, and only
+/// while the `Browser` is back in its box: the engine may answer inside a call. An operation that an answer brings goes
+/// behind the ones still waiting.
+///
+/// **What is already settled when an operation arrives.** A page is asked for once its window is ready, and shown, loaded
+/// or muted only once it is open. The page that takes over is shown before the old one is hidden. A page is hidden before
+/// it is closed. So a platform needs no queue of its own for pages.
+///
+/// **Events about a page that is gone are ignored**, so a platform may send late ones.
+namespace app
+
+@derive(Eq, Show)
+pub enum EngineOp {
+    /// What the model asks for a window or a page; see `PageOp`. Answer
+    ///
+    /// - `OpenWindow` with `WindowReady`, or `WindowFailed`;
+    /// - `Open` with `PageOpened`, or `PageChanged` with `NotOpened`. Its profile is loaded first if it is not yet.
+    ///
+    /// `Close` ends the page without asking it.
+    Page { op: PageOp }
+    /// Where the window's page goes, in points from the content area's top left. It holds for the page shown now and for
+    /// every page shown after, and comes before the window's first page.
+    PlacePage { window: WindowId, frame: PageFrame }
+    /// Bloodia's panels over the window's page, in window points. Empty when there are none. Holds like `PlacePage`.
+    CoverPage { window: WindowId, areas: Vec<PageFrame> }
+    /// Gives the page the keyboard. It is the one its window shows.
+    FocusPage { window: WindowId, page: PageId }
+    /// Gives Bloodia's window the keyboard, until `FocusPage`.
+    FocusWindow { window: WindowId }
+    Back { page: PageId }
+    Forward { page: PageId }
+    /// `fresh` leaves the cache out.
+    Reload { page: PageId, fresh: bool }
+    Stop { page: PageId }
+    /// The person closes the page, which may ask to keep unsaved work. If it goes, close it and send `PageClosed`. If the
+    /// person stays, send nothing.
+    AskToClose { page: PageId }
+    /// Reads a site's icon from what the engine keeps for `profile`. Answer with `IconFetched`. Never request `address`: a
+    /// page chose it, and it may point into this computer or its network.
+    FetchIcon { profile: ProfileId, address: str }
+    /// Refuses a page the engine offered in `PageOffered`.
+    RefuseOffer { adopt: str }
+    /// The person drags the window by its title bar, from the press that has just come in. Let the system move it.
+    MoveWindow { window: WindowId }
+    Minimize { window: WindowId }
+    /// Maximizes the window, or puts it back.
+    Maximize { window: WindowId }
+    /// Writes the chosen theme down with `store.keep_theme`. `Browser.is_light` says how windows look now.
+    KeepTheme { theme: skin.Theme }
+    /// Writes the amount of blood down with `store.keep_blood`.
+    KeepBlood { blood: u8 }
+    /// Ends the app. The engine first asks every page that wants to keep unsaved work, and the person may stay: then send
+    /// `QuitCancelled`.
+    Quit
+}
+
+pub enum Event {
+    /// The window is up and the engine knows it.
+    WindowReady { window: WindowId, width: f32, height: f32 }
+    WindowFailed { window: WindowId }
+    WindowResized { window: WindowId, width: f32, height: f32 }
+    /// The window was given the keyboard.
+    WindowFocused { window: WindowId }
+    /// The keyboard went to another program, not to a page in this window.
+    WindowBlurred { window: WindowId }
+    /// The person asked to close the window. It stays until `CloseWindow` or the end of the app.
+    WindowClosed { window: WindowId }
+    /// A key Bloodia took while a page had the keyboard, because `takes_key` said so, or `takes_leftover_key` after the page left
+    /// it alone. A key the scene saw is not one.
+    KeyPressed { window: WindowId, chord: Chord }
+    /// The person pressed a mouse button inside the window's page, outside every cover.
+    PagePressed { window: WindowId }
+    /// A control in the window sent this.
+    Message { window: WindowId, msg: Msg }
+    PageOpened { page: PageId }
+    /// What the engine says about a page, one `PageChange` for each kind of news.
+    PageChanged { page: PageId, change: PageChange }
+    /// The page is gone: it closed itself, or the person closed it after `AskToClose`.
+    PageClosed { page: PageId }
+    /// The icon as a PNG, or nothing when the engine has none.
+    IconFetched { address: str, file: Vec<u8> }
+    /// The engine needs the person to see this page, to answer a question it asks.
+    PageWanted { page: PageId }
+    /// A page opened another one, which waits in the engine under the id `adopt`. Bloodia answers with a `PageOp.Open`
+    /// that names it, or with `RefuseOffer`. `opener` is `None` when the platform does not know the page.
+    PageOffered { opener: Option<PageId>, adopt: str, url: str, background: bool }
+    /// The platform refused what a page asked for. The person is told. `page` is `None` when the platform does not know it.
+    Refused { page: Option<PageId>, wish: Wish }
+    /// How the person's system looks, at the start and whenever it changes.
+    SystemLook { light: bool, less_motion: bool }
+    /// The time that `Browser.wake_at` named has come. A `Tick` too many does nothing.
+    Tick
+    /// The engine is ending the app, whoever asked. Pages that close from now on stay in the session.
+    Quitting
+    QuitCancelled
+}
+
+/// The window an event belongs to, whose scene `Browser.on_event` needs.
+pub fn Event.window(e: Event) -> Option<WindowId> {
+    match e {
+        .WindowReady { window, .. } | .WindowFailed { window } | .WindowResized { window, .. } | .WindowFocused { window } => .Some(window)
+        .WindowBlurred { window } => .Some(window)
+        .WindowClosed { window } | .KeyPressed { window, .. } | .PagePressed { window } | .Message { window, .. } => .Some(window)
+        _ => .None
+    }
+}

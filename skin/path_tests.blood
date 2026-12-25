@@ -1,0 +1,38 @@
+namespace skin
+
+fn strokes(d: str) -> u64 {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 24.0, 24.0), 0)
+    stroke_path(mut c, d, ui.Rect.new(0.0, 0.0, 24.0, 24.0), ui.Color.srgb(255, 255, 255, 1.0))
+    c.len()
+}
+
+test "a path becomes its lines, curves and arcs" {
+    assert strokes("M5 12h14M12 5v14") == 2
+    assert strokes("M6 9l6 6 6-6") == 2
+    assert strokes("M0 0H4V4H0Z") == 4
+    assert strokes("M2 12a10 10 0 1 1 20 0") == 1
+    assert strokes("M4 4c1 0 1 0 2 2s1 2 2 2") >= 2
+}
+
+test "what is no path ends the drawing" {
+    assert strokes("") == 0
+    assert strokes("12 5") == 0
+    assert strokes("M1 1zz 4 4") == 2
+    assert strokes("M1 1l5 5?") == 1
+}
+
+test "an arc keeps its ends, its radius and its way round" {
+    let quarter = round_arc(10.0, 0.0, 20.0, 10.0, 10.0, false, true)
+    assert (quarter.x - 10.0).abs() < 0.001 && (quarter.y - 10.0).abs() < 0.001
+    assert (quarter.to - quarter.from - std.f32.HALF_PI).abs() < 0.001
+    let rest = round_arc(10.0, 0.0, 20.0, 10.0, 10.0, true, false)
+    assert (rest.x - 10.0).abs() < 0.001 && (rest.to - rest.from + 3.0 * std.f32.HALF_PI).abs() < 0.001
+}
+
+test "every icon is drawn whole" {
+    for d in [icons.PANEL, icons.RELOAD, icons.SETTINGS, icons.LOCK, icons.CONTROLS, icons.SOUND, icons.GLOBE] {
+        let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 24.0, 24.0), 0)
+        stroke_path(mut c, d, ui.Rect.new(0.0, 0.0, 24.0, 24.0), ui.Color.srgb(255, 255, 255, 1.0))
+        assert c.len() >= 5 && c.len() < ui.canvas.CTX_STROKES
+    }
+}

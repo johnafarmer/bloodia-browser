@@ -1,0 +1,405 @@
+/// One turn after the other: hear what happened, tell the browser, carry out what it asks, draw.
+///
+/// A call to the engine or to AppKit may ask for another turn, or about a key, before it returns. So the app is back in
+/// its box during every such call, and a turn asked for meanwhile follows the one that is running.
+namespace mac
+
+priv const TITLE: str = "Bloodia"
+priv const START_PAGE: str = "https://example.com/"
+
+struct App {
+    browser: app.Browser
+    store: Option<store.Store> = .None
+    /// Bloodia's folder for this person.
+    root: Option<str> = .None
+    windows: Vec<Win> = []
+    /// What the browser asked for and has not got yet.
+    ops: Vec<app.EngineOp> = []
+    /// Keys Bloodia took from a page since the last turn.
+    pressed: Vec<app.Event> = []
+    /// Icons asked for, each with the number its answer comes under.
+    icons: Vec<(u64, str)> = []
+    icons_asked: u64 = 0
+    /// Profiles of this run whose downloads are refused. `main` did the older ones.
+    refused: Vec<str> = []
+    busy: bool = false
+    again: bool = false
+}
+
+struct Win {
+    id: app.WindowId
+    window: ui.Window
+    scene: ui.Scene<skin.Act>
+    /// The look's pictures, uploaded to this window.
+    art: skin.Art
+    /// What the scene drew last.
+    drawn: Option<skin.WindowView> = .None
+}
+
+bundle Live = { Mac, ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+
+fn App.window_index(a: App, window: app.WindowId) -> Option<u64> { a.windows.find_index { w => w.id == window } }
+
+fn now_ms() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1000000).to_u64() }
+
+fn start() -> u64 needs { Live, std.sys.Env, std.sys.Random } {
+    let model = app.Model.new()
+    let saved: Option<store.Store> = .None
+    if restore() is .Some(kept) {
+        model = move kept.model
+        saved = .Some(move kept.store)
+    }
+    let url = std.sys.Env.var("BLOODIA_URL") ?? if model.windows.is_empty() { START_PAGE } else { "" }
+    let browser = app.Browser.new(move model)
+    browser.set_clock(now_ms())
+    browser.random = random()
+    let root = std.sys.Env.var("ARDIA_DATA_DIR")
+    if root is .Some(folder) {
+        browser.theme = store.load_theme(folder)
+        browser.blood = store.load_blood(folder)
+    }
+    let ops = browser.on(look_of(Mac.look()))
+    ops.append_move(browser.start(url))
+    let handle = std.hot.box_new<App>(App { browser: move browser, store: move saved, root, ops: move ops })
+    turn(handle)
+    if window_ids(handle).is_empty() {
+        std.hot.box_drop<App>(handle)
+        return 0
+    }
+    handle
+}
+
+/// 0 when the system has none to give, and then no profile can be made.
+priv fn random() -> u64 needs { std.sys.Random } {
+    let n: u64 = 0
+    for b in std.sys.Random.bytes(8) ?? [] { n = (n << 8) | b.to_u64() }
+    n
+}
+
+fn stop(handle: u64) needs { Live } {
+    let a = std.hot.box_into_inner<App>(handle)
+    if a.store is .Some(_) { a.save_all() }
+    for w in mut a.windows { w.window.close() }
+}
+
+fn turn(handle: u64) needs { Live } {
+    let busy = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        a.again = a.busy
+        let busy = a.busy
+        a.busy = true
+        busy
+    }
+    if busy { return }
+    loop {
+        send(handle)
+        keep_time(handle)
+        hear(handle)
+        for window in window_ids(handle) { read_inputs(handle, window) }
+        for window in window_ids(handle) { draw_window(handle, window) }
+        send(handle)
+        let again = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+            let again = a.again
+            a.again = false
+            a.busy = again
+            again
+        }
+        if !again { break }
+    }
+    let save = save_due(handle)
+    let tick = std.hot.with_box<App, Option<u64>>(handle) { a => a.browser.wake_at() }
+    if earliest(save, tick) is .Some(due) {
+        let now = now_ms()
+        Mac.wake_after(if due > now { due - now } else { 1 })
+    }
+}
+
+priv fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    let (.Some(x), .Some(y)) = (a, b) else { return if a.is_some() { a } else { b } }
+    .Some(std.num.min(x, y))
+}
+
+/// Tells the browser the time, and that the moment it waited for has come.
+priv fn keep_time(handle: u64) needs { Live } {
+    let now = now_ms()
+    let due = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        a.browser.set_clock(now)
+        if a.browser.wake_at() is .Some(at) { now >= at } else { false }
+    }
+    if due { tell(handle, .Tick) }
+}
+
+fn window_ids(handle: u64) -> Vec<app.WindowId> { std.hot.with_box<App, Vec<app.WindowId>>(handle) { a => [w.id for w in a.windows] } }
+
+/// Passes on the keys Bloodia took and what the bridge has to tell.
+priv fn hear(handle: u64) needs { Live } {
+    let pressed = std.hot.with_box_mut<App, Vec<app.Event>>(handle) { mut a => std.mem.take(mut a.pressed) }
+    for event in pressed { tell(handle, event) }
+    loop {
+        let notice = Notice {}
+        if !Mac.next(mut notice) { break }
+        let bytes = std.buf.filled<u8>(notice.length, 0)
+        {
+            let into = std.buf.slice_mut<u8>(mut bytes, 0, notice.length)
+            Mac.take(mut into)
+        }
+        if notice.kind == ICON_FILE {
+            let address = std.hot.with_box_mut<App, Option<str>>(handle) { mut a =>
+                let .Some(i) = a.icons.find_index { asked => asked.0 == notice.value } else { return .None }
+                let .Some(asked) = a.icons.try_remove(i) else { return .None }
+                .Some(asked.1)
+            }
+            if address is .Some(found) { tell(handle, .IconFetched { address: found, file: bytes.view_of().to_vec() }) }
+            continue
+        }
+        if notice.kind == QUIT_ASKED {
+            let window = std.hot.with_box<App, Option<app.WindowId>>(handle) { a => if a.windows.is_empty() { .None } else { .Some(a.windows[0].id) } }
+            if window is .Some(id) { tell(handle, .Message { window: id, msg: .Do { command: .Quit } }) } else { Mac.quit() }
+            continue
+        }
+        let text = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+        if event_of(notice, text) is .Some(event) { tell(handle, event) }
+    }
+}
+
+fn tell(handle: u64, event: app.Event) needs { Live } {
+    let now = now_ms()
+    std.hot.with_box_mut<App, ()>(handle) { mut a =>
+        a.browser.set_clock(now)
+        let asked = a.browser.take_ops()
+        a.ops.append_move(move asked)
+        let at: Option<u64> = if event.window() is .Some(id) { a.window_index(id) } else { .None }
+        let ops = if at is .Some(w) { a.browser.on_event(mut a.windows[w].scene, event) } else { a.browser.on(event) }
+        a.ops.append_move(move ops)
+    }
+    send(handle)
+}
+
+/// Carries out what waits, in order. What an answer adds meanwhile goes to the end of the same line.
+priv fn send(handle: u64) needs { Live } {
+    loop {
+        let next = std.hot.with_box_mut<App, Option<app.EngineOp>>(handle) { mut a =>
+            let asked = a.browser.take_ops()
+            a.ops.append_move(move asked)
+            if a.ops.is_empty() { .None } else { a.ops.try_remove(0) }
+        }
+        let .Some(op) = next else { break }
+        carry_out(handle, op)
+    }
+}
+
+priv fn read_inputs(handle: u64, window: app.WindowId) needs { Live } {
+    loop {
+        let (more, seen) = std.hot.with_box_mut<App, (bool, Vec<app.Event>)>(handle) { mut a =>
+            let seen: Vec<app.Event> = []
+            let .Some(w) = a.window_index(window) else { return (false, seen) }
+            let more = a.windows[w].inputs(mut a.browser, mut seen)
+            (more, seen)
+        }
+        send(handle)
+        for event in seen { tell(handle, event) }
+        if !more { break }
+    }
+}
+
+priv fn Win.inputs(mut w: Win, mut b: app.Browser, mut seen: Vec<app.Event>) -> bool needs { ui.WindowHost } {
+    let window = w.id
+    let art = w.art
+    let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events = std.buf.filled<ui.engine.HostEvent>(64, none)
+    let count = {
+        let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 64)
+        w.window.poll(0, mut into)
+    }
+    for i in 0..count {
+        let e = events.get(i)
+        let stays = w.window.route_event_with(e, mut w.scene, mut b, { b, mut v => app.draw(b, window, art, mut v) },
+            { mut b, move msg, move cmds => app.on_message(mut b, window, move msg, move cmds) })
+        if !stays { seen.push(.WindowClosed { window }) }
+        if e.kind == ui.engine.EV_FOCUS { seen.push(.WindowFocused { window }) }
+        // Sizes come in sixteenths of a point.
+        if e.kind == ui.engine.EV_RESIZE { seen.push(.WindowResized { window, width: e.a.to_f32() / 16.0, height: e.b.to_f32() / 16.0 }) }
+    }
+    count == 64
+}
+
+/// Draws the window, then puts its buttons where the drawing leaves room for them.
+priv fn draw_window(handle: u64, window: app.WindowId) needs { Live } {
+    let exposed = Mac.exposed(window.n)
+    Mac.page_color(skin.page_rgb(std.hot.with_box<App, bool>(handle) { a => a.browser.is_light() }))
+    let buttons = std.hot.with_box_mut<App, Option<ui.Rect>>(handle) { mut a =>
+        let .Some(i) = a.window_index(window) else { return .None }
+        a.windows[i].draw(mut a.browser, exposed)
+        a.browser.mac_buttons(window)
+    }
+    let box = buttons ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    Mac.buttons(window.n, box.x, box.y, box.w, box.h)
+}
+
+priv fn Win.draw(mut w: Win, mut b: app.Browser, exposed: bool) needs { ui.WindowHost } {
+    let window = w.id
+    for (address, file) in b.missing_pictures(window) { b.set_picture(window, address, skin.pictures.site_icon(mut w.window, file.view_of())) }
+    for image in b.take_unused_pictures(window) { w.window.release_image(image) }
+    b.prepare(window, mut w.scene)
+    b.measure(window, w.window)
+    let art = w.art
+    let now = Option.Some(b.view(window))
+    let first = w.drawn.is_none()
+    if w.drawn != now {
+        w.scene.invalidate()
+        if now is .Some(v) {
+            let told = if w.drawn is .Some(d) { (d.title.clone(), d.light) } else { ("", !v.light) }
+            if told.0 != v.title { let _ = w.window.set_title(skin.one_line(v.title)) }
+            if told.1 != v.light { let _ = w.window.set_theme(if v.light { .Light } else { .Dark }) }
+        }
+        w.drawn = move now
+    }
+    let kind = w.scene.step_host_with(b, mut w.window, { b, mut v => app.draw(b, window, art, mut v) })
+    // Prime the hidden window once. Metal can drop updates while the window is covered, even as it opens.
+    // Leave the latest frame pending until AppKit reports that the window is exposed.
+    if !first && !exposed { return }
+    let active = w.scene.wants_frame()
+    if !(kind is .Idle) || w.window.has_pending_submit() || w.window.needs_active_disarm(active) {
+        // The frame goes to the screen together with the page views that were moved in this turn.
+        let _ = w.window.flush_sync(w.scene.slab.v.decl.bytes.view_of(), kind, active)
+    }
+}
+
+/// Without its font and pictures Bloodia still works, and says what is missing.
+priv fn dress(mut window: ui.Window) -> skin.Art needs { Live } {
+    skin.pictures.load(mut window, std.path.join(Mac.resources().to_str() ?? "", "look")) catch {
+        skin.pictures.Missing { path } => {
+            std.sys.Stdio.eprintln("bloodia: cannot read $path")
+            skin.Art {}
+        }
+    }
+}
+
+/// The engine wants no answer for most of these. The bridge tells the outcome, if there is one.
+priv fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
+    match op {
+        .Page { op: page } => carry_out_page(handle, page)
+        .PlacePage { window, frame } => Mac.place(window.n, frame.x, frame.y, frame.width, frame.height)
+        .CoverPage { window, areas } => {
+            let boxes: Vec<f32> = []
+            for box in areas { for side in [box.x, box.y, box.width, box.height] { boxes.push(side) } }
+            Mac.cover(window.n, boxes.view_of())
+        }
+        .FocusPage { page, .. } => Mac.focus(page.n)
+        .FocusWindow { window } => Mac.focus_window(window.n)
+        .Back { page } => Mac.back(page.n)
+        .Forward { page } => Mac.forward(page.n)
+        .Reload { page, fresh } => Mac.reload(page.n, fresh)
+        .Stop { page } => Mac.stop(page.n)
+        .AskToClose { page } => Mac.ask_to_close(page.n)
+        .FetchIcon { profile, address } => {
+            let number = std.hot.with_box_mut<App, u64>(handle) { mut a =>
+                a.icons_asked += 1
+                a.icons.push((a.icons_asked, address.clone()))
+                a.icons_asked
+            }
+            Mac.stored_icon(number, std.bytes.of_str(profile.engine_name()).view_of(), std.bytes.of_str(address).view_of())
+        }
+        .RefuseOffer { adopt } => Mac.refuse(offer_number(adopt))
+        .KeepTheme { theme } => {
+            let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return }
+            store.keep_theme(root, theme) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodia: could not keep the theme") }
+        }
+        .KeepBlood { blood } => {
+            let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return }
+            store.keep_blood(root, blood) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodia: could not keep the amount of blood") }
+        }
+        // The system's own title bar does these.
+        .MoveWindow { .. } | .Minimize { .. } | .Maximize { .. } => {}
+        .Quit => Mac.quit()
+    }
+}
+
+priv fn offer_number(adopt: str) -> u64 { std.num.parse_u64(adopt) ?? 0 }
+
+priv fn carry_out_page(handle: u64, op: app.PageOp) needs { Live } {
+    match op {
+        .OpenWindow { window } => open_window(handle, window)
+        .CloseWindow { window } => {
+            Mac.close_window(window.n)
+            let gone = std.hot.with_box_mut<App, Option<Win>>(handle) { mut a =>
+                if a.window_index(window) is .Some(w) { a.windows.try_remove(w) } else { .None }
+            }
+            if gone is .Some(w) { w.window.close() }
+        }
+        .Open { page, window, profile, url, like, adopt } => {
+            if !refuse_downloads(handle, profile.engine_name()) { return tell(handle, .PageChanged { page, change: .NotOpened }) }
+            let source = if like is .Some(p) { p.n } else { 0 }
+            Mac.open_page(page.n, window.n, std.bytes.of_str(profile.engine_name()).view_of(), std.bytes.of_str(url).view_of(), source, offer_number(adopt))
+        }
+        .Load { page, url } => Mac.load(page.n, std.bytes.of_str(url).view_of())
+        .Mute { page, muted } => Mac.mute(page.n, muted)
+        .Show { page, .. } => Mac.show(page.n)
+        .Hide { page } => Mac.hide(page.n)
+        .Close { page } => Mac.close_page(page.n)
+    }
+}
+
+priv fn open_window(handle: u64, id: app.WindowId) needs { Live } {
+    let (place, light) = std.hot.with_box<App, (app.WindowPlace, bool)>(handle) { a =>
+        (if a.browser.model.window(id) is .Some(w) { w.place } else { app.WindowPlace {} }, a.browser.is_light())
+    }
+    let width = place.width.to_f32()
+    let height = place.height.to_f32()
+    let window = ui.Window.open(width, height, TITLE, if light { .Light } else { .Dark }, .Standard { min_w_pt: 480.0, min_h_pt: 240.0, start_hidden: true })
+    if !window.is_open() || !Mac.open_window(window.host_handle(), id.n) {
+        window.close()
+        tell(handle, .WindowFailed { window: id })
+        return
+    }
+    let art = dress(mut window)
+    std.hot.with_box_mut<App, ()>(handle) { mut a =>
+        a.windows.push(Win { id, window: move window, art, scene: ui.Scene.new<skin.Act>(width, height) })
+        if a.window_index(id) is .Some(w) {
+            let ops = a.browser.on_event(mut a.windows[w].scene, .WindowReady { window: id, width, height })
+            a.ops.append_move(move ops)
+        }
+    }
+    // It comes up drawn. The engine takes its time over the first page, and that waits in `ops`.
+    draw_window(handle, id)
+    std.hot.with_box_mut<App, ()>(handle) { mut a => if a.window_index(id) is .Some(w) { a.windows[w].window.set_visible(true) } }
+    Mac.window_shown(id.n)
+}
+
+/// Before the engine opens a profile for the first time. One that could take downloads is not opened.
+priv fn refuse_downloads(handle: u64, name: str) -> bool needs { Live } {
+    let failed = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        if name.is_empty() || a.refused.contains(name) { return false }
+        let .Some(s) = std.mem.take(mut a.store) else { return true }
+        let done = try { s.refuse_downloads(name)?; true } catch { std.sys.IoError { .. } => false }
+        a.store = .Some(move s)
+        if done { a.refused.push(name.clone()) }
+        !done
+    }
+    if failed { std.sys.Stdio.eprintln("bloodia: cannot refuse downloads in profile $name, so it stays closed") }
+    !failed
+}
+
+test "a page that finishes under cover shows its ready frame on exposure without another page event" {
+    provide { ui.WindowHost } {
+        let b = app.Browser.new(app.Model.new())
+        let _ = b.start("https://a.test/")
+        let id = b.model.windows[0].id
+        let window = ui.Window.open(800.0, 600.0, "Test", .Dark, .Headless {})
+        let w = Win { id, window: move window, scene: ui.Scene.new<skin.Act>(800.0, 600.0), art: skin.Art {} }
+        defer w.window.close()
+        let _ = b.on(.WindowReady { window: id, width: 800.0, height: 600.0 })
+        w.draw(mut b, false)
+        assert !w.window.has_pending_submit()
+
+        let page = b.model.windows[0].lists[0].tabs[0].page ?? app.PageId { n: 0 }
+        let _ = b.on(.PageOpened { page })
+        for loading in [true, false] {
+            let _ = b.on(.PageChanged { page, change: .Loading { loading } })
+            w.draw(mut b, false)
+            assert w.window.has_pending_submit()
+            assert w.drawn is .Some(v) && v.sidebar.header.loading == loading
+        }
+        w.draw(mut b, true)
+        assert !w.window.has_pending_submit()
+    }
+}

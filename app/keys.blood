@@ -1,0 +1,57 @@
+/// Which keys Bloodia takes, whether a page or a control has the keyboard, and what Blood calls them.
+namespace app
+
+/// Whether Bloodia keeps this key from a page that has the keyboard in `window`. Ask before the page sees it, and send
+/// `KeyPressed` if so.
+pub fn Browser.takes_key(b: Browser, window: WindowId, chord: Chord) -> bool {
+    let .Some(s) = b.screen(window) else { return false }
+    if shortcut_for(System.current(), chord) is .Some(k) { return !k.page_first }
+    chord == (Chord { key: "Escape" }) && b.screens[s].chrome.holds_keyboard()
+}
+
+/// Whether Bloodia uses this key after the page saw it and left it alone. Send `KeyPressed` if so.
+pub fn Browser.takes_leftover_key(b: Browser, window: WindowId, chord: Chord) -> bool {
+    if b.screen(window) == .None { return false }
+    if shortcut_for(System.current(), chord) is .Some(k) { k.page_first } else { false }
+}
+
+/// Shortcuts that keep moving while held. A page still gets first refusal on its own keys.
+pub fn Command.repeats(c: Command) -> bool {
+    match c {
+        .NextTab | .PreviousTab | .SwitchRecentTab { .. } | .MoveTabUp | .MoveTabDown => true
+        _ => false
+    }
+}
+
+priv const NAMED: [(str, ui.KeyIn); 14] = [
+    ("Escape", .Escape), ("Tab", .Tab), ("Enter", .Enter), ("Space", .Space), ("Backspace", .Backspace)
+    ("Delete", .Delete), ("Home", .Home), ("End", .End), ("PageUp", .PageUp), ("PageDown", .PageDown)
+    ("Left", .Left), ("Right", .Right), ("Up", .Up), ("Down", .Down)
+]
+
+/// The key as Blood names it. On Linux Blood calls Ctrl `cmd` and Super `ctrl`.
+fn Chord.to_hot(c: Chord) -> Option<skin.Hot> {
+    let mac = System.current() == .Mac
+    let mods = ui.Mods { cmd: if mac { c.cmd } else { c.ctrl }, ctrl: if mac { c.ctrl } else { c.cmd }, opt: c.alt, shift: c.shift }
+    for (name, key) in NAMED { if name == c.key { return .Some(skin.Hot { key, mods }) } }
+    if c.key.len() == 1 { return .Some(skin.Hot { key: .Char { ch: c.key.byte(0).to_u32() }, mods }) }
+    if !c.key.starts_with("F") { return .None }
+    let n = std.num.parse_u64(c.key[1..]) ?? return .None
+    if n == 0 || n > 24 { .None } else { .Some(skin.Hot { key: .F { n: n.to_u8() }, mods }) }
+}
+
+/// The other way round.
+fn Chord.from_hot(hot: skin.Hot) -> Chord {
+    let mac = System.current() == .Mac
+    let m = hot.mods
+    let key = match hot.key {
+        .Char { ch } => std.text.from_scalar(ch)
+        .F { n } => "F$n"
+        other => {
+            let found = ""
+            for (name, key) in NAMED { if key == other { found = name.clone() } }
+            found
+        }
+    }
+    Chord { key, ctrl: if mac { m.ctrl } else { m.cmd }, cmd: if mac { m.cmd } else { m.ctrl }, alt: m.opt, shift: m.shift }
+}

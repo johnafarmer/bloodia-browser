@@ -1,0 +1,55 @@
+#!/bin/sh
+# Unpacks Ubuntu 24.04 packages, and what they need beyond this machine's own, into a folder without root, for a CI
+# machine with no compiler and no sudo:  . tools/get-packages PACKAGE...
+# apt keeps its state in that folder and checks every signature as usual. Nothing is installed: no setup script runs.
+# Sourced, it points the shell at the folder. In GitHub Actions the later steps get the same settings.
+set -eu
+key="$({ echo "$@"; cat tools/get-packages /var/lib/dpkg/status; } | sha256sum | cut -c1-16)"
+cache="${RUNNER_TOOL_CACHE:-$PWD/.deps}/ubuntu-packages"
+root="$cache/$key"
+libs="$root/usr/lib/x86_64-linux-gnu"
+
+if [ ! -d "$root" ]; then
+  mkdir -p "$cache"
+  tmp="$(mktemp -d "$cache/$key.partial.XXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+  mkdir -p "$tmp/apt/lists/partial" "$tmp/apt/archives/partial" "$tmp/root"
+  # The machine's own package list stays the truth about what is already there.
+  apt() {
+    apt-get -qq -o Dir::State="$tmp/apt" -o Dir::State::status=/var/lib/dpkg/status -o Dir::Cache="$tmp/apt" \
+      -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null \
+      -o Debug::NoLocking=1 -o Acquire::Retries=3 "$@"
+  }
+  apt update -o APT::Update::Error-Mode=any
+  apt install --yes --download-only --no-install-recommends "$@"
+  # A newer C library would not match the machine's loader, so the machine's own stays in use.
+  rm -f "$tmp"/apt/archives/libc6_*.deb
+  for deb in "$tmp"/apt/archives/*.deb; do dpkg-deb -x "$deb" "$tmp/root"; done
+  # The one linker script that names a file by its installed path.
+  sed -i "s|/usr/lib/x86_64-linux-gnu/libc_nonshared.a|$libs/libc_nonshared.a|" \
+    "$tmp/root/usr/lib/x86_64-linux-gnu/libc.so"
+  # A link to a library this machine already has needs that library's real place.
+  find "$tmp/root/usr/lib/x86_64-linux-gnu" -maxdepth 1 -xtype l | while read -r link; do
+    ln -sf "/usr/lib/x86_64-linux-gnu/$(readlink "$link")" "$link"
+  done
+  # clang reads this file, beside its binary, on every run. The -rpath lets what it
+  # builds find the libraries, and theirs, when it runs.
+  cat > "$tmp/root/usr/lib/llvm-19/bin/clang.cfg" <<CFG
+--gcc-toolchain=$root/usr
+-B$libs
+-L$libs
+-Wl,--disable-new-dtags,-rpath,$libs
+-idirafter $root/usr/include/x86_64-linux-gnu
+-idirafter $root/usr/include
+CFG
+  # Two jobs may share the folder: the first finished copy wins.
+  mv -T "$tmp/root" "$root" 2>/dev/null || [ -d "$root" ]
+  rm -rf "$tmp"
+  trap - EXIT
+fi
+
+export PATH="$root/usr/bin:$PATH" LD_LIBRARY_PATH="$libs"
+if [ -n "${GITHUB_ENV:-}" ]; then
+  echo "$root/usr/bin" >> "$GITHUB_PATH"
+  echo "LD_LIBRARY_PATH=$libs" >> "$GITHUB_ENV"
+fi

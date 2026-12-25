@@ -1,0 +1,188 @@
+/// The command bar: what is typed, what it finds, and the dimmed window behind it.
+namespace skin
+
+/// The field of the open command bar, for the app to give the keyboard to.
+pub fn command_field() -> ui.Id { ui.key("window").child("command").child("in").child("panel").child("in").child("typed").child("in").child("field") }
+
+/// Measures the bar's text, so the cursor and clicks land between the right letters. The app calls it after each change
+/// to the field, or `ui` guesses from the number of letters.
+pub fn measure_typed(mut f: ui.TextField, sh: ui.Window) needs { ui.WindowHost } {
+    // `ui` scrolls the line itself, so this one never needs to.
+    f.layout(sh.host_handle(), ui.FieldFont { size: TYPED, face: FACE }, ENDLESS)
+}
+
+fn command(mut v: ui.View<Act>, win: WindowView, c: CommandView, look: Look) {
+    let left = ui.clamp01(v.spring("command-left", if c.closing { 0.0 } else { 1.0 }, LEAVE))
+    // A page that cannot be tinted cannot show a fade either.
+    if c.closing && (left <= 0.0 || (win.body is .Page && !win.tints_page)) { return }
+    let p = look.p
+    let abbey = !(if look.light < 0.5 { look.art.abbey_dark } else { look.art.abbey_light }).is_none()
+    let shape = command_shape(win.frame, look.w, look.h, win.page_side(), c.rows.len(), c.selected, abbey)
+    let at = shape.at
+    let all = ui.Rect.new(0.0, 0.0, look.w, look.h)
+    let over = v.style(ui.Style { overlay: true, blocks_input: !c.closing, opacity: if c.closing { left } else { 1.0 } })
+    place(mut v, "command", all, over) { mut v =>
+        if !c.closing {
+            v.key(.Escape, ui.Mods {}, .CloseCommand)
+            hot(mut v, win.keys)
+        }
+        dim(mut v, win, look)
+        if !c.closing {
+            place(mut v, "away", all, ui.StyleId.none()) { mut _v => }
+            closes_outside(mut v, at, .CloseCommand)
+        }
+        let on_page = win.body is .Page && !win.tints_page
+        if on_page { fill(mut v, "matte", matted(at), p.chrome) }
+        let shadow: f32 = if on_page { 0.0 } else { 0.7 }
+        let panel = v.style(ui.Style {
+            bg: .Some(p.overlay), border_w: 1.0, border: .Some(p.frame), shadow_blur: 60.0, shadow_dy: 30.0, shadow_alpha: shadow
+        })
+        place(mut v, "panel", at, panel) { mut v => panel_parts(mut v, c, shape, look) }
+        for i in 0..4 {
+            let x = if i % 2 == 0 { at.x + 0.5 } else { at.right() - 0.5 }
+            let y = if i < 2 { at.y + 0.5 } else { at.bottom() - 0.5 }
+            diamond(mut v, "corner-$i", x, y, 9.0, p.trim, p.overlay)
+        }
+    }
+}
+
+/// Our own paint and the page are dimmed apart: they blend differently, and some pages cannot be dimmed.
+priv fn dim(mut v: ui.View<Act>, win: WindowView, look: Look) {
+    if !(win.body is .Page) {
+        fill(mut v, "dim", ui.Rect.new(0.0, 0.0, look.w, look.h), scrim(false))
+        return
+    }
+    let page = page_area(win.frame, look.w, look.h, win.page_side())
+    fill(mut v, "dim-top", ui.Rect.new(0.0, 0.0, look.w, page.y), scrim(false))
+    fill(mut v, "dim-side", ui.Rect.new(0.0, page.y, page.x, page.h), scrim(false))
+    if win.tints_page { fill(mut v, "dim-page", page, scrim(true)) }
+}
+
+priv fn panel_parts(mut v: ui.View<Act>, c: CommandView, shape: CommandShape, look: Look) {
+    let p = look.p
+    let at = shape.at
+    let inner = v.style(ui.Style { border_w: 1.0, border: .Some(p.line) })
+    place(mut v, "inner", ui.Rect.new(6.0, 6.0, at.w - 12.0, at.h - 12.0), inner) { mut _v => }
+    let inside = at.w - FRAME_W * 2.0
+    if shape.list < inside {
+        abbey(mut v, ui.Rect.new(FRAME_W + shape.list, FRAME_W, inside - shape.list, at.h - FRAME_W * 2.0), look)
+    }
+    let left: f32 = if c.naming { 20.0 } else { 48.0 }
+    if !c.naming { icon(mut v, "search", icons.SEARCH, ui.Rect.new(FRAME_W + 20.0, FRAME_W + 26.0, 18.0, 18.0), p.second) }
+    input(mut v, c, ui.Rect.new(FRAME_W + left, FRAME_W, shape.list - left - 16.0, INPUT_H), look)
+    if shape.count == 0 { return }
+    trim(mut v, ui.Rect.new(FRAME_W + 20.0, FRAME_W + INPUT_H, shape.list - 40.0, TRIM_H), look)
+    // The rows lie on the bar's color, not the window's.
+    let on = Look { p: Palette { chrome: p.overlay, hover: p.pressed, ..p }, ..look }
+    for k in 0..shape.count {
+        let i = shape.first + k
+        let y = FRAME_W + INPUT_H + TRIM_H + FOUND_PAD + k.to_f32() * (FOUND_H + FOUND_GAP)
+        found(mut v, c, i, ui.Rect.new(FRAME_W + 8.0, y, shape.list - 16.0, FOUND_H), on)
+    }
+}
+
+const TYPED: f32 = 24.0
+const TYPED_PAD: f32 = 4.0
+/// The width of the cursor, as `ui` draws it.
+const CURSOR: f32 = 1.5
+
+priv fn input(mut v: ui.View<Act>, c: CommandView, at: ui.Rect, look: Look) {
+    let p = look.p
+    if c.closing {
+        let ink = Ink { size: TYPED, color: p.bright, under: p.overlay, under_end: p.overlay }
+        words(mut v, "typed", c.field.value, ui.Rect.new(at.x + TYPED_PAD, at.y, at.w - TYPED_PAD, at.h), ink)
+        return
+    }
+    let air = (at.h - TYPED * 1.25) / 2.0
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(TYPED, FACE)
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.clear())
+        pressed_bg: .Some(ui.Color.clear())
+        color: .Some(if c.field.value.is_empty() { p.quiet } else { p.bright })
+        caret_ink: .Some(p.caret)
+        pad: ui.Insets { left: TYPED_PAD, top: air, right: TYPED_PAD, bottom: air }
+    })
+    place(mut v, "typed", at, ui.StyleId.none()) { mut v =>
+        let spec = ui.FieldSpec { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style }
+        v.text_field("field", c.hint, c.field, spec) { move change => .EditCommand { edit: Edit { change: move change } } }
+        v.on_input() { move e => command_key(e) }
+        if look.focused { chosen(mut v, c.field, ui.Rect.new(TYPED_PAD, air, at.w - TYPED_PAD * 2.0, TYPED * 1.25), look) }
+    }
+}
+
+priv fn command_key(e: ui.InputEvent) -> ui.Reply<Act> {
+    match e.kind {
+        .Key { key, .. } if key == .Enter => .Send(.CommandKey { key, mods: e.mods })
+        // With more than Shift held these are shortcuts of the app.
+        .Key { key, .. } if (key == .Up || key == .Down || key == .Tab) && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => .Send(.CommandKey { key, mods: e.mods })
+        _ => .Pass
+    }
+}
+
+/// The text while a part of it is selected, in our colors. `ui` marks a selection in a blue of its own, and this covers
+/// all of what it draws, the cursor too.
+priv fn chosen(mut v: ui.View<Act>, f: ui.TextField, at: ui.Rect, look: Look) {
+    let lo = f.selection.start()
+    let hi = f.selection.end()
+    if lo == hi || hi > f.value.len() { return }
+    let p = look.p
+    let font = ui.Font.sized(TYPED, FACE)
+    let line = v.measure_text(f.value, font)
+    let from = v.measure_text(f.value[0..lo], font)
+    let to = v.measure_text(f.value[0..hi], font)
+    let cursor = if f.selection.caret == lo { from } else { to }
+    let moved = field_scroll(cursor, line, at.w - CURSOR)
+    let style = v.style(ui.Style { font, color: .Some(p.bright) })
+    let clip = v.style(ui.Style { clip_children: true })
+    // `ui` paints into the space beside the text too.
+    fill(mut v, "blank", ui.Rect.new(at.x - TYPED_PAD, at.y, at.w + TYPED_PAD * 2.0, at.h), p.overlay)
+    place(mut v, "chosen", at, clip) { mut v =>
+        fill(mut v, "band", ui.Rect.new(from - moved, 0.0, to - from, at.h), p.edge)
+        place(mut v, "line", ui.Rect.new(-moved, 0.0, ENDLESS, at.h), ui.StyleId.none()) { mut v =>
+            v.text_box("text", f.value, .Fixed { pt: ENDLESS }, .Fixed { pt: at.h }, style)
+            v.decorative()
+        }
+        fill(mut v, "cursor", ui.Rect.new(cursor - moved, 0.0, CURSOR, at.h), p.caret)
+    }
+}
+
+/// The line of small diamonds under the input.
+priv fn trim(mut v: ui.View<Act>, at: ui.Rect, look: Look) {
+    let p = look.p
+    let ink = p.trim.with_alpha(1.0 - cover_alpha(p.overlay, p.trim, 1.0 - mix(0.5, 0.8, look.light)))
+    sketch(mut v, "trim", at) { mut c =>
+        let n = trim_tiles(at.w)
+        let wide = at.w / n.to_f32()
+        let st = ui.canvas.StrokeStyle { width: 0.8, ink, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(0.0, 5.5), ui.canvas.Pt.new(at.w, 5.5), st)
+        for i in 0..n {
+            let x = (i.to_f32() + 0.5) * wide
+            let top = ui.canvas.Pt.new(x, 0.5)
+            let right = ui.canvas.Pt.new(x + 3.0, 3.0)
+            let foot = ui.canvas.Pt.new(x, 5.5)
+            let left = ui.canvas.Pt.new(x - 3.0, 3.0)
+            c.line(top, right, st)
+            c.line(right, foot, st)
+            c.line(foot, left, st)
+            c.line(left, top, st)
+        }
+    }
+}
+
+/// The abbey's window at the right, sinking into the bar at three sides.
+priv fn abbey(mut v: ui.View<Act>, at: ui.Rect, look: Look) {
+    let p = look.p
+    let clip = v.style(ui.Style { clip_children: true })
+    place(mut v, "abbey", at, clip) { mut v =>
+        // The file is 250 by 404, and only its sides are cut.
+        let wide = ABBEY_H * 250.0 / 404.0
+        let spot = ui.Rect.new((at.w - wide) / 2.0, 0.0, wide, ABBEY_H)
+        picture(mut v, "dark", spot, look.art.abbey_dark, 1.0 - look.light)
+        picture(mut v, "light", spot, look.art.abbey_light, look.light)
+        let foot = std.num.min(at.h, ABBEY_H)
+        veil(mut v, "foot", ui.Rect.new(0.0, foot * 0.74, at.w, foot * 0.26), .Down, p.overlay, p.stone)
+        veil(mut v, "left", ui.Rect.new(0.0, 0.0, at.w * 0.3, foot), .Left, p.overlay, p.stone)
+        veil(mut v, "right", ui.Rect.new(at.w * 0.74, 0.0, at.w * 0.26, foot), .Right, p.overlay, p.stone)
+    }
+}

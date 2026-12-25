@@ -1,0 +1,87 @@
+/// Typing across a change of who has the keyboard, in real X11 windows. A second window of the test stands in for a page.
+namespace linux
+
+priv struct Typist { sh: ui.Window, scene: ui.Scene<u64>, typed: str }
+
+priv fn Typist.open(title: str) -> Typist needs { ui.WindowHost } {
+    Typist { sh: ui.Window.open(300.0, 200.0, title, .Dark, .Standard {}), scene: ui.Scene.new<u64>(300.0, 200.0), typed: "" }
+}
+
+priv fn Typist.host(t: Typist) -> u64 { t.sh.host_handle() }
+
+priv fn Typist.id(t: Typist) -> u64 needs { ui.NativeWindowHost } { ui.NativeWindowHost.native_window(t.host()) }
+
+/// Reads for a while and keeps the letters.
+priv fn Typist.read(mut t: Typist) needs { ui.WindowHost } {
+    let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    for _turn in 0u64..10 {
+        let events = std.buf.filled<ui.engine.HostEvent>(32, none)
+        {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+            let _ = t.sh.poll_inputs_with(5, mut into, mut t.scene, mut 0u64, ui.OutlineText {}, { _a, mut _v => }, { mut _a, move _m, move cmds => move cmds })
+        }
+        for i in 0u64..32 {
+            let e = events.get(i)
+            if e.kind == ui.engine.EV_TEXT { t.typed.push(std.text.from_utf8([e.b.to_u8()]) ?? "?") }
+        }
+    }
+}
+
+priv fn xdotool(script: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let run = std.sys.command("xdotool")
+    for word in script.split(" ") { std.sys.arg(mut run, word) }
+    let _ = std.sys.Process.run_status(run)?
+}
+
+/// The app's window and the page inside it, which has the keyboard.
+priv fn app_and_page() -> (Typist, Typist) needs { ui.WindowHost, ui.NativeWindowHost, std.sys.Process } fails { std.sys.IoError } {
+    let (top, page) = (Typist.open("Keys"), Typist.open("Page"))
+    xdotool("windowunmap --sync ${page.id()} windowreparent ${page.id()} ${top.id()} windowmap --sync ${page.id()}")?
+    let _ = ui.NativeWindowHost.take_keyboard(top.host())
+    xdotool("windowfocus --sync ${page.id()}")?
+    ui.NativeWindowHost.order_child_keys(top.host())
+    top.read()
+    (move top, move page)
+}
+
+// One test, since two would take the keyboard from each other.
+@tag("x11")
+test "typed keys come once and in order when the page they were typed at goes, and wait for a page that is on its way" {
+    provide { std.Unsafe } { provide { ui.WindowHost, ui.NativeWindowHost, std.sys.SystemProcess } {
+        let (top, page) = app_and_page()?
+        let host = top.host()
+        let _ = ui.NativeWindowHost.take_keyboard(host)
+        xdotool("key --delay 0 a b")?
+        top.read()
+        assert ui.NativeWindowHost.replay_child_key(host) == 1
+        xdotool("windowfocus --sync ${page.id()}")?
+        for _key in 0u64..2 {
+            assert ui.NativeWindowHost.replay_child_key(host) == 0
+            top.read()
+        }
+        page.read()
+        assert (top.typed.clone(), page.typed.clone()) == ("", "ab")
+
+        // A window manager can replay an earlier button press while the keyboard is held.
+        xdotool("windowsize ${page.id()} 100 100 key --delay 0 f")?
+        top.read()
+        xdotool("mousemove --window ${top.id()} 200 150 click 1")?
+        assert ui.NativeWindowHost.replay_child_key(host) == 2
+        assert held_chord(host) == app.Chord { key: "f" }
+        top.read()
+        assert ui.NativeWindowHost.replay_child_key(host) == 0
+        page.read()
+        assert page.typed == "abf"
+
+        xdotool("key --delay 0 c d e")?
+        top.read()
+        assert held_chord(host) == app.Chord { key: "c" }
+        let _ = ui.NativeWindowHost.take_keyboard(host)
+        xdotool("windowunmap --sync ${page.id()}")?
+        while ui.NativeWindowHost.resume_keyboard(host, 1) == 1 { top.read() }
+        page.read()
+        assert (top.typed.clone(), page.typed.clone()) == ("cde", "abf")
+        page.sh.close()
+        top.sh.close()
+    } }
+}

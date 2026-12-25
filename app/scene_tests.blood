@@ -1,0 +1,232 @@
+/// A window as a person meets it: drawn, clicked and typed into through a scene, with no real window.
+namespace app
+
+struct Desk {
+    browser: Browser
+    at: WindowId
+    scene: ui.Scene<skin.Act>
+    window: ui.Window
+}
+
+fn Desk.new(tabs: u64) -> Desk {
+    let browser = browsing(tabs)
+    let at = browser.window(0)
+    let _ = browser.on(.WindowResized { window: at, width: 1000.0, height: 700.0 })
+    let d = Desk { browser: move browser, at, scene: ui.Scene.open<skin.Act>(512, 1000.0, 700.0), window: ui.Window.headless(.Dark) }
+    d.draw()
+    d
+}
+
+fn Desk.draw(mut d: Desk) {
+    let at = d.at
+    d.browser.prepare(at, mut d.scene)
+    d.scene.invalidate()
+    let _ = d.scene.step_with(d.browser, mut d.window, ui.OutlineText {}, { b, mut v => draw(b, at, skin.Art {}, mut v) })
+}
+
+fn Desk.input(mut d: Desk, input: ui.Input) -> str {
+    let at = d.at
+    d.scene.input_with(mut d.browser, input, { b, mut v => draw(b, at, skin.Art {}, mut v) }, { mut b, move act, move cmds => on_message(mut b, at, move act, move cmds) })
+    d.draw()
+    brief(d.browser.take_ops())
+}
+
+fn Desk.event(mut d: Desk, event: Event) -> str {
+    let ops = d.browser.on_event(mut d.scene, event)
+    d.draw()
+    brief(ops)
+}
+
+fn Desk.click(mut d: Desk, x: f32, y: f32) -> str {
+    let _ = d.input(.Move { x, y })
+    let down = d.input(.Down { x, y })
+    let up = d.input(.Up { x, y })
+    if down.is_empty() { up } else if up.is_empty() { down } else { "$down, $up" }
+}
+
+fn Desk.press(mut d: Desk, key: ui.KeyIn, mods: ui.Mods) -> str { d.input(.Key { key, mods }) }
+
+fn Desk.kind(mut d: Desk, text: str) { for c in text.chars() { let _ = d.input(.Commit { text: std.text.from_scalar(c) }) } }
+
+/// The middle of row `i`, counted with the groups' headers and without pins.
+fn row_y(i: u64) -> f32 { skin.parts(skin.Frame.Linux, SIDEBAR, 0).list + 9.0 + 17.0 + i.to_f32() * 37.0 }
+
+fn linux_desk(tabs: u64) -> Desk {
+    let d = Desk.new(tabs)
+    d.browser.frame = .Linux
+    let _ = d.event(.Tick)
+    d
+}
+
+priv const COMMAND: ui.Mods = ui.Mods { cmd: true }
+
+/// The parts of painted boxes that lie over the page, leaving out those with no color.
+fn Desk.paints_over_page(d: Desk) -> bool {
+    let .Some(page) = d.browser.screens[0].chrome.placed else { return true }
+    for q in d.window.core.fb.quads {
+        let alphas = [q.fill, q.second_ink, q.shadow]
+        if alphas.all({ a => std.simd.f16x4.to_array(a)[3].to_f32() == 0.0 }) { continue }
+        let r = std.simd.f32x4.to_array(q.rect)
+        if r[0] + r[2] > page.x && r[0] < page.x + page.width && r[1] + r[3] > page.y && r[1] < page.y + page.height { return true }
+    }
+    false
+}
+
+test "nothing is painted over the engine's page, and Bloodia paints the place when there is none" {
+    let d = Desk.new(2)
+    assert !d.paints_over_page()
+    let _ = d.event(.KeyPressed { window: d.at, chord: Chord.command("t") })
+    assert d.paints_over_page()
+}
+
+test "pressing a tab shows it and gives its page the keyboard" {
+    let d = linux_desk(3)
+    let (one, three) = (d.browser.page_at(0).n, d.browser.page_at(2).n)
+    assert d.click(100.0, row_y(0)) == "show $one, hide $three, focus $one"
+    assert d.click(100.0, row_y(0)) == "focus $one"
+}
+
+test "the keys work the same with the keyboard in Bloodia, over the bar and over a menu" {
+    let d = linux_desk(2)
+    let (one, two) = (d.browser.page_at(0).n, d.browser.page_at(1).n)
+    assert d.press(.Char { ch: '1' }, COMMAND) == "show $one, focus $one, hide $two"
+    assert d.press(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: true }) == "reload-fresh $one"
+    assert d.press(.Char { ch: 'l' }, COMMAND) == "cover 1, focus-window"
+    assert d.press(.Char { ch: '2' }, COMMAND) == "show $two, focus $two, hide $one, cover 0"
+    assert d.press(.Char { ch: ',' }, COMMAND).ends_with("focus-window")
+    assert d.browser.screens[0].chrome.menu is .Some(_)
+    assert d.press(.Char { ch: '1' }, COMMAND).starts_with("show $one, focus $one, hide $two")
+    assert d.browser.screens[0].chrome.menu is .None
+}
+
+test "the bar opens on the page's address, takes typing at once and opens what is typed" {
+    let d = linux_desk(1)
+    let one = d.browser.page_at(0).n
+    let _ = d.browser.on(.PageChanged { page: d.browser.page_at(0), change: .Committed { url: "https://1.test/a", failed: false } })
+    assert d.event(.KeyPressed { window: d.at, chord: Chord.command("l") }) == "cover 1, focus-window"
+    assert d.scene.focused() == skin.command_field()
+    let bar: view Bar = d.browser.screens[0].chrome.bar
+    assert bar.field.selected() == "https://1.test/a"
+    d.kind("2.example.com")
+    assert d.browser.screens[0].chrome.bar.typed == "2.example.com"
+    assert d.press(.Enter, ui.Mods {}) == "load $one https://2.example.com/, cover 0, focus $one"
+    assert d.scene.focused() == ui.Id.none()
+}
+
+test "Escape and a click beside the bar close it, and the page has the keyboard again" {
+    let d = linux_desk(1)
+    let closed = "cover 0, focus ${d.browser.page_at(0).n}"
+    let _ = d.press(.Char { ch: 'l' }, COMMAND)
+    assert d.press(.Escape, ui.Mods {}) == closed
+    let _ = d.press(.Char { ch: 'l' }, COMMAND)
+    assert d.click(400.0, 690.0) == closed
+}
+
+test "a new tab has the keyboard in its address line, which opens what is typed" {
+    let d = linux_desk(1)
+    let _ = d.press(.Char { ch: 't' }, COMMAND)
+    assert d.scene.focused() == skin.address_field()
+    d.kind("one two")
+    let ops = d.press(.Enter, ui.Mods {})
+    let .Some(t) = d.browser.model.tab(d.browser.tab_at(1)) else { assert false; return }
+    assert t.asked == "https://www.google.com/search?q=one%20two"
+    assert ops.starts_with("open ")
+}
+
+test "a page that ends in the background leaves the new tab page ready to type in" {
+    let d = linux_desk(1)
+    let page = d.browser.page_at(0)
+    let _ = d.event(.KeyPressed { window: d.at, chord: Chord.command("t") })
+    let _ = d.browser.on(.PageClosed { page })
+    d.draw()
+    assert d.scene.focused() == skin.address_field()
+}
+
+fn Desk.drag(mut d: Desk, x: f32, from: f32, to: f32) {
+    let _ = d.input(.Down { x, y: from })
+    let _ = d.input(.Move { x, y: to })
+}
+
+fn Desk.order(d: Desk) -> Vec<TabId> { [t.id for t in d.browser.model.windows[0].lists[0].tabs] }
+
+test "a tab dragged up lands where its row is, and calling it off changes nothing" {
+    let d = linux_desk(3)
+    let (one, two, three) = (d.browser.tab_at(0), d.browser.tab_at(1), d.browser.tab_at(2))
+    d.drag(100.0, row_y(2), row_y(0) - 9.0)
+    let v = d.browser.view(d.at)
+    assert v.sidebar.rows[0] is .Tab(t) && t.id == three.n
+    assert d.order() == [one, two, three]
+    let _ = d.input(.Cancel)
+    assert d.order() == [one, two, three]
+    assert d.browser.view(d.at).sidebar.held is .None
+    d.drag(100.0, row_y(2), row_y(0) - 9.0)
+    let _ = d.input(.Up { x: 100.0, y: row_y(0) - 9.0 })
+    assert d.order() == [three, one, two]
+}
+
+test "a tab dragged above the list is pinned, and dragged back it is not" {
+    let d = linux_desk(2)
+    let (one, two) = (d.browser.tab_at(0), d.browser.tab_at(1))
+    d.drag(100.0, row_y(1), row_y(0) - 40.0)
+    assert d.browser.view(d.at).sidebar.pins[0].id == two.n
+    let _ = d.input(.Up { x: 100.0, y: row_y(0) - 40.0 })
+    assert d.order() == [two, one]
+    assert d.browser.model.windows[0].lists[0].tabs[0].pinned
+    let y = skin.parts(skin.Frame.Linux, SIDEBAR, 1).pins + 18.0
+    d.drag(40.0, y, y + 200.0)
+    assert d.browser.view(d.at).sidebar.pins.len() == 1
+    assert d.browser.view(d.at).sidebar.rows.len() == 2
+    let _ = d.input(.Up { x: 40.0, y: y + 200.0 })
+    assert d.order() == [one, two]
+    assert !d.browser.model.windows[0].lists[0].tabs[1].pinned
+}
+
+/// Several inputs read in one go, with nothing drawn in between.
+fn Desk.burst(mut d: Desk, inputs: Vec<ui.Input>) -> str {
+    let at = d.at
+    for input in inputs {
+        d.scene.input_with(mut d.browser, input, { b, mut v => draw(b, at, skin.Art {}, mut v) }, { mut b, move act, move cmds => on_message(mut b, at, move act, move cmds) })
+    }
+    d.draw()
+    brief(d.browser.take_ops())
+}
+
+test "letters and Enter that come at once open what was typed, in the address line and in the bar" {
+    let letters: Vec<ui.Input> = [ui.Input.Commit { text: "c" }, ui.Input.Commit { text: "a" }, ui.Input.Commit { text: "t" }, ui.Input.Key { key: .Enter }]
+    let d = linux_desk(1)
+    let _ = d.press(.Char { ch: 't' }, COMMAND)
+    let ops = d.burst(letters)
+    assert ops.starts_with("open ")
+    let d = linux_desk(1)
+    let _ = d.press(.Char { ch: 'l' }, COMMAND)
+    let ops = d.burst(letters)
+    assert ops.starts_with("load ") && ops.contains("q=cat")
+}
+
+test "Enter with Shift, Alt or Control means the same in the address line as in the bar" {
+    for (mods, starts) in [(ui.Mods { shift: true }, "open-window"), (ui.Mods { cmd: true }, "open ")] {
+        let d = linux_desk(1)
+        let _ = d.press(.Char { ch: 't' }, COMMAND)
+        d.kind("cat")
+        assert d.press(.Enter, mods).starts_with(starts)
+    }
+}
+
+test "a bracket with Shift steps through the tabs, however Blood names it" {
+    let d = linux_desk(2)
+    let one = d.browser.page_at(0).n
+    assert d.press(.Char { ch: '}' }, ui.Mods { cmd: true, shift: true }).starts_with("show $one")
+}
+
+test "Tab and the arrows with Control are shortcuts in the open bar too" {
+    let d = linux_desk(3)
+    let two = d.browser.page_at(1).n
+    let _ = d.press(.Char { ch: '2' }, COMMAND)
+    let _ = d.press(.Char { ch: '1' }, COMMAND)
+    let _ = d.press(.Char { ch: 'l' }, COMMAND)
+    // Control by Blood's name for it on each system.
+    let control = if System.current() == .Mac { ui.Mods { ctrl: true } } else { COMMAND }
+    assert d.press(.Tab, control).starts_with("show $two")
+    let _ = d.press(.Char { ch: 'l' }, COMMAND)
+    assert d.press(.Up, ui.Mods { cmd: true, opt: true }).starts_with("show ")
+}

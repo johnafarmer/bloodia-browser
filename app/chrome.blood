@@ -1,0 +1,165 @@
+/// What a window has beside its tabs: the command bar, menus, the sidebar's hiding, a notice, icons, and their times.
+namespace app
+
+struct Chrome {
+    side_shown: bool = true
+    /// The hidden sidebar is out over the page.
+    peek: bool = false
+    /// When the pointer has rested at the edge long enough.
+    peek_due: Option<u64> = .None
+    /// The pointer left the sidebar that is out, while a menu of it was open.
+    peek_over: bool = false
+    bar: Bar = Bar {}
+    /// When the closing bar has faded.
+    bar_gone: Option<u64> = .None
+    menu: Option<OpenMenu> = .None
+    notice: str = ""
+    notice_gone: Option<u64> = .None
+    home: Home = Home {}
+    scroll: f32 = 0.0
+    /// The tab the list was last scrolled to.
+    scrolled_to: Option<TabId> = .None
+    drag: Option<Drag> = .None
+    /// The button is down on a tab, a pin or the title bar.
+    pressed: bool = false
+    /// When the title bar was last pressed.
+    bar_pressed: Option<u64> = .None
+    /// The window has the keyboard, whether a page or a control in it does.
+    active: bool = true
+    /// What the scene's keyboard was last sent to.
+    hold: Hold = .Nowhere
+    /// Counts the bars opened, so that each one is given the keyboard.
+    bars: u64 = 0
+    /// What the platform was last told.
+    placed: Option<PageFrame> = .None
+    covers: Vec<PageFrame> = []
+}
+
+/// Whether Bloodia's own panel holds the keyboard, not the page.
+fn Chrome.holds_keyboard(c: Chrome) -> bool { c.bar.open || c.menu.is_some() }
+
+/// What in Bloodia's own window has the keyboard.
+@derive(Copy, Eq, Show)
+enum Hold { Nowhere, Bar { n: u64 }, Menu, Home { tab: TabId } }
+
+/// What a page wanted and Bloodia refused.
+@derive(Copy, Eq, Show)
+pub enum Wish { Download, FullScreen, Extension, Other }
+
+priv fn Wish.notice(w: Wish) -> str {
+    match w {
+        .Download => "Bloodia can't download files yet"
+        .FullScreen => "Bloodia can't fill the screen yet"
+        .Extension => "Bloodia can't add extensions yet"
+        .Other => "Bloodia can't do this yet"
+    }
+}
+
+fn Browser.notify(mut b: Browser, page: Option<PageId>, wish: Wish) {
+    let window: Option<WindowId> = if page is .Some(p) { if b.live(p) is .Some(i) { .Some(b.pages[i].window) } else { return } } else { b.focus }
+    let .Some(s) = b.screen(window ?? return) else { return }
+    b.screens[s].chrome.notice = wish.notice()
+    b.screens[s].chrome.notice_gone = .Some(b.clock + skin.NOTICE_MS)
+}
+
+/// When Bloodia next has something to do by itself, on the clock of `set_clock`. Send `Tick` then.
+pub fn Browser.wake_at(b: Browser) -> Option<u64> {
+    let next: Option<u64> = .None
+    for s in b.screens {
+        for due in [s.chrome.peek_due, s.chrome.bar_gone, s.chrome.notice_gone] { if due is .Some(at) { next = .Some(std.num.min(at, next ?? at)) } }
+    }
+    next
+}
+
+/// The clock went back by this much, and so does everything waiting for it.
+fn Browser.turn_back(mut b: Browser, by: u64) {
+    for s in mut b.screens {
+        s.chrome.peek_due = earlier(s.chrome.peek_due, by)
+        s.chrome.bar_pressed = earlier(s.chrome.bar_pressed, by)
+        s.chrome.bar_gone = earlier(s.chrome.bar_gone, by)
+        s.chrome.notice_gone = earlier(s.chrome.notice_gone, by)
+    }
+}
+
+priv fn earlier(due: Option<u64>, by: u64) -> Option<u64> { if due is .Some(at) { .Some(at - std.num.min(at, by)) } else { .None } }
+
+fn Browser.time_passed(mut b: Browser) {
+    let now = b.clock
+    for s in mut b.screens {
+        if s.chrome.peek_due is .Some(at) { if now >= at { s.chrome.peek_due = .None; s.chrome.peek = !s.chrome.side_shown } }
+        if s.chrome.bar_gone is .Some(at) { if now >= at { s.chrome.bar_gone = .None; s.chrome.bar = Bar {} } }
+        if s.chrome.notice_gone is .Some(at) { if now >= at { s.chrome.notice_gone = .None; s.chrome.notice = "" } }
+    }
+}
+
+/// The pointer came to the window's edge, or left it or the sidebar that is out.
+fn Browser.at_edge(mut b: Browser, s: u64, on: bool) {
+    if on {
+        b.screens[s].chrome.peek_over = false
+        if !b.screens[s].chrome.peek && b.screens[s].chrome.peek_due.is_none() { b.screens[s].chrome.peek_due = .Some(b.clock + skin.PEEK_REST_MS) }
+        return
+    }
+    b.screens[s].chrome.peek_due = .None
+    if b.screens[s].chrome.menu.is_some() { b.screens[s].chrome.peek_over = true } else { b.screens[s].chrome.peek = false }
+}
+
+fn Browser.show_side(mut b: Browser, s: u64, shown: bool) {
+    b.screens[s].chrome.side_shown = shown
+    b.screens[s].chrome.peek = false
+    b.screens[s].chrome.peek_due = .None
+}
+
+/// Puts away every panel over the page, and calls off a drag.
+fn Browser.close_panels(mut b: Browser, s: u64) {
+    b.close_menu(s)
+    b.close_bar(s)
+    b.screens[s].chrome.drag = .None
+}
+
+/// Keeps the list's scroll inside its range, and brings a newly selected tab into sight.
+fn Browser.keep_scroll(mut b: Browser, s: u64) {
+    let (window, h) = (b.screens[s].id, b.screens[s].height)
+    let selected = b.model.selected(window)
+    let v = b.sidebar(window)
+    let row: Option<u64> = if selected is .Some(t) { v.rows.find_index { r => r is .Tab(x) && x.id == t.n } } else { .None }
+    // A drag moves tabs between the pins and the list as it goes. The list stays still under it.
+    if b.screens[s].chrome.drag.is_none() {
+        // A new tab page and a pin have no row. The tab counts as scrolled to only once it has one.
+        let was = b.screens[s].chrome.scrolled_to
+        b.screens[s].chrome.scrolled_to = if row.is_some() { selected } else { .None }
+        if row is .Some(i) {
+            // The desktop can give a restored window less room, or change who draws the title bar.
+            // Keep a visible row in sight without undoing a scroll away from it.
+            let before = if b.screens[s].chrome.placed is .Some(f) { f.height + skin.top_of(b.frame) } else { h }
+            if selected != was || (h < before && v.scroll == skin.scroll_to_row(b.frame, before, SIDEBAR, v, i)) {
+                b.screens[s].chrome.scroll = skin.scroll_to_row(b.frame, h, SIDEBAR, v, i)
+                return
+            }
+        }
+    }
+    b.screens[s].chrome.scroll = std.num.clamp(v.scroll, 0.0, skin.scroll_room(b.frame, h, SIDEBAR, v))
+}
+
+/// Tells the platform where the page goes and what covers it, when either changed.
+fn Browser.arrange(mut b: Browser) {
+    for s in 0..b.screens.len() {
+        if !b.screens[s].ready { continue }
+        let window = b.screens[s].id
+        b.greet(s)
+        b.keep_scroll(s)
+        let v = b.view(window)
+        let (w, h) = (b.screens[s].width, b.screens[s].height)
+        let frame = boxed(skin.page_area(b.frame, w, h, if v.side_shown { v.side } else { 0.0 }))
+        if b.screens[s].chrome.placed != .Some(frame) {
+            b.screens[s].chrome.placed = .Some(frame)
+            b.out.push(.PlacePage { window, frame })
+        }
+        let covers = [boxed(r) for r in skin.covers(v, w, h)]
+        if covers != b.screens[s].chrome.covers {
+            b.out.push(.CoverPage { window, areas: covers.clone() })
+            b.screens[s].chrome.covers = move covers
+        }
+    }
+}
+
+priv fn boxed(r: ui.Rect) -> PageFrame { PageFrame { x: r.x, y: r.y, width: r.w, height: r.h } }

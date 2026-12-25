@@ -1,0 +1,294 @@
+/// Where everything goes, in points from the window's top left. Pure numbers from `look/README.md`.
+namespace skin
+
+/// Whose window this is.
+@derive(Copy, Eq, Show)
+pub enum Frame {
+    /// The system draws its buttons over the header.
+    Mac
+    /// The title bar is ours.
+    Linux
+    /// A Linux desktop that puts its own title bar on every window. Ours stays away.
+    LinuxFramed
+}
+
+pub const TITLE_BAR: f32 = 36.0
+const PROFILE_H: f32 = 46.0
+const ADDRESS_H: f32 = 36.0
+const PIN_H: f32 = 36.0
+const SIDE: f32 = 12.0
+const ROW_H: f32 = 34.0
+const ROW_GAP: f32 = 3.0
+const LIST_TOP: f32 = 9.0
+const GROUP_FOOT: f32 = 5.0
+const INDENT: f32 = 16.0
+/// The strip that holds New tab at the window's foot once the list scrolls.
+const STAY_H: f32 = 48.0
+
+/// The engraving's own size, and the point of it that sits at the foot of the sidebar's edge.
+const PLATE_W: f32 = 1586.0
+const PLATE_H: f32 = 992.0
+const PLATE_X: f32 = 454.0
+const PLATE_Y: f32 = 964.0
+
+pub fn top_of(frame: Frame) -> f32 { if frame == .Linux { TITLE_BAR } else { 0.0 } }
+
+/// How much of the hidden sidebar stays in sight beside a page. The pointer resting there brings the sidebar out, and it
+/// is outside the page, so no page has to be covered to feel it.
+pub const SLIVER: f32 = 4.0
+
+/// Where a web page goes. `side` is 0 with the sidebar hidden, out over the page or not. The one point to its left is
+/// the edge line, which is ours to draw.
+pub fn page_area(frame: Frame, w: f32, h: f32, side: f32) -> ui.Rect {
+    let x = std.num.max(side, SLIVER) + 1.0
+    let y = top_of(frame)
+    ui.Rect.new(x, y, std.num.max(w - x, 0.0), std.num.max(h - y, 0.0))
+}
+
+/// The engraving: how much it is scaled, where it goes, and where its fade into the window begins when it ends
+/// before the window's right edge.
+@derive(Copy)
+pub struct Plate {
+    pub s: f32
+    pub at: ui.Rect
+    pub dusk: Option<f32>
+}
+
+pub fn plate(w: f32, h: f32, side: f32) -> Plate {
+    let s = std.num.max(std.num.min((w - side) / 1132.0, h / 930.0), side / PLATE_X)
+    let at = ui.Rect.new(side - PLATE_X * s, h - PLATE_Y * s, PLATE_W * s, PLATE_H * s)
+    Plate { s, at, dusk: if at.right() < w { .Some(at.right() - 420.0 * s) } else { .None } }
+}
+
+/// How the walker sinks as the tabs reach it: the window color is solid down to `solid` and gone at `clear`.
+/// A list that comes within 20 of the foot scrolls, and then nothing of the picture shows.
+@derive(Copy, Eq, Show)
+pub struct Sink {
+    pub solid: f32
+    pub clear: f32
+    pub scrolls: bool
+}
+
+/// `list_end` is the bottom of the New tab row when nothing scrolls.
+pub fn sink(h: f32, s: f32, list_end: f32) -> Sink {
+    if list_end > h - 20.0 { return Sink { solid: h, clear: h, scrolls: true } }
+    let solid = std.num.max(list_end + 16.0, h - 270.0 * s)
+    Sink { solid, clear: solid + 140.0 * s, scrolls: false }
+}
+
+pub fn pin_columns(side: f32, pins: u64) -> u64 {
+    let room = std.num.max(((side - SIDE * 2.0) / 40.0).to_u64(), 3)
+    std.num.min(std.num.min(room, 6), std.num.max(pins, 4))
+}
+
+pub fn pin_rows(side: f32, pins: u64) -> u64 {
+    let columns = pin_columns(side, pins)
+    (pins + columns - 1) / columns
+}
+
+/// Pin `i`'s cell, from the pinned strip's top left.
+pub fn pin_cell(side: f32, pins: u64, i: u64) -> ui.Rect {
+    let columns = pin_columns(side, pins)
+    let cell = (side - SIDE * 2.0) / columns.to_f32()
+    ui.Rect.new((i % columns).to_f32() * cell, (i / columns).to_f32() * PIN_H, cell, PIN_H)
+}
+
+/// The place among `pins` cells that the point `x`, `y` is nearest to, `y` counted from the pinned strip's top.
+pub fn pin_at(side: f32, pins: u64, x: f32, y: f32) -> u64 {
+    let columns = pin_columns(side, pins)
+    let cell = (side - SIDE * 2.0) / columns.to_f32()
+    let column = std.num.min((std.num.max(x - SIDE, 0.0) / cell).to_u64(), columns - 1)
+    std.num.min((std.num.max(y, 0.0) / PIN_H).to_u64() * columns + column, pins)
+}
+
+/// The tops of the sidebar's parts.
+@derive(Copy, Eq, Show)
+pub struct Parts {
+    pub header: f32
+    pub header_h: f32
+    pub profile: f32
+    pub address: f32
+    pub pins: f32
+    /// Where the scrolling part begins. The first row is 9 below it.
+    pub list: f32
+}
+
+pub fn parts(frame: Frame, side: f32, pins: u64) -> Parts {
+    let header = top_of(frame)
+    let header_h: f32 = if frame == .Mac { 52.0 } else { 44.0 }
+    let profile = header + header_h
+    let address = profile + PROFILE_H
+    let pins_top = address + ADDRESS_H
+    Parts { header, header_h, profile, address, pins: pins_top, list: pins_top + pin_rows(side, pins).to_f32() * PIN_H }
+}
+
+/// Where each row of the tab list starts, from the first row's top, with every group open.
+pub struct ListShape {
+    pub tops: Vec<f32>
+    /// For a group's header, how much is hidden when it folds. Zero for a tab.
+    pub folds: Vec<f32>
+    /// Where the New tab row starts.
+    pub end: f32
+}
+
+pub fn list_shape(rows: [Row]) -> ListShape {
+    let tops: Vec<f32> = []
+    let folds: Vec<f32> = []
+    let y: f32 = 0.0
+    let header: Option<u64> = .None
+    for i in 0..rows.len() {
+        let inside = rows[i] is .Tab(t) && t.in_group
+        if !inside && header is .Some(g) {
+            folds[g] = y - tops[g] - ROW_H - ROW_GAP
+            y += GROUP_FOOT
+            header = .None
+        }
+        tops.push(y)
+        folds.push(0.0)
+        if rows[i] is .Group(_) { header = .Some(i) }
+        y += ROW_H + ROW_GAP
+    }
+    if header is .Some(g) {
+        folds[g] = y - tops[g] - ROW_H - ROW_GAP
+        y += GROUP_FOOT
+    }
+    ListShape { tops, folds, end: y }
+}
+
+/// The height of the list with its folded groups folded, New tab included.
+fn ListShape.height(l: ListShape, rows: [Row]) -> f32 {
+    let h = l.end + ROW_H
+    for i in 0..rows.len() { if rows[i] is .Group(g) && g.folded { h -= l.folds[i] } }
+    h
+}
+
+/// How far the list can scroll: 0 while it fits. The owner of `SidebarView.scroll` keeps it between 0 and this.
+pub fn scroll_room(frame: Frame, h: f32, side: f32, v: SidebarView) -> f32 {
+    let top = parts(frame, side, v.pins.len()).list + LIST_TOP
+    let shape = list_shape(v.rows)
+    let all = shape.height(v.rows)
+    if top + all <= h - 20.0 { return 0.0 }
+    // New tab leaves the list for its strip. The last row stops clear of the fade above that strip.
+    std.num.max(top + all - ROW_H + 14.0 - (h - STAY_H), 0.0)
+}
+
+/// The scroll nearest to `v.scroll` that shows row `i` whole, or its group's header while that is folded.
+pub fn scroll_to_row(frame: Frame, h: f32, side: f32, v: SidebarView, i: u64) -> f32 {
+    let room = scroll_room(frame, h, side, v)
+    let shape = list_shape(v.rows)
+    if i >= v.rows.len() { return std.num.clamp(v.scroll, 0.0, room) }
+    let seen = seen_row(v.rows, i)
+    let y = shape.tops[seen] - hidden_above(v.rows, shape, seen)
+    let view = h - STAY_H - parts(frame, side, v.pins.len()).list
+    let lowest = y + LIST_TOP + ROW_H + 26.0 - view
+    std.num.clamp(std.num.clamp(v.scroll, std.num.min(lowest, y), y), 0.0, room)
+}
+
+/// Row `i`, or the header of the folded group it is in.
+fn seen_row(rows: [Row], i: u64) -> u64 {
+    if !(rows[i] is .Tab(t) && t.in_group) { return i }
+    let k = i
+    while k > 0 {
+        k -= 1
+        if rows[k] is .Group(g) { return if g.folded { k } else { i } }
+    }
+    i
+}
+
+/// How much folded groups above row `i` take off its top.
+fn hidden_above(rows: [Row], shape: ListShape, i: u64) -> f32 {
+    let off: f32 = 0.0
+    for k in 0..i { if rows[k] is .Group(g) && g.folded { off += shape.folds[k] } }
+    off
+}
+
+/// Whether a row with its top at window height `y` is more over the pinned tabs, or where they would be, than the list.
+pub fn is_over_pins(frame: Frame, side: f32, pins: u64, y: f32) -> bool { y + ROW_H / 2.0 < parts(frame, side, pins).list }
+
+/// Whether a row with its top at window height `y` is far enough down to be below the group whose last tab is row `i`,
+/// rather than the last in it.
+pub fn is_past_group(frame: Frame, side: f32, v: SidebarView, i: u64, y: f32) -> bool {
+    let shape = list_shape(v.rows)
+    let at = y - parts(frame, side, v.pins.len()).list - LIST_TOP + v.scroll
+    at > shape.tops[i] - hidden_above(v.rows, shape, i) + ROW_H + ROW_GAP + GROUP_FOOT / 2.0
+}
+
+/// The row a dragged one would land before, with its top at window height `y`. `rows.len()` is the end.
+pub fn row_at(frame: Frame, side: f32, v: SidebarView, y: f32) -> u64 {
+    let shape = list_shape(v.rows)
+    let at = y - parts(frame, side, v.pins.len()).list - LIST_TOP + v.scroll
+    let folded = false
+    for i in 0..v.rows.len() {
+        match v.rows[i] {
+            .Group(g) => folded = g.folded
+            .Tab(t) => { if t.in_group && folded { continue } }
+        }
+        if at < shape.tops[i] - hidden_above(v.rows, shape, i) + (ROW_H + ROW_GAP) / 2.0 { return i }
+    }
+    v.rows.len()
+}
+
+/// The new tab page. A small window gets a smaller line, closer rows and no hosts.
+@derive(Copy)
+pub struct NewTabShape {
+    pub moon: ui.Rect
+    pub line: ui.Rect
+    pub text: f32
+    pub rows: f32
+    pub row_h: f32
+    pub row_text: f32
+    pub hosts: bool
+}
+
+pub fn new_tab_shape(w: f32, h: f32, side: f32) -> NewTabShape {
+    let s = plate(w, h, side).s
+    let small = s < 0.8
+    let line_h: f32 = if small { 44.0 } else { 52.0 }
+    let moon = (37.0 * s).round()
+    let top = (h - 644.0 * s).round()
+    NewTabShape {
+        moon: ui.Rect.new((side + 62.0 * s).round(), (h - 777.0 * s).round(), moon, moon)
+        line: ui.Rect.new((side + 64.0 * s).round(), top, (459.0 * s).round(), line_h)
+        text: if small { 20.0 } else { 25.0 }
+        rows: top + line_h + (if small { 14.0 } else { 26.0 })
+        row_h: if small { 32.0 } else { 36.0 }
+        row_text: if small { 14.5 } else { 15.5 }
+        hosts: !small
+    }
+}
+
+/// Where the engraving begins below the address line, in its own points: how far down it stays clear, and as far right as
+/// what. The abbey's arch falls from one to the next, then come its first pillar and the small tree by the steps.
+const ARCH_TOP: f32 = 432.0
+const ARCH_X: f32 = 980.0
+const PILLAR_TOP: f32 = 500.0
+const PILLAR_X: f32 = 860.0
+const TREE_TOP: f32 = 596.0
+
+/// A recent page needs this much for its icon and a few words.
+const RECENT_MIN: f32 = 150.0
+
+/// How far right the picture is clear at `y`, in its own points. 0 from the tree down.
+fn clear_to(y: f32) -> f32 {
+    if y <= ARCH_TOP { ARCH_X }
+    else if y <= PILLAR_TOP { ARCH_X - (y - ARCH_TOP) * (ARCH_X - PILLAR_X) / (PILLAR_TOP - ARCH_TOP) }
+    else if y <= TREE_TOP { PILLAR_X }
+    else { 0.0 }
+}
+
+/// The box of recent page `i`, which ends where the engraving begins. `None` when it would lie over it.
+pub fn recent_row(w: f32, h: f32, side: f32, i: u64) -> Option<ui.Rect> {
+    let shape = new_tab_shape(w, h, side)
+    let at = plate(w, h, side)
+    let y = shape.rows + i.to_f32() * shape.row_h
+    let clear = at.at.x + clear_to((y + shape.row_h - at.at.y) / at.s) * at.s
+    let wide = std.num.min(clear - shape.line.x, shape.line.w).floor()
+    if wide < RECENT_MIN || y + shape.row_h > h { .None } else { .Some(ui.Rect.new(shape.line.x, y, wide, shape.row_h)) }
+}
+
+/// A menu's box: at the point asked for, moved so all of it is inside the window.
+pub fn menu_area(w: f32, h: f32, at: ui.Rect) -> ui.Rect {
+    let x = std.num.max(std.num.min(at.x, w - at.w - 6.0), 6.0)
+    let y = std.num.max(std.num.min(at.y, h - at.h - 6.0), 6.0)
+    ui.Rect.new(x, y, at.w, at.h)
+}

@@ -1,0 +1,129 @@
+namespace store
+
+fn model(address: str) -> app.Model {
+    let m = app.Model.new()
+    let _ = m.open_window(app.DEFAULT_PROFILE, address, 1)
+    m
+}
+
+fn addresses(m: app.Model) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in m.windows { for l in w.lists { for t in l.tabs { out.push(t.address()) } } }
+    out
+}
+
+fn env(pairs: [(str, str)]) -> std.sys.EnvMap { std.sys.EnvMap.from(pairs) catch { std.Malformed { .. } => std.sys.EnvMap.empty() } }
+
+test "Bloodia has its own folder on each system" {
+    provide { std.sys.Env.Fixed(env([("HOME", "/home/a")])) } {
+        assert root_folder(false) == .Some("/home/a/.local/share/bloodia")
+        assert root_folder(true) == .Some("/home/a/Library/Application Support/Bloodia")
+    }
+    provide { std.sys.Env.Fixed(env([("HOME", "/home/a"), ("XDG_DATA_HOME", "/data")])) } {
+        assert root_folder(false) == .Some("/data/bloodia")
+    }
+    provide { std.sys.Env.Fixed(env([("HOME", "/home/a"), ("XDG_DATA_HOME", "data")])) } {
+        assert root_folder(false) == .Some("/home/a/.local/share/bloodia")
+    }
+    provide { std.sys.Env.Fixed(env([("HOME", "")])) } { assert root_folder(false) == .None }
+}
+
+test "changes are written once after the delay, however many there are" {
+    provide { std.sys.MemFs } {
+        let r = restore("/r", 0)?
+        let m = model("https://a.test/")
+        assert r.store.take_due(m, 1000).is_empty()
+        for now in 1001..1000 + SESSION_DELAY_MS {
+            m.place_window(m.windows[0].id, app.WindowPlace { x: now.to_i32() })
+            assert r.store.take_due(m, now).is_empty()
+        }
+        assert r.store.next_due() == .Some(1000 + SESSION_DELAY_MS)
+        assert r.store.take_due(m, 1000 + SESSION_DELAY_MS).len() == 1
+        assert r.store.next_due() == .None && r.store.take_due(m, 90000).is_empty()
+    }
+}
+
+test "a clock set back does not put a save off" {
+    provide { std.sys.MemFs } {
+        let r = restore("/r", 0)?
+        let m = model("https://a.test/")
+        let _ = r.store.take_due(m, 9000000)
+        let _ = r.store.take_due(m, 1000)
+        assert r.store.take_due(m, 1000 + SESSION_DELAY_MS).len() == 1
+    }
+}
+
+test "a write that failed is due again" {
+    provide { std.sys.MemFs } {
+        let r = restore("/r", 0)?
+        let m = model("https://a.test/")
+        for w in r.store.take_all(m) { r.store.failed(w) }
+        assert r.store.take_all(m).len() == 1
+    }
+}
+
+test "tabs, profiles and each profile's history survive, on a real disk with private files" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-store")?
+        defer dir.close_quiet()
+        let root = dir.join("data/bloodia")?
+        {
+            let r = restore(root, 5)?
+            assert r.damaged.is_empty() && r.refused.is_empty()
+            let m = model("https://a.test/")
+            assert m.make_profile("../../Work", 77)
+            let window = m.windows[0].id
+            let _ = m.switch_profile(window, app.ProfileId { n: 77 }, 6)
+            let _ = m.open(window, app.NewTab { url: "https://w.test/" }, 7)
+            let page = m.windows[0].visible ?? app.PageId { n: 0 }
+            m.page_changed(page, .Committed { url: "https://w.test/", failed: false }, 8)
+            assert r.store.save_all(m)
+            let _ = m.open(window, app.NewTab { url: "https://x.test/" }, 9)
+            assert r.store.save_all(m) && r.store.take_all(m).is_empty()
+        }
+        let names = [e.name.clone() for e in std.sys.Fs.list(state_folder(root))?]
+        assert names == ["history-000000000000004d", "session", "session.previous"]
+        for name in names {
+            assert std.sys.Fs.stat(std.path.join(state_folder(root), name))?.mode.to_u32() & 0o777 == 0o600
+        }
+        assert std.sys.Fs.stat(root)?.mode.to_u32() & 0o777 == 0o700
+        let back = restore(root, 10)?
+        assert addresses(back.model) == ["https://a.test/", "", "https://w.test/", "https://x.test/"]
+        assert back.model.windows[0].shows == app.ProfileId { n: 77 }
+        assert back.model.profiles[0].history.pages.is_empty()
+        assert back.model.profiles[1].history.pages[0].address == "https://w.test/"
+        // A damaged session gives the one saved before it.
+        std.sys.write_text(std.path.join(state_folder(root), "session"), "bloodia")?
+        let older = restore(root, 11)?
+        assert older.damaged.len() == 1
+        assert addresses(older.model) == ["https://a.test/", "", "https://w.test/"]
+    }
+}
+
+test "a folder others can read is closed to them, and a file in its place is refused" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-store")?
+        defer dir.close_quiet()
+        let open = dir.join("open")?
+        std.sys.Fs.create_dir_mode(open, 0o755)?
+        make_private_folder(open)?
+        assert std.sys.Fs.stat(open)?.mode.to_u32() & 0o777 == 0o700
+        let file = dir.join("file")?
+        std.sys.write_text(file, "x")?
+        assert (try make_private_folder(file)).is_err()
+    }
+}
+
+test "a session from a newer Bloodia is never written over" {
+    let inner = "session 9\n?"
+    let newer = std.bytes.of_str("bloodia ${sum(std.bytes.of_str(inner))}\n$inner")
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r/state")?
+        std.sys.Fs.write("/r/state/session", newer)?
+        let r = restore("/r", 1)?
+        assert r.refused == ["/r/state/session"]
+        let _ = r.model.start(2)
+        assert r.store.save_all(r.model)
+        assert std.sys.Fs.read("/r/state/session")? == newer
+    }
+}

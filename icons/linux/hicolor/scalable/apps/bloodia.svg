@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Bloodia · Moonlit Lancet</title>
+  <defs>
+    <!-- Ink cuts in the recessed stone. -->
+    <pattern id="ribs" width="4" height="1024" patternUnits="userSpaceOnUse">
+      <path d="M1 0V1024" stroke="#070709" stroke-width="1.35" opacity=".68"/>
+    </pattern>
+    <pattern id="hatch" width="8" height="5" patternUnits="userSpaceOnUse">
+      <path d="M0 0L8 5" stroke="#070709" stroke-width="1.45" opacity=".68"/>
+    </pattern>
+    <pattern id="shade" width="10" height="4" patternUnits="userSpaceOnUse">
+      <path d="M0 1H10" stroke="#070709" stroke-width="2.75"/>
+    </pattern>
+    <path id="joint" d="M265 0L301 -3L313 0L347 6" fill="none" stroke="#070709" stroke-width="3"/>
+
+    <!-- Mirror the jamb, arch, light and column about the centre of the roundel. -->
+    <g id="west" fill="#070709">
+      <path d="M347 870V518Q347 449 414 401Q489 450 489 525V870Z"/>
+      <path d="M265 861V491C265 347 380 205 512 100
+               C390 206 272 349 272 491V861Z" opacity=".14"/>
+      <path d="M301 870V470C301 368 385 246 512 143
+               C390 247 303 370 303 470V870Z"/>
+      <path d="M313 870V472C313 368 391 259 512 157
+               C396 262 317 371 317 472V870Z"/>
+      <path d="M316 470C316 368 395 261 512 159
+               L512 189C408 272 341 378 316 477Z" fill="url(#ribs)"/>
+      <path d="M315 474C315 364 394 260 512 157
+               V168C396 264 322 370 315 474Z" opacity=".55"/>
+      <path d="M331 486C348 365 411 278 512 195
+               V201C412 283 349 368 331 486Z"/>
+      <path d="M339 447Q359 369 426 281Q409 326 413 356Q359 393 339 447Z" fill="url(#shade)"/>
+      <path d="M339 447Q361 381 411 355Q407 320 426 281Q411 328 417 357Q361 387 339 447Z"/>
+      <path d="M333 524Q333 435 414 380Q500 432 504 524
+               L489 526Q489 450 414 401Q347 449 347 518Z" fill="url(#hatch)"/>
+      <path d="M332 515Q338 428 414 378Q496 427 504 515
+               Q493 427 414 382Q339 433 332 515Z"/>
+      <path d="M336 502Q346 430 414 385Q480 425 500 498
+               Q481 423 414 389Q349 433 336 502Z" opacity=".8"/>
+      <path d="M337 457Q356 384 414 360L445 389L414 364Q356 392 337 457Z" opacity=".42"/>
+      <path d="M315 468L329 479L324 581L329 697L325 808L330 869H315Z
+               M333 484L347 514V868H332L336 726L332 662L337 607Z" fill="url(#hatch)"/>
+      <path d="M269 863V484L281 524L292 585L279 548L285 603L270 564L286 659L290 734
+               L280 676L286 731L278 706L293 809L278 757L287 819L293 788L298 863Z" fill="url(#ribs)" opacity=".7"/>
+      <path d="M272 444Q276 409 295 363L283 409L300 379L289 435L286 414L282 440Z"
+            fill="url(#ribs)" opacity=".65"/>
+      <path d="M287 441Q298 378 341 308Q301 381 287 441Z
+               M361 279Q412 211 482 159Q418 210 361 279Z
+               M382 233Q420 189 457 170Q427 186 382 233Z" opacity=".7"/>
+      <path d="M355 253L389 269L406 304L387 272L353 256Z"/>
+      <path d="M268 450L302 447L315 452L334 460" stroke="#070709" stroke-width="3" fill="none"/>
+      <use xlink:href="#joint" y="599"/>
+      <use xlink:href="#joint" y="748"/>
+      <path d="M436 279Q466 238 512 201V237Q468 237 436 279Z" fill="url(#shade)"/>
+      <path d="M444 267L512 203V212Z"/>
+      <path d="M461 412Q492 431 512 466V422Z" fill="url(#shade)"/>
+      <path d="M466 416Q499 439 512 466V456Z"/>
+      <path d="M489 868V543H507L503 649L500 591L501 714L496 666L501 819L504 777L506 868Z" fill="url(#ribs)"/>
+      <path d="M489 868V541H500L493 605Z" opacity=".55"/>
+    </g>
+
+    <g id="sill" fill="#070709" opacity=".74">
+      <path d="M249 881L442 882L249 884Z M249 887L391 888L249 890Z
+               M249 893L427 894L249 896Z M249 899L354 900L249 902Z
+               M249 905L402 906L249 908Z M249 911L448 912L249 914Z"/>
+      <path d="M276 915L310 886L281 915Z M291 915L322 888L295 915Z M306 915L334 890L309 915Z"
+            opacity=".5"/>
+    </g>
+  </defs>
+
+  <!-- Continuous corners with a fine rim visible against a black desktop. -->
+  <path fill="#070709" stroke="#d8cfc8" stroke-opacity=".4" stroke-width="3"
+        d="M337 1.5H687C804 1.5 865 4 922 44C945 60 964 79 980 102
+           C1020 159 1022.5 220 1022.5 337V687C1022.5 804 1020 865 980 922
+           C964 945 945 964 922 980C865 1020 804 1022.5 687 1022.5H337
+           C220 1022.5 159 1020 102 980C79 964 60 945 44 922C4 865 1.5 804 1.5 687V337
+           C1.5 220 4 159 44 102C60 79 79 60 102 44C159 4 220 1.5 337 1.5Z"/>
+  <g fill="#d8cfc8">
+    <path d="M265 870V491C265 347 380 205 512 100C644 205 759 347 759 491V870Z"/>
+    <use xlink:href="#west"/>
+    <use xlink:href="#west" transform="translate(1024 0) scale(-1 1)"/>
+    <path fill="#070709" d="M512 100L514 200L512 213L510 200Z"/>
+    <circle cx="512" cy="331" r="98" stroke="#070709" stroke-width="2"/>
+    <circle cx="512" cy="331" r="93" fill="none" stroke="#070709" stroke-width="2" stroke-opacity=".6" stroke-dasharray="1 3"/>
+    <circle cx="512" cy="331" r="89" fill="none" stroke="#070709" stroke-width="1.3"/>
+    <circle cx="512" cy="331" r="78" fill="#070709"/>
+    <circle cx="512" cy="331" r="65" fill="#b8292f"/>
+    <!-- Shallow cuts in the lunar seas. -->
+    <g fill="#070709" opacity=".21">
+      <path d="M475 301Q478 285 500 279L491 285L507 284L516 294L525 289L540 293
+               L551 305L545 315L533 311L530 322L518 323L514 316L503 319L500 304
+               L490 308L487 301Z M470 322L483 315L495 323L490 338L499 344L492 353
+               L480 346L479 335L473 334Z" fill="url(#shade)"/>
+      <path d="M473 301Q486 280 508 278Q482 285 473 301Z
+               M516 294Q526 284 547 297Q528 287 516 294Z
+               M473 321Q482 315 492 320Q482 311 473 321Z
+               M476 347Q486 358 496 354Q487 361 476 347Z
+               M539 336Q548 327 557 334Q546 332 539 336Z"/>
+      <circle cx="545" cy="325" r="4"/>
+      <circle cx="517" cy="347" r="2.5"/>
+      <circle cx="503" cy="365" r="5" fill="none" stroke="#070709" stroke-width="2"/>
+    </g>
+
+    <!-- Column capital and foot. -->
+    <path d="M489 552Q489 543 481 535Q472 519 512 519Q552 519 543 535Q535 543 535 552
+             Q512 545 489 552Z" stroke="#070709" stroke-width="2"/>
+    <path fill="#070709" d="M480 533Q512 520 544 533Q512 526 480 533Z
+                            M482 536Q512 524 542 536L539 540Q512 530 485 540Z
+                            M487 543Q512 534 537 543Q512 539 487 543Z"/>
+    <path d="M485 869L489 859Q512 865 535 859L539 869Z"/>
+    <path d="M248 918V881L260 869H764L776 881V918Z"/>
+    <path fill="#070709" d="M264 868H349L301 872Z M760 868H675L723 872Z
+                             M480 870Q512 866 544 870Q512 874 480 870Z
+                             M249 880H775L512 882Z M437 888L512 886L587 888Z
+                             M448 894L512 892L576 894Z M430 900L512 898L594 900Z
+                             M426 906L512 904L598 906Z M413 912L512 910L611 912Z"/>
+    <use xlink:href="#sill"/>
+    <use xlink:href="#sill" transform="translate(1024 0) scale(-1 1)"/>
+  </g>
+</svg>

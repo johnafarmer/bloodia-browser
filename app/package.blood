@@ -1,0 +1,6 @@
+/// `app`: what Bloodia is on every system. It knows nothing of the engine's C table or the platform.
+Package {
+    name: "app"
+    caps: []
+    deps: [Dep { name: "skin", allow_ffi: true }, Dep { name: "ui", allow_ffi: true }]
+}

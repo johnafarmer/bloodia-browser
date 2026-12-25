@@ -1,0 +1,258 @@
+/// Pages in the engine: what Bloodia asks of them, and what the engine says about them.
+namespace linux
+
+struct Page {
+    id: app.PageId
+    window: app.WindowId
+    /// The page's wl_surface. Only on Wayland, and only once the engine named it.
+    view: u64 = 0
+    /// Counts the times the page was attached to a window, on Wayland.
+    generation: u64 = 0
+    /// How many documents the page has had. An error page is not one.
+    documents: i64 = 0
+    /// The first document can accept typing after its first frame.
+    ready_at: Option<u64> = .None
+    waiting_layout: bool = false
+    /// Whether the page shows the engine's error page.
+    failed: bool = false
+    /// The last committed address passed on, with its `documents` and `failed`.
+    told: Option<(str, i64, bool)> = .None
+}
+
+/// What a request was for. The engine answers each one once.
+enum Asked {
+    /// Nothing to do but report a refusal.
+    Nothing
+    Open { page: app.PageId }
+    View { page: app.PageId }
+    Layout { page: app.PageId }
+    Leave { page: app.PageId }
+    Icon { address: str }
+    Watch
+}
+
+struct Request { handle: u64, asked: Asked }
+
+/// The page's name in calls to the engine and in its events.
+fn page_key(page: app.PageId) -> str { "page-${page.n}" }
+
+priv fn page_of_key(key: str) -> Option<app.PageId> {
+    if !key.starts_with("page-") { return .None }
+    .Some(app.PageId { n: std.num.parse_u64(key[5..key.len()]) ?? return .None })
+}
+
+fn App.page_index(a: App, page: app.PageId) -> Option<u64> { a.pages.find_index { p => p.id == page } }
+
+/// `args` is JSON.
+fn request(handle: u64, verb: str, args: str, parent: u64, move asked: Asked) needs { engine.Calls, Callbacks, std.sys.Stdio } {
+    let context = std.hot.box_new<Request>(Request { handle, asked: move asked })
+    table_of(handle).host_call(verb, args, parent, Callbacks.reply(), context) catch {
+        std.Malformed { .. } => std.sys.Stdio.eprintln("bloodia: $verb has a NUL in it")
+    }
+}
+
+fn service(handle: u64, name: str, profile: str, args: str, move asked: Asked) needs { engine.Calls, std.Unsafe, Callbacks, std.sys.Stdio } {
+    let context = std.hot.box_new<Request>(Request { handle, asked: move asked })
+    table_of(handle).engine_call(name, profile, args, Callbacks.reply(), context) catch {
+        std.Malformed { .. } => std.sys.Stdio.eprintln("bloodia: $name has a NUL in it")
+    }
+}
+
+fn quoted(text: str) -> str { std.json.encode<str>(text) }
+
+/// Where a page is: its key as JSON, the engine's name for its window, and the window.
+fn parent_of(handle: u64, page: app.PageId) -> u64 {
+    std.hot.with_box<App, u64>(handle) { a =>
+        let .Some(p) = a.page_index(page) else { return 0 }
+        let .Some(w) = a.window_index(a.pages[p].window) else { return 0 }
+        a.windows[w].parent
+    }
+}
+
+fn call_page(handle: u64, page: app.PageId, method: str) needs { engine.Calls, Callbacks, std.sys.Stdio } {
+    request(handle, "tab.call", "{\"key\":\"${page_key(page)}\",\"method\":\"$method\"}", parent_of(handle, page), .Nothing)
+}
+
+/// Chromium's own command to close a tab. It asks a page that holds unsaved work, as `tab.close` does not.
+priv const CLOSE_TAB: u64 = 34015
+
+fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
+    match op {
+        .Page { op: page } => carry_out_page(handle, page)
+        .PlacePage { window, frame } => {
+            with_window(handle, window, { mut w => w.frame = .Some(frame) })
+            if is_x11(handle) { place_x11(handle, window) } else { place_wayland(handle, window) }
+        }
+        .CoverPage { window, areas } => {
+            let covers = areas.clone()
+            with_window(handle, window, { mut w => w.covers = covers.clone() })
+            if is_x11(handle) { place_x11(handle, window) } else { cover_wayland(handle, window) }
+        }
+        .FocusPage { window, page } => {
+            if std.hot.with_box<App, bool>(handle, { a => a.browser.keyboard_pending(window, .Some(page)) }) { return }
+            if is_x11(handle) { focus_page_x11(handle, window, page) } else { focus_page_wayland(handle, window, page) }
+        }
+        .FocusWindow { window } => if is_x11(handle) { focus_window_x11(handle, window) } else { focus_window_wayland(handle, window) }
+        .Back { page } => call_page(handle, page, "goBack")
+        .Forward { page } => call_page(handle, page, "goForward")
+        .Reload { page, fresh } => call_page(handle, page, if fresh { "forceReload" } else { "reload" })
+        .Stop { page } => call_page(handle, page, "stopLoading")
+        .AskToClose { page } => {
+            let args = "{\"key\":\"${page_key(page)}\",\"op\":\"executeChromeCommand\",\"command\":$CLOSE_TAB}"
+            request(handle, "tab.op", args, parent_of(handle, page), .Leave { page })
+        }
+        .FetchIcon { profile, address } => {
+            let args = "{\"pages\":[],\"icons\":[${quoted(address)}],\"size\":32}"
+            service(handle, "ac_favicons_get", profile.engine_name(), args, .Icon { address: address.clone() })
+        }
+        .RefuseOffer { adopt } => request(handle, "tab.discard", "{\"adopt\":${quoted(adopt)}}", 0, .Nothing)
+        .MoveWindow { window } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.move_window(w.host) }
+        .Minimize { window } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.minimize_window(w.host) }
+        .Maximize { window } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.maximize_window(w.host) }
+        .KeepTheme { theme } => keep_theme(handle, theme)
+        .KeepBlood { blood } => keep_blood(handle, blood)
+        .Quit => request(handle, "app.quit", "{}", 0, .Nothing)
+    }
+}
+
+fn with_window(handle: u64, window: app.WindowId, change: |mut Win| -> ()) {
+    let a = std.hot.box_take<App>(handle)
+    if a.window_index(window) is .Some(w) { change(mut a.windows[w]) }
+    std.hot.box_put<App>(handle, move a)
+}
+
+priv fn carry_out_page(handle: u64, op: app.PageOp) needs { Live } {
+    match op {
+        .OpenWindow { window } => {
+            let opened = try { open_window(handle, window)?; true } catch { Refusal.NoWindow | Refusal.NotAttached | Refusal.Engine | Refusal.NoDisplay => false }
+            if !opened { handle_events(handle, [app.Event.WindowFailed { window }]) }
+            else if is_x11(handle) { announce(handle, window) }
+        }
+        .CloseWindow { window } => close_window(handle, window)
+        .Open { page, window, profile, url, adopt, .. } => {
+            std.hot.with_box_mut<App, ()>(handle) { mut a => a.pages.push(Page { id: page, window }) }
+            let name = profile.engine_name()
+            let rest = if adopt.is_empty() { "\"url\":${quoted(url)},\"profile\":${quoted(name)}" } else { "\"adopt\":${quoted(adopt)}" }
+            watch_downloads(handle, name)
+            request(handle, "tab.create", "{\"key\":\"${page_key(page)}\",$rest}", parent_of(handle, page), .Open { page })
+        }
+        .Load { page, url } => {
+            let args = "{\"key\":\"${page_key(page)}\",\"method\":\"loadUrl\",\"url\":${quoted(url)},\"userInitiated\":true}"
+            request(handle, "tab.call", args, parent_of(handle, page), .Nothing)
+        }
+        .Mute { page, muted } => request(handle, "tab.call", "{\"key\":\"${page_key(page)}\",\"method\":\"setMuted\",\"muted\":$muted}", parent_of(handle, page), .Nothing)
+        .Show { window, page } => show(handle, window, page)
+        .Hide { page } => hide(handle, page)
+        .Close { page } => {
+            let waits = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+                let found = false
+                for w in mut a.windows { for r in mut w.retiring { if r.page == page { r.close = true; found = true } } }
+                found
+            }
+            if !waits { close_page(handle, page) }
+        }
+    }
+}
+
+fn close_page(handle: u64, page: app.PageId) needs { Live } {
+    let parent = parent_of(handle, page)
+    forget(handle, page)
+    request(handle, "tab.close", "{\"key\":\"${page_key(page)}\"}", parent, .Nothing)
+}
+
+/// Lets go of a page before the engine ends it.
+fn forget(handle: u64, page: app.PageId) needs { ui.NativeWindowHost } {
+    drop_surface(handle, page)
+    std.hot.with_box_mut<App, ()>(handle) { mut a =>
+        for w in mut a.windows {
+            w.retiring.retain { r => r.page != page }
+            if w.shown == .Some(page) { w.shown = .None }
+        }
+        a.pages.retain { p => p.id != page }
+    }
+}
+
+/// The page that was there is hidden later, when the new one covers it.
+fn show(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
+    std.hot.with_box_mut<App, ()>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return }
+        a.windows[w].shown = .Some(page)
+        a.windows[w].retiring.retain { r => r.page != page }
+    }
+    if is_x11(handle) { show_x11(handle, window) } else { show_wayland(handle, window, page) }
+}
+
+/// Hides the page once nothing bare would show. On X11 the page that replaced it already covers it.
+fn hide(handle: u64, page: app.PageId) needs { Live } {
+    let window = std.hot.with_box_mut<App, Option<app.WindowId>>(handle) { mut a =>
+        let .Some(p) = a.page_index(page) else { return .None }
+        let .Some(w) = a.window_index(a.pages[p].window) else { return .None }
+        if a.windows[w].shown == .Some(page) { a.windows[w].shown = .None }
+        a.windows[w].retiring.push(Retiring { page })
+        .Some(a.windows[w].id)
+    }
+    let .Some(id) = window else { return }
+    if !is_x11(handle) { cover_wayland(handle, id); return }
+    if window_of(handle, id) is .Some(w) { if w.shown.is_some() { retire(handle, id, true) } }
+}
+
+/// Hides, and closes if asked, the pages that wait for it. Without `covered` only when no page took their place.
+fn retire(handle: u64, window: app.WindowId, covered: bool) needs { Live } {
+    if key_waits(handle, window) { return }
+    let pages = std.hot.with_box_mut<App, Vec<Retiring>>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return [] }
+        if !covered && a.windows[w].shown.is_some() { return [] }
+        std.mem.take(mut a.windows[w].retiring)
+    }
+    for r in pages { let_go(handle, window, r) }
+}
+
+fn let_go(handle: u64, window: app.WindowId, r: Retiring) needs { Live } {
+    if r.close { return close_page(handle, r.page) }
+    request(handle, "tab.show", "{\"key\":\"${page_key(r.page)}\",\"visible\":false}", parent_of(handle, r.page), .Nothing)
+    detach_wayland(handle, window, r.page)
+}
+
+/// Whether the engine said no, which is always `{"error": "why"}`. Says so on standard error.
+fn refused(text: str) -> bool needs { std.sys.Stdio } {
+    let no = text.starts_with("{\"error\"")
+    if no { std.sys.Stdio.eprintln("bloodia: the engine refused: $text") }
+    no
+}
+
+/// The PNG in the engine's `{"icons": {ADDRESS: {"png": BASE64}}}`, or nothing. An icon it does not have is left out.
+fn icon_file(text: str, address: str) -> Vec<u8> {
+    let data = try { std.json.Cursor.new(text).field("icons")?.field(address)?.field("png")?.as_str()? } catch { std.json.Bad { .. } => return [] }
+    std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard) catch { std.Malformed { .. } => [] }
+}
+
+fn answered(move r: Request, text: str) needs { Live } {
+    let handle = r.handle
+    match r.asked {
+        .Nothing => { let _ = refused(text) }
+        .Open { page } => {
+            if refused(text) {
+                forget(handle, page)
+                handle_events(handle, [app.Event.PageChanged { page, change: .NotOpened }])
+            } else if is_x11(handle) { handle_events(handle, [app.Event.PageOpened { page }]) }
+            else { request(handle, "tab.op", "{\"key\":\"${page_key(page)}\",\"op\":\"nativeView\"}", parent_of(handle, page), .View { page }) }
+        }
+        .Layout { page } => {
+            let at = steady_ms() + FRAME_US / 1000
+            std.hot.with_box_mut<App, ()>(handle) { mut a => if a.page_index(page) is .Some(p) { a.pages[p].ready_at = .Some(at) } }
+            let _ = table_of(handle).post_task(FRAME_US, Callbacks.turn(), handle)
+        }
+        .View { page } => view_answered(handle, page, text)
+        .Leave { page } => {
+            // The engine closes it, asks the person first, or could not run the command. The last must not strand the tab.
+            if text == "true" { return }
+            let _ = refused(text)
+            let gone = std.hot.with_box<App, bool>(handle) { a => a.page_index(page).is_none() }
+            if gone { return }
+            close_page(handle, page)
+            handle_events(handle, [app.Event.PageClosed { page }])
+        }
+        .Icon { address } => handle_events(handle, [app.Event.IconFetched { address: address.clone(), file: icon_file(text, address) }])
+        .Watch => page_notice(handle, text)
+    }
+}
