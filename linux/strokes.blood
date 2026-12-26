@@ -1,0 +1,141 @@
+/// Keys that wait on Wayland while the keyboard changes hands, and how they reach the page or field that gets them.
+namespace linux
+
+/// Letters and editing keys share one line, so they arrive in the order they were pressed.
+@derive(Copy)
+enum Stroke {
+    Text { code: u32 }
+    /// `code` and `mods` are Blood's: a letter without Shift, or a key of `EDITING`.
+    Key { code: u32, mods: u32 }
+}
+
+/// Holds the press if it types or edits. Bloodia's own shortcuts never wait.
+fn hold_wayland(mut w: Win, key: u32, mods: u32, name: str) -> bool needs { ui.NativeWindowHost } {
+    if w.waiting.is_none() { return false }
+    let .Some(stroke) = stroke_of(ui.NativeWindowHost.wayland_scalar(w.window.host_handle(), key), mods, name) else { return false }
+    w.hold(stroke)
+    w.wayland.typed = .Some(stroke)
+    true
+}
+
+/// `scalar` is what the press types. `None` for a key that neither types nor edits.
+priv fn stroke_of(scalar: u32, mods: u32, name: str) -> Option<Stroke> {
+    if app.shortcut_for(.Linux, chord_of(name, mods)).is_some() { return .None }
+    let code = key_code(name)
+    if code != 0 { return .Some(.Key { code, mods }) }
+    if mods & 13 == 0 { return if scalar < 32 || scalar == 127 { .None } else { .Some(.Text { code: scalar }) } }
+    if name.len() == 1 { .Some(.Key { code: name.byte(0).to_u32(), mods }) } else { .None }
+}
+
+/// A key that edits: XKB's name, the code in Blood's `HostEvent`, the web's name and the Windows key code Chromium edits by.
+priv struct Editing { name: str, code: u32, web: str, windows: u32 }
+
+priv const EDITING: [Editing; 13] = [
+    Editing { name: "BackSpace", code: 127, web: "Backspace", windows: 8 }
+    Editing { name: "Tab", code: 9, web: "Tab", windows: 9 }
+    Editing { name: "Return", code: ENTER, web: "Enter", windows: 13 }
+    Editing { name: "Escape", code: 27, web: "Escape", windows: 27 }
+    Editing { name: "Prior", code: 0xF72C, web: "PageUp", windows: 33 }
+    Editing { name: "Next", code: 0xF72D, web: "PageDown", windows: 34 }
+    Editing { name: "End", code: 0xF72B, web: "End", windows: 35 }
+    Editing { name: "Home", code: 0xF729, web: "Home", windows: 36 }
+    Editing { name: "Left", code: 0xF702, web: "ArrowLeft", windows: 37 }
+    Editing { name: "Up", code: 0xF700, web: "ArrowUp", windows: 38 }
+    Editing { name: "Right", code: 0xF703, web: "ArrowRight", windows: 39 }
+    Editing { name: "Down", code: 0xF701, web: "ArrowDown", windows: 40 }
+    Editing { name: "Delete", code: 0xF728, web: "Delete", windows: 46 }
+]
+priv const ENTER: u32 = 13
+
+/// Blood's code for a key by XKB's name, on the number pad too, or 0.
+priv fn key_code(name: str) -> u32 {
+    let plain = if name == "KP_Enter" { "Return" } else { name.replace("KP_", "") }
+    for k in EDITING { if k.name == plain { return k.code } }
+    0
+}
+
+/// The web's name for a key and its Windows key code. A letter's code is its capital.
+priv fn web_key(code: u32, shift: bool) -> (str, u32) {
+    for k in EDITING { if k.code == code { return (k.web.clone(), k.windows) } }
+    let key = std.text.from_scalar(code)
+    let upper = std.text.upper(key)
+    let windows = upper.byte(0).to_u32()
+    (if shift { upper } else { key }, windows)
+}
+
+/// The two halves of a press, as Chromium's `Input.dispatchKeyEvent` takes them.
+priv fn presses(stroke: Stroke, again: bool) -> (str, str) {
+    let repeat = if again { ",\"autoRepeat\":true" } else { "" }
+    match stroke {
+        .Text { code } => {
+            let text = quoted(std.text.from_scalar(code))
+            ("{\"type\":\"keyDown\",\"key\":$text,\"text\":$text$repeat}", "{\"type\":\"keyUp\",\"key\":$text}")
+        }
+        .Key { code, mods } => {
+            let (name, windows) = web_key(code, mods & 2 != 0)
+            // Blood counts Ctrl 1, Shift 2, Alt 4 and Super 8. Chromium counts Alt 1, Ctrl 2, Super 4 and Shift 8.
+            let held = ((mods & 4) >> 2) | ((mods & 1) << 1) | ((mods & 8) >> 1) | ((mods & 2) << 2)
+            let key = "\"key\":${quoted(name)},\"modifiers\":$held,\"windowsVirtualKeyCode\":$windows"
+            // Only Enter types something as well.
+            let down = if code == ENTER { "\"keyDown\",\"text\":\"\\r\"" } else { "\"rawKeyDown\"" }
+            ("{\"type\":$down,$key$repeat}", "{\"type\":\"keyUp\",$key}")
+        }
+    }
+}
+
+fn stroke_to_page(handle: u64, page: app.PageId, stroke: Stroke) needs { Live } {
+    let (down, up) = presses(stroke, false)
+    page_input(handle, page, down)
+    page_input(handle, page, up)
+}
+
+fn stroke_to_window(host: u64, stroke: Stroke) needs { ui.WindowHost } {
+    let _ = match stroke {
+        .Text { code } => ui.WindowHost.post_event(host, ui.engine.EV_TEXT.to_u64(), 0, 0, code.to_i64())
+        .Key { code, mods } => ui.WindowHost.post_event(host, ui.engine.EV_KEY.to_u64(), mods.to_u64(), code.to_i64(), 0)
+    }
+}
+
+/// Chromium binds a native Wayland event to its original page. Send the held press only to the new page. Nobody waits for
+/// the answer, but once its time is up the engine drops the keys behind it too, and a busy page can be slow to paste.
+priv fn page_input(handle: u64, page: app.PageId, params: str) needs { Live } {
+    let args = "{\"key\":\"${page_key(page)}\",\"op\":\"devToolsCall\",\"method\":\"Input.dispatchKeyEvent\",\"params\":$params,\"timeoutSeconds\":10}"
+    request(handle, "tab.op", args, parent_of(handle, page), .Nothing)
+}
+
+/// Chromium never repeats a press that Bloodia claimed. The window's own repeats of it go to the page that has the keyboard.
+fn repeat_typed(handle: u64, window: app.WindowId, times: u64) needs { Live } {
+    let to = std.hot.with_box_mut<App, Option<(app.PageId, Stroke)>>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return .None }
+        let .Some(stroke) = a.windows[w].wayland.typed else { return .None }
+        if a.browser.keyboard_page(window).is_none() { return .None }
+        if a.windows[w].waiting.is_some() {
+            for _ in 0..times { a.windows[w].hold(stroke) }
+            return .None
+        }
+        if a.front(window) is .Some(page) { .Some((page, stroke)) } else { .None }
+    }
+    if to is .Some(t) { for _ in 0..times { page_input(handle, t.0, presses(t.1, true).0) } }
+}
+
+test "a waiting key is told apart by what it does: typing, editing or a shortcut of Bloodia" {
+    assert stroke_of(97, 0, "a") is .Some(.Text { code: 97 })
+    assert stroke_of(65, 2, "a") is .Some(.Text { code: 65 })
+    assert stroke_of(8, 0, "BackSpace") is .Some(.Key { code: 127, mods: 0 })
+    assert stroke_of(22, 1, "v") is .Some(.Key { code: 118, mods: 1 })
+    assert stroke_of(0, 3, "Left") is .Some(.Key { code: 0xF702, mods: 3 })
+    for (mods, name) in [(1u32, "l"), (1u32, "s"), (4u32, "Left"), (0u32, "F5"), (1u32, "Tab")] { assert stroke_of(0, mods, name).is_none() }
+    assert stroke_of(0, 0, "KP_Delete") is .Some(.Key { code: 0xF728, mods: 0 })
+    assert stroke_of(0, 0, "F9").is_none()
+}
+
+test "editing keys reach a page with the names and codes Chromium edits by" {
+    let select = presses(.Key { code: 97, mods: 1 }, false)
+    assert select.0 == "{\"type\":\"rawKeyDown\",\"key\":\"a\",\"modifiers\":2,\"windowsVirtualKeyCode\":65}"
+    assert select.1 == "{\"type\":\"keyUp\",\"key\":\"a\",\"modifiers\":2,\"windowsVirtualKeyCode\":65}"
+    assert presses(.Key { code: 0xF702, mods: 3 }, true).0
+        == "{\"type\":\"rawKeyDown\",\"key\":\"ArrowLeft\",\"modifiers\":10,\"windowsVirtualKeyCode\":37,\"autoRepeat\":true}"
+    assert presses(.Key { code: ENTER, mods: 0 }, false).0
+        == "{\"type\":\"keyDown\",\"text\":\"\\r\",\"key\":\"Enter\",\"modifiers\":0,\"windowsVirtualKeyCode\":13}"
+    assert presses(.Text { code: 34 }, false).0 == "{\"type\":\"keyDown\",\"key\":\"\\\"\",\"text\":\"\\\"\"}"
+}

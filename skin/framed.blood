@@ -1,0 +1,68 @@
+/// The frame of Bloodia's own panels, and how such a panel hangs from the sidebar: square, two lines, and an outlined
+/// diamond standing out at each corner. The panel ends at its outer line, and that box is what covers a page.
+namespace skin
+
+/// From a hanging panel to the window's right edge and foot, at least.
+const HUNG_AIR: f32 = 15.0
+
+/// The box of a panel that hangs from the sidebar with its top at `y`, in a window `w` by `h`. It crosses the sidebar's
+/// edge, which no page can paint over. In a small window it gives way, and what is in it has to scroll.
+pub fn hung_box(w: f32, h: f32, y: f32, wide: f32, tall: f32) -> ui.Rect {
+    ui.Rect.new(SIDE, y, std.num.max(std.num.min(wide, w - SIDE - HUNG_AIR), 0.0), std.num.max(std.num.min(tall, h - y - HUNG_AIR), 0.0))
+}
+
+/// Draws the panel at `at`, then `body` from its top left. The inner line lies 3 in.
+fn framed(mut v: ui.View<Act>, key: str, at: ui.Rect, look: Look, body: |mut ui.View<Act>| -> ()) {
+    let p = look.p
+    let panel = v.style(ui.Style {
+        bg: .Some(p.overlay), border_w: 1.0, border: .Some(p.frame), shadow_blur: 24.0, shadow_dy: 12.0, shadow_alpha: 0.5
+    })
+    place(mut v, key, at, panel) { mut v =>
+        let inner = v.style(ui.Style { border_w: 1.0, border: .Some(p.line) })
+        place(mut v, "inner", ui.Rect.new(3.0, 3.0, at.w - 6.0, at.h - 6.0), inner) { mut _v => }
+        body(mut v)
+    }
+    for i in 0..4 {
+        let x = if i % 2 == 0 { at.x + 0.5 } else { at.right() - 0.5 }
+        let y = if i < 2 { at.y + 0.5 } else { at.bottom() - 0.5 }
+        diamond(mut v, "$key-corner-$i", x, y, 7.0, p.trim, p.overlay)
+    }
+}
+
+/// A framed panel at `at`, a `hung_box`, over everything else in the window. Escape and a press anywhere outside send
+/// `close`, and the press does nothing more.
+fn hung(mut v: ui.View<Act>, key: str, win: WindowView, at: ui.Rect, close: Act, look: Look, body: |mut ui.View<Act>| -> ()) {
+    let all = ui.Rect.new(0.0, 0.0, look.w, look.h)
+    place(mut v, key, all, v.style(ui.Style { overlay: true })) { mut v =>
+        v.key(.Escape, ui.Mods {}, close.clone())
+        hot(mut v, win.keys)
+        place(mut v, "away", all, ui.StyleId.none()) { mut _v => }
+        closes_outside(mut v, at, close)
+        if win.side_shown || win.peek {
+            if cut_row(win.frame, win.side, win.sidebar, at.bottom()) is .Some(rest) { fill(mut v, "cut", rest, look.p.chrome) }
+        }
+        framed(mut v, "panel", at, look, body)
+    }
+}
+
+/// What is left in sight of the pins or the tab row that a panel ending at `foot` cuts through. It is covered whole.
+fn cut_row(frame: Frame, side: f32, s: SidebarView, foot: f32) -> Option<ui.Rect> {
+    let at = parts(frame, side, s.pins.len())
+    if foot <= at.pins { return .None }
+    // The diamonds between the pins reach past their line.
+    if foot < at.list + 5.0 { return if s.pins.is_empty() { .None } else { .Some(ui.Rect.new(0.0, foot, side, at.list + 5.0 - foot)) } }
+    let shape = list_shape(s.rows)
+    let top = at.list + LIST_TOP - s.scroll
+    let folded = false
+    for i in 0..s.rows.len() + 1 {
+        if i < s.rows.len() {
+            match s.rows[i] {
+                .Group(g) => folded = g.folded
+                row => if row.in_group() && folded { continue }
+            }
+        }
+        let y = top + (if i < s.rows.len() { shape.tops[i] } else { shape.end }) - hidden_above(s.rows, shape, i)
+        if foot > y && foot < y + ROW_H { return .Some(ui.Rect.new(0.0, foot, side, y + ROW_H + ROW_GAP - foot)) }
+    }
+    .None
+}

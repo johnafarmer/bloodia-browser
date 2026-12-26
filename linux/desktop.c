@@ -1,15 +1,12 @@
 // What Bloodia asks of the machine beside the engine and the window: where its own files are, and whether the person's
 // desktop is light and wants little motion. The desktop's portal answers that over D-Bus and tells of every change.
-// libdbus is loaded while running, because the engine and every desktop bring it and building needs no headers then.
+// All of it runs on a thread of its own: a bus that takes the connection and stays silent would hold up the window for good.
 #define _GNU_SOURCE
-#include <dlfcn.h>
+#include "bus.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 // The folder this library is in, or "".
 const char *bloodia_folder(void) {
@@ -21,37 +18,10 @@ const char *bloodia_folder(void) {
     return path;
 }
 
-typedef struct { _Alignas(16) char bytes[128]; } Iter; // DBusMessageIter is 72 bytes
+// The end of a pipe the window's thread reads, or -1. Each byte in it is what `bloodia_look_read` returns.
+static int heard = -1;
 
-#define CALLS(X) \
-    X(void *, bus_get_private, (int, void *)) \
-    X(void, bus_add_match, (void *, const char *, void *)) \
-    X(void, connection_set_exit_on_disconnect, (void *, uint32_t)) \
-    X(uint32_t, connection_get_unix_fd, (void *, int *)) \
-    X(uint32_t, connection_send, (void *, void *, uint32_t *)) \
-    X(uint32_t, connection_read_write, (void *, int)) \
-    X(void *, connection_pop_message, (void *)) \
-    X(void, connection_close, (void *)) \
-    X(void, connection_unref, (void *)) \
-    X(uint32_t, threads_init_default, (void)) \
-    X(void *, message_new_method_call, (const char *, const char *, const char *, const char *)) \
-    X(void, message_unref, (void *)) \
-    X(int, message_get_type, (void *)) \
-    X(uint32_t, message_get_reply_serial, (void *)) \
-    X(uint32_t, message_is_signal, (void *, const char *, const char *)) \
-    X(uint32_t, message_iter_init, (void *, Iter *)) \
-    X(void, message_iter_init_append, (void *, Iter *)) \
-    X(uint32_t, message_iter_open_container, (Iter *, int, const char *, Iter *)) \
-    X(uint32_t, message_iter_close_container, (Iter *, Iter *)) \
-    X(uint32_t, message_iter_append_basic, (Iter *, int, const void *)) \
-    X(int, message_iter_get_arg_type, (Iter *)) \
-    X(void, message_iter_recurse, (Iter *, Iter *)) \
-    X(uint32_t, message_iter_next, (Iter *)) \
-    X(void, message_iter_get_basic, (Iter *, void *))
-
-#define FIELD(result, name, args) result (*name) args;
-static struct { CALLS(FIELD) } bus;
-
+// Only the bus's thread uses these.
 static void *conn;
 static uint32_t asked;
 static bool light, calm_portal, calm_gnome;
@@ -60,45 +30,22 @@ static bool light, calm_portal, calm_gnome;
 #define LOOKS  "org.freedesktop.appearance"
 #define GNOME  "org.gnome.desktop.interface"
 
-static bool load(void) {
-    void *lib = dlopen("libdbus-1.so.3", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) return false;
-#define FIND(result, name, args) \
-    if (!(*(void **)&bus.name = dlsym(lib, "dbus_" #name))) return false;
-    CALLS(FIND)
-    return true;
-}
-
-// Asks for the settings and for word of changes. Returns the descriptor to watch, or -1 without a session bus.
-int32_t bloodia_look_open(void) {
-    char path[64];
-    snprintf(path, sizeof path, "/run/user/%u/bus", (unsigned)getuid());
-    // Without either of these libdbus would start a bus of its own.
-    if (!getenv("DBUS_SESSION_BUS_ADDRESS") && access(path, F_OK) != 0) return -1;
-    if (conn || !load() || !bus.threads_init_default() || !(conn = bus.bus_get_private(0, NULL))) return -1;
+// Asks for the settings and for word of changes.
+static bool ask(void) {
+    if (!load() || !(conn = bus.bus_get_private(0, NULL))) return false;
     bus.connection_set_exit_on_disconnect(conn, 0);
     bus.bus_add_match(conn, "type='signal',interface='" PORTAL "',member='SettingChanged'", NULL);
-    void *m = bus.message_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", PORTAL, "ReadAll");
-    if (m) {
-        Iter args, names;
-        const char *looks = LOOKS, *gnome = GNOME;
-        bus.message_iter_init_append(m, &args);
-        bus.message_iter_open_container(&args, 'a', "s", &names);
-        bus.message_iter_append_basic(&names, 's', &looks);
-        bus.message_iter_append_basic(&names, 's', &gnome);
-        bus.message_iter_close_container(&args, &names);
-        bus.connection_send(conn, m, &asked);
-        bus.message_unref(m);
-    }
-    bus.connection_read_write(conn, 0);
-    int fd = -1;
-    return bus.connection_get_unix_fd(conn, &fd) ? fd : -1;
-}
-
-static bool text(Iter *at, const char **out) {
-    if (bus.message_iter_get_arg_type(at) != 's') return false;
-    bus.message_iter_get_basic(at, out);
-    bus.message_iter_next(at);
+    void *m = bus.message_new_method_call(DESKTOP, DESKTOP_PATH, PORTAL, "ReadAll");
+    if (!m) return true;
+    Iter args, names;
+    const char *looks = LOOKS, *gnome = GNOME;
+    bus.message_iter_init_append(m, &args);
+    bus.message_iter_open_container(&args, 'a', "s", &names);
+    bus.message_iter_append_basic(&names, 's', &looks);
+    bus.message_iter_append_basic(&names, 's', &gnome);
+    bus.message_iter_close_container(&args, &names);
+    bus.connection_send(conn, m, &asked);
+    bus.message_unref(m);
     return true;
 }
 
@@ -139,11 +86,9 @@ static void learn_all(Iter *at) {
     }
 }
 
-// Reads what has come. Returns 0 for no news, or 1, plus 2 for a light desktop, plus 4 for little motion. -1 when the bus
-// is gone and its descriptor must not be watched any more.
-int32_t bloodia_look_read(void) {
-    if (!conn) return -1;
-    bool news = false, open = bus.connection_read_write(conn, 0);
+// Takes in what has come. Returns whether any of it was about the look.
+static bool hear(void) {
+    bool news = false;
     void *m;
     while ((m = bus.connection_pop_message(conn))) {
         Iter at;
@@ -156,13 +101,52 @@ int32_t bloodia_look_read(void) {
         }
         bus.message_unref(m);
     }
-    if (news) return 1 | (light ? 2 : 0) | (calm_portal || calm_gnome ? 4 : 0);
-    return open ? 0 : -1;
+    return news;
+}
+
+// Runs until the bus is gone or nobody reads the pipe any more.
+static void *follow(void *end) {
+    int out = (int)(intptr_t)end;
+    bool open = ask();
+    while (open) {
+        open = bus.connection_read_write(conn, -1);
+        if (!hear()) continue;
+        uint8_t look = 1 | (light ? 2 : 0) | (calm_portal || calm_gnome ? 4 : 0);
+        if (write(out, &look, 1) != 1) break;
+    }
+    if (conn) {
+        bus.connection_close(conn);
+        bus.connection_unref(conn);
+    }
+    close(out);
+    return NULL;
+}
+
+// Starts to follow the desktop's look. Returns the descriptor to watch, or -1 without a session bus.
+int32_t bloodia_look_open(void) {
+    char path[64];
+    int ends[2];
+    if (!bus_address(path, sizeof path)) return -1;
+    if (heard >= 0 || pipe2(ends, O_CLOEXEC) != 0) return -1;
+    fcntl(ends[0], F_SETFL, O_NONBLOCK);
+    // A silent bus never lets go of its thread, so nobody waits for its end.
+    if (!begin(follow, (void *)(intptr_t)ends[1])) {
+        close(ends[0]);
+        close(ends[1]);
+        return -1;
+    }
+    return heard = ends[0];
+}
+
+// Reads what has come. Returns 0 for no news, or 1, plus 2 for a light desktop, plus 4 for little motion. -1 when the bus
+// is gone and its descriptor must not be watched any more.
+int32_t bloodia_look_read(void) {
+    uint8_t looks[64];
+    ssize_t n = read(heard, looks, sizeof looks);
+    return n > 0 ? looks[n - 1] : n < 0 && (errno == EAGAIN || errno == EINTR) ? 0 : -1;
 }
 
 void bloodia_look_close(void) {
-    if (!conn) return;
-    bus.connection_close(conn);
-    bus.connection_unref(conn);
-    conn = NULL;
+    if (heard >= 0) close(heard);
+    heard = -1;
 }

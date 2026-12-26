@@ -24,9 +24,12 @@ pub enum EngineOp {
     /// Where the window's page goes, in points from the content area's top left. It holds for the page shown now and for
     /// every page shown after, and comes before the window's first page.
     PlacePage { window: WindowId, frame: PageFrame }
-    /// Bloodia's panels over the window's page, in window points. Empty when there are none. Holds like `PlacePage`.
+    /// This page goes at `frame` whatever `PlacePage` says, or back where that says for `None`. It comes before the page is
+    /// shown, and at any time after.
+    PlacePane { page: PageId, frame: Option<PageFrame> }
+    /// Bloodia's panels over the window's pages, in window points. Empty when there are none. Holds like `PlacePage`.
     CoverPage { window: WindowId, areas: Vec<PageFrame> }
-    /// Gives the page the keyboard. It is the one its window shows.
+    /// Gives the page the keyboard. Its window shows it, alone or beside another one.
     FocusPage { window: WindowId, page: PageId }
     /// Gives Bloodia's window the keyboard, until `FocusPage`.
     FocusWindow { window: WindowId }
@@ -35,6 +38,11 @@ pub enum EngineOp {
     /// `fresh` leaves the cache out.
     Reload { page: PageId, fresh: bool }
     Stop { page: PageId }
+    /// Marks `text` in the page and goes to the next place it is at, or the one before. Answer with `Found`, as often as
+    /// the count changes.
+    Find { page: PageId, text: str, forward: bool }
+    /// Takes the marks away.
+    StopFinding { page: PageId }
     /// The person closes the page, which may ask to keep unsaved work. If it goes, close it and send `PageClosed`. If the
     /// person stays, send nothing.
     AskToClose { page: PageId }
@@ -48,13 +56,32 @@ pub enum EngineOp {
     Minimize { window: WindowId }
     /// Maximizes the window, or puts it back.
     Maximize { window: WindowId }
-    /// Writes the chosen theme down with `store.keep_theme`. `Browser.is_light` says how windows look now.
-    KeepTheme { theme: skin.Theme }
-    /// Writes the amount of blood down with `store.keep_blood`.
-    KeepBlood { blood: u8 }
+    /// Has the window fill the whole screen, or puts it back. Send `WindowFilled` once it is so.
+    FillScreen { window: WindowId, on: bool }
+    /// Has the page leave the full screen it asked for. `PageFilled` may follow or not.
+    LeaveFullScreen { page: PageId }
+    /// The person picks a file in the system's own picker, over the window. Only what the person does asks for this, and
+    /// never twice at once. Answer with `FilePicked`, exactly once and whatever happens: also when the window closes.
+    AskFile { window: WindowId, kind: FileKind }
+    /// The person's own picture is to be in every window's `skin.Art`. With `file` make a copy of it first, without `file`
+    /// read the copy there is: `store.PictureWork`, on another thread, one at a time. Windows that have the picture already
+    /// keep it unless there is a `file`. Answer with `PictureReady`, or leave the windows alone and
+    /// answer with `PictureFailed`, or with `PictureUnsaved` when the copy could not be saved.
+    UsePicture { file: Option<str> }
+    /// Writes the settings down with `store.keep_settings`. `Browser.is_light` says how windows look now.
+    KeepSettings { body: str }
     /// Ends the app. The engine first asks every page that wants to keep unsaved work, and the person may stay: then send
     /// `QuitCancelled`.
     Quit
+}
+
+/// What the person picks with `AskFile`.
+@derive(Copy, Eq, Show)
+pub enum FileKind {
+    /// One JPEG, PNG, WebP or GIF file.
+    Image
+    /// One folder that is there.
+    Folder
 }
 
 pub enum Event {
@@ -68,18 +95,25 @@ pub enum Event {
     WindowBlurred { window: WindowId }
     /// The person asked to close the window. It stays until `CloseWindow` or the end of the app.
     WindowClosed { window: WindowId }
+    /// The window fills the whole screen now, or no longer does, whoever asked for it.
+    WindowFilled { window: WindowId, on: bool }
     /// A key Bloodia took while a page had the keyboard, because `takes_key` said so, or `takes_leftover_key` after the page left
     /// it alone. A key the scene saw is not one.
     KeyPressed { window: WindowId, chord: Chord }
-    /// The person pressed a mouse button inside the window's page, outside every cover.
-    PagePressed { window: WindowId }
+    /// The person pressed a mouse button inside a page of the window, outside every cover. `page` is `None` when the
+    /// platform does not know which.
+    PagePressed { window: WindowId, page: Option<PageId> }
     /// A control in the window sent this.
     Message { window: WindowId, msg: Msg }
     PageOpened { page: PageId }
     /// What the engine says about a page, one `PageChange` for each kind of news.
     PageChanged { page: PageId, change: PageChange }
+    /// The page asked for the whole screen, or left it.
+    PageFilled { page: PageId, on: bool }
     /// The page is gone: it closed itself, or the person closed it after `AskToClose`.
     PageClosed { page: PageId }
+    /// How many places `Find` found so far, and which of them the page stands on, from 1. `done` with the last word on it.
+    Found { page: PageId, count: u64, active: u64, done: bool }
     /// The icon as a PNG, or nothing when the engine has none.
     IconFetched { address: str, file: Vec<u8> }
     /// The engine needs the person to see this page, to answer a question it asks.
@@ -89,6 +123,14 @@ pub enum Event {
     PageOffered { opener: Option<PageId>, adopt: str, url: str, background: bool }
     /// The platform refused what a page asked for. The person is told. `page` is `None` when the platform does not know it.
     Refused { page: Option<PageId>, wish: Wish }
+    /// The answer to `AskFile`. `None` when the person called it off, the window closed or it failed.
+    FilePicked { window: WindowId, kind: FileKind, path: Option<str> }
+    /// The system has no picker to show, or it broke. The person is told. `FilePicked` follows.
+    PickerFailed { window: WindowId }
+    /// The answers to `UsePicture`.
+    PictureReady
+    PictureFailed
+    PictureUnsaved
     /// How the person's system looks, at the start and whenever it changes.
     SystemLook { light: bool, less_motion: bool }
     /// The time that `Browser.wake_at` named has come. A `Tick` too many does nothing.
@@ -102,8 +144,9 @@ pub enum Event {
 pub fn Event.window(e: Event) -> Option<WindowId> {
     match e {
         .WindowReady { window, .. } | .WindowFailed { window } | .WindowResized { window, .. } | .WindowFocused { window } => .Some(window)
-        .WindowBlurred { window } => .Some(window)
-        .WindowClosed { window } | .KeyPressed { window, .. } | .PagePressed { window } | .Message { window, .. } => .Some(window)
+        .WindowBlurred { window } | .WindowFilled { window, .. } => .Some(window)
+        .WindowClosed { window } | .KeyPressed { window, .. } | .PagePressed { window, .. } | .Message { window, .. } => .Some(window)
+        .FilePicked { window, .. } | .PickerFailed { window } => .Some(window)
         _ => .None
     }
 }

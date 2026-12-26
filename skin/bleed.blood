@@ -1,0 +1,275 @@
+/// Joins the blood to the window: it asks how old everything is, finds the rows it runs from and to, and pours it.
+namespace skin
+
+/// The blood in this frame, as far as it does not depend on where the rows are.
+struct Bleeding {
+    pub dose: Dose
+    /// Nothing at all is drawn while this is false.
+    pub on: bool
+    /// The engraving is there, so blood runs down its steps.
+    pub stone: bool
+    pub flow: Flow
+    pub pulses: Vec<Pulse>
+    /// The film in a row or a pin, unless a drop has to fall first.
+    pub film: Option<Wet>
+    /// The drop under the new tab line: its age, and how long it has been full.
+    pub line: Option<(f32, f32)>
+}
+
+/// The film in the row or pin `id`.
+@derive(Copy)
+struct Wet { pub id: u64, pub age: f32, pub film: Film }
+
+fn Wet.runs(f: Wet, d: Dose) -> bool { f.age >= 0.0 && f.age < film_lasts(d) }
+
+/// One load in this frame.
+@derive(Copy)
+struct Pulse {
+    pub pull: Pull
+    pub age: f32
+    pub end: f32
+    /// How full the row's drop is, and how far the steps have come.
+    pub tip: f32
+    pub stair: f32
+    pub foot: f32
+}
+
+/// How long a load goes on looking busier while the engine says nothing new. After that nothing is drawn until it does.
+const CREEPS: f32 = 6.0
+/// How long a load lasts before the first blood shows.
+const WAITS: f32 = 0.25
+/// As full as a page that is not there yet gets.
+const NEARLY: f32 = 0.94
+
+const SWELL: ui.motion.Token = ui.motion.Token {
+    enter: ui.motion.Spring { duration: 0.3, bounce: 0.45 }
+    exit: ui.motion.Spring { duration: 0.3, bounce: 0.0 }
+}
+const RUN: ui.motion.Token = calm(0.5)
+
+/// Asks for every age, so it is called once in a draw. What is asked for keeps the window drawing until it is over.
+fn bleeding(mut v: ui.View<Act>, win: WindowView, stone: bool) -> Bleeding {
+    let d = dose(win.blood)
+    let b = Bleeding { dose: d, on: win.blood > 0, stone, flow: win.flow.clone(), pulses: [], film: .None, line: .None }
+    if !b.on { return b }
+    let blank = win.body is .NewTab(_)
+    for p in win.flow.pulls { b.pulses.push(pulse(mut v, p, blank, stone, win.flow.still)) }
+    if blank && win.flow.picked is .Some(id) {
+        let age = v.age("line-$id", LINE_LASTS)
+        let full: f32 = 0.0
+        if b.picked() is .Some(p) { if p.stair >= 1.0 && !win.flow.still { full = v.age("line-${p.pull.n}", LINE_FALLS) } }
+        b.line = .Some((age, full))
+    }
+    if win.flow.still { return b }
+    if win.flow.spread is .Some(s) {
+        let n = s.n
+        b.film = match s.why {
+            .Opened { .. } => .None
+            .Picked => .Some(Wet { id: s.id, age: v.age("film-$n", KEPT + film_lasts(d)) - KEPT, film: PICKED })
+            .Ready => .Some(Wet { id: s.id, age: v.age("film-$n", LET_GO + film_lasts(d)) - LET_GO, film: READY })
+        }
+    }
+    b
+}
+
+/// When the drop under a diamond lets go of it, once the page is there.
+const LET_GO: f32 = 0.07
+
+priv fn pulse(mut v: ui.View<Act>, p: Pull, blank: bool, stone: bool, still: bool) -> Pulse {
+    let none = Pulse { pull: p, age: 0.0, end: 0.0, tip: 0.0, stair: 0.0, foot: 0.0 }
+    if p.state == .Dry { return none }
+    if still { return Pulse { tip: if p.state == .Running { 0.66 } else { 0.0 }, stair: if p.fresh && p.state == .Running { 0.56 } else { 0.0 }, end: DRIES, ..none } }
+    let n = p.n
+    // An age that is asked for no longer stays where it is: how long the load took.
+    let age = v.age("load-$n", if p.state == .Running { CREEPS } else { 0.0 })
+    // The steps take longer than the drop in the row.
+    let end = match p.state {
+        .Running | .Dry => 0.0
+        .Failed => v.age("end-$n", if stone { CLEARS } else { TIP_LASTS })
+        // After a quick one only a dry pool that was not there before comes in.
+        .Ready if p.quick => v.age("end-$n", if stone && p.seen && !p.again { STAINS } else { 0.0 })
+        .Ready => v.age("end-$n", if stone && p.seen { DRIES } else { TIP_LASTS })
+    }
+    let part = if p.state == .Ready { 1.0 } else { p.part.to_f32() / 100.0 }
+    let starts = std.num.max(smooth(0.0, 0.3, age - WAITS), if p.state == .Ready { smooth(0.0, 0.3, end) } else { 0.0 })
+    // Nearly full after five seconds, and most of the way there after two.
+    let creep = NEARLY * (1.0 - std.f32.exp(-std.num.max(age - WAITS, 0.0) / 1.9))
+    if p.quick { return Pulse { age, end, ..none } }
+    let tip = if end < TIP_LASTS { starts * creeping(v.spring("tip-$n", part, SWELL), creep, p.part) } else { 0.0 }
+    // The drop under the new tab line fills as the long stair does.
+    if !stone && !(p.fresh && blank) { return Pulse { age, end, tip, ..none } }
+    let run = starts * creeping(v.spring("run-$n", part, RUN), creep, p.part)
+    if !p.fresh { return Pulse { age, end, tip, foot: run, ..none } }
+    let foot = std.num.max((run - STAIR_PART) / (1.0 - STAIR_PART), 0.0)
+    // Once the page shows, only the steps past the walker are left, and it comes down those from the top.
+    if !blank { foot = std.num.max(foot, run * smooth(0.0, 0.9, v.age("foot-$n", 0.9))) }
+    Pulse { age, end, tip, stair: ui.clamp01(run / STAIR_PART), foot, ..none }
+}
+
+/// What the engine says, going on a little by itself. An engine that says nothing leaves it all to `creep`.
+priv fn creeping(said: f32, creep: f32, part: u8) -> f32 {
+    if part == 0 { std.num.max(said, creep) } else { said + std.num.max(NEARLY - said, 0.0) * 0.3 * creep }
+}
+
+fn Bleeding.picked(b: Bleeding) -> Option<Pulse> {
+    let .Some(id) = b.flow.picked else { return .None }
+    for p in b.pulses { if p.pull.id == id { return .Some(p) } }
+    .None
+}
+
+/// The drop under the diamond of tab `id`'s row.
+fn Bleeding.tip(b: Bleeding, id: u64, h: f32) -> Vec<Blot> {
+    let list: Vec<Blot> = []
+    for p in b.pulses {
+        if p.pull.id != id || p.tip <= 0.0 { continue }
+        if tip_body(p.tip, p.pull.state, p.end, h, b.dose) is .Some(x) { list.push(x) }
+    }
+    list
+}
+
+fn Bleeding.line_drop(b: Bleeding, x: f32, y: f32, cut: ui.Rect) -> Vec<Blot> {
+    let .Some((age, full)) = b.line else { return [] }
+    let p = if b.picked() is .Some(l) { l.stair } else { 0.0 }
+    line_bodies(age, p, full, x, y, b.dose, cut)
+}
+
+/// The steps of the engraving at `at`, as far as the picked tab's page has come. The walker's shadow goes over them.
+fn steps(mut v: ui.View<Act>, b: Bleeding, win: WindowView, at: Plate, cut: ui.Rect, look: Look) {
+    let .Some(p) = b.picked() else { return }
+    let blank = win.body is .NewTab(_)
+    let t = if b.flow.still { still_trickle(p.pull.state) } else { trickle(p.pull, p.stair, p.foot, p.age, p.end) }
+    t.stair = if blank { p.stair } else { 0.0 }
+    // With no room for the walker there are no steps in the sidebar to run down.
+    if win.side_shown || win.peek {
+        let list = parts(win.frame, win.side, win.sidebar.pins.len()).list + LIST_TOP + list_shape(win.sidebar.rows).height(win.sidebar.rows)
+        if sink(look.h, 1.0, list).scrolls { t = Trickle { foot: 0.0, pool: 0.0, ..t } }
+    }
+    pour(mut v, "steps", step_bodies(t, at, b.dose, cut), look)
+}
+
+fn film(mut v: ui.View<Act>, f: Wet, w: f32, h: f32, d: Dose, look: Look) {
+    if film_body(f.age, f.film, w, h, d) is .Some(x) { pour(mut v, "film", [x], look) }
+}
+
+/// The blood that follows the rows: what is in the margin, under the rows, and in the one row that takes it.
+struct Margin {
+    pub film: Option<Wet>
+    pub under: Vec<Blot>
+    pub over: Vec<Blot>
+    /// A closed row's blood is drawing in, so the rows over it let it show.
+    pub draws_in: bool
+}
+
+/// Whether there is blood under the words of tab `id`'s row.
+fn Margin.wets(m: Margin, id: u64) -> bool { m.film is .Some(f) && f.id == id }
+
+/// `l` has the rows from the first one's top, and `top` is where the list begins in the window.
+fn margin(mut v: ui.View<Act>, s: SidebarView, b: Bleeding, l: ListSpots, top: f32, look: Look) -> Margin {
+    let m = Margin { film: b.film, under: [], over: [], draws_in: false }
+    if !b.on || b.flow.still { return m }
+    let d = b.dose
+    if m.film is .Some(f) && !f.runs(d) { m.film = .None }
+    let cut = ui.Rect.new(0.0, top, MARGIN_W, look.h - top)
+    if b.flow.spread is .Some(x) && x.why is .Opened { from } {
+        let n = x.n
+        let to = row_in_sight(s, l, top, x.id)
+        let lands: f32 = 0.0
+        let old: Option<ui.Rect> = if from is .Some(id) { row_in_sight(s, l, top, id) } else { .None }
+        if to is .Some(t) && old is .Some(o) { if o.bottom() - 5.0 < t.y + t.h / 2.0 { lands = lands_after(o.bottom() - 5.0, t.y + t.h / 2.0) } }
+        let age = v.age("film-$n", lands + film_lasts(d))
+        if to is .Some(t) {
+            let y = t.y + t.h / 2.0
+            if lands > 0.0 && old is .Some(o) { m.over = fall_bodies(age, o.bottom() - 5.0, y, d, cut) }
+            let f = Wet { id: x.id, age: age - lands, film: OPENED }
+            if f.runs(d) { m.film = .Some(f) }
+            if bulge_body(age - lands, t.x, y, d, cut.with_w(if t.x > SIDE { t.x + 2.0 } else { MARGIN_W })) is .Some(at_edge) { m.over.push(at_edge) }
+        }
+    }
+    if b.flow.left is .Some(x) {
+        let n = x.n
+        let age = v.age("left-$n", leaving_lasts(d))
+        let y = if x.blank && l.scrolls { top + l.h + STAY_TOP } else { top + l.shift + x.y }
+        let at = ui.Rect.new(x.x, y, look.side - SIDE - x.x, ROW_H)
+        if !(x.blank && l.scrolls) && !is_in_list(at, l, top) { return m }
+        if tongue_body(age, at, d) is .Some(t) {
+            m.under.push(t)
+            m.draws_in = true
+        }
+        if bead_body(age, y + ROW_H / 2.0, d, cut) is .Some(t) { m.over.push(t) }
+    }
+    m
+}
+
+/// Where the row of tab `id` is in the sidebar, or `None` when it is folded away or scrolled out of the list.
+priv fn row_in_sight(s: SidebarView, l: ListSpots, top: f32, id: u64) -> Option<ui.Rect> {
+    if s.on_new_tab == .Some(id) {
+        let w = if l.spots.is_empty() { 0.0 } else { l.spots[0].at.w }
+        return .Some(ui.Rect.new(SIDE, if l.scrolls { top + l.h + STAY_TOP } else { top + l.shift + l.new_y }, w, ROW_H))
+    }
+    for i in 0..s.rows.len() {
+        if !s.rows[i].holds(id) { continue }
+        let at = l.spots[i].at.offset(0.0, top + l.shift)
+        if s.held is .Some(h) && s.rows[i].holds(h.id) { at.y = h.y }
+        return if l.spots[i].opacity > 0.5 && is_in_list(at, l, top) { .Some(at) } else { .None }
+    }
+    .None
+}
+
+priv fn is_in_list(at: ui.Rect, l: ListSpots, top: f32) -> bool {
+    let middle = at.y + at.h / 2.0
+    middle > top && middle < top + l.h
+}
+
+/// The engraving that shows, or the one that shows more while the theme changes.
+fn Look.stone(look: Look) -> ui.ImageId { if look.light > 0.5 { look.art.light } else { look.art.dark } }
+
+/// Draws bodies of liquid into the open stack, each in the smallest box that holds it.
+fn pour(mut v: ui.View<Act>, key: str, list: Vec<Blot>, look: Look) {
+    for i in 0..list.len() {
+        let at = list[i].bounds()
+        if !(at.w > 0.0 && at.h > 0.0) || list[i].liquid.alpha <= 0.004 { continue }
+        let body = moved(list[i].liquid, -at.x, -at.y)
+        body.light = look.light
+        // While the theme changes the lighter of the two pictures already lies on top.
+        body.plate = look.stone()
+        place(mut v, "$key-$i", at, ui.StyleId.none()) { mut v =>
+            v.liquid("liquid", ui.Size { w: at.w, h: at.h }, body)
+            v.decorative()
+        }
+    }
+}
+
+/// The box around what is seen of it.
+fn Blot.bounds(b: Blot) -> ui.Rect {
+    let x: f32 = 1.0e9
+    let y: f32 = 1.0e9
+    let right: f32 = -1.0e9
+    let bottom: f32 = -1.0e9
+    for s in b.liquid.strokes {
+        let r = std.num.max(s.ra, s.rb) + b.liquid.melt / 2.0 + 1.0
+        x = x.min(s.a.x - r).min(s.b.x - r)
+        y = y.min(s.a.y - r).min(s.b.y - r)
+        right = right.max(s.a.x + r).max(s.b.x + r)
+        bottom = bottom.max(s.a.y + r).max(s.b.y + r)
+    }
+    let d = b.liquid.drop
+    if d.r > 0.05 {
+        let wide = std.num.max(d.r, d.foot) + 2.0
+        x = x.min(d.at.x - wide)
+        right = right.max(d.at.x + wide)
+        y = y.min(d.at.y - d.foot - 1.0).min(d.at.y + d.len - d.r - 1.0)
+        bottom = bottom.max(d.at.y + d.len + d.r + 1.0)
+    }
+    x = x.max(b.cut.x)
+    y = y.max(b.cut.y)
+    ui.Rect.new(x, y, std.num.max(right.min(b.cut.right()) - x, 0.0), std.num.max(bottom.min(b.cut.bottom()) - y, 0.0))
+}
+
+priv fn moved(l: ui.canvas.Liquid, x: f32, y: f32) -> ui.canvas.Liquid {
+    ui.canvas.Liquid {
+        strokes: [ui.canvas.LiquidStroke { a: ui.canvas.Pt.new(s.a.x + x, s.a.y + y), b: ui.canvas.Pt.new(s.b.x + x, s.b.y + y), ..s } for s in l.strokes]
+        drop: ui.canvas.LiquidDrop { at: ui.canvas.Pt.new(l.drop.at.x + x, l.drop.at.y + y), ..l.drop }
+        melt: l.melt, rim: l.rim, wet: l.wet, alpha: l.alpha, light: l.light, stone: l.stone, plate: l.plate
+        plate_at: l.plate_at.offset(x, y), ebb: (l.ebb.0 + x, l.ebb.1 + x, l.ebb.2)
+    }
+}

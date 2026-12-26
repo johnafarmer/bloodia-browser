@@ -51,5 +51,5 @@ test "a question mark in front always searches" {
 }
 
 test "a search is written so that no part of it becomes another part of the address" {
-    assert search_url("a b&c=d#e+é") == "https://www.google.com/search?q=a%20b%26c%3Dd%23e%2B%C3%A9"
+    assert search_url("a b&c=d#e+é", .Google) == "https://www.google.com/search?q=a%20b%26c%3Dd%23e%2B%C3%A9"
 }

@@ -5,14 +5,23 @@ namespace app
 /// `KeyPressed` if so.
 pub fn Browser.takes_key(b: Browser, window: WindowId, chord: Chord) -> bool {
     let .Some(s) = b.screen(window) else { return false }
-    if shortcut_for(System.current(), chord) is .Some(k) { return !k.page_first }
-    chord == (Chord { key: "Escape" }) && b.screens[s].chrome.holds_keyboard()
+    if shortcut_for(System.current(), chord) is .Some(k) { return if b.screens[s].is_filled() { k.command == .ToggleFullScreen } else { !k.page_first || b.shows_failure(window) } }
+    chord == (Chord { key: "Escape" }) && b.holds_keyboard(s)
+}
+
+/// Whether the page crashed or did not load. Nothing in it could want a key or say that it does not.
+priv fn Browser.shows_failure(b: Browser, window: WindowId) -> bool {
+    let .Some(tab) = b.shown_tab(window) else { return false }
+    if b.model.tab(tab) is .Some(t) { t.failed } else { false }
 }
 
 /// Whether Bloodia uses this key after the page saw it and left it alone. Send `KeyPressed` if so.
 pub fn Browser.takes_leftover_key(b: Browser, window: WindowId, chord: Chord) -> bool {
-    if b.screen(window) == .None { return false }
-    if shortcut_for(System.current(), chord) is .Some(k) { k.page_first } else { false }
+    let .Some(s) = b.screen(window) else { return false }
+    let filled = b.screens[s].is_filled()
+    // Nothing opens over a page that fills the screen, so a search is no use there.
+    if shortcut_for(System.current(), chord) is .Some(k) { return if filled { k.command != .ToggleFullScreen && !k.command.finds() } else { k.page_first } }
+    chord == (Chord { key: "Escape" }) && b.is_searched(window)
 }
 
 /// Shortcuts that keep moving while held. A page still gets first refusal on its own keys.

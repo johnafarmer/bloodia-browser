@@ -35,9 +35,11 @@
 @property(readonly) NSString *faviconURL;
 @property(readonly) NSArray<NSDictionary *> *navigationEntries;
 @property(readonly) BOOL loading;
+@property(readonly) double progress;
 @property(readonly) BOOL canGoBack;
 @property(readonly) BOOL canGoForward;
 @property(readonly) BOOL audible;
+@property(readonly) NSDictionary *securityInfo;
 @property(nonatomic) BOOL muted;
 // Behind the page while the engine has nothing of it to show.
 @property(nonatomic) NSColor *contentsBackgroundColor;
@@ -49,6 +51,8 @@
 - (void)reloadIgnoringCache;
 - (void)stop;
 - (void)focus;
+- (void)find:(NSString *)text forward:(BOOL)forward;
+- (void)stopFinding;
 - (void)askBeforeLeaving:(void (^)(BOOL leave))answer;
 - (void)closeNow;
 - (void)noteInShownSlot;
@@ -67,6 +71,7 @@
 @property(weak) id delegate;
 @property(readonly) NSWindow *window;
 @property(nonatomic) ArdiaCoreProfile *activeProfile;
+@property(nonatomic) BOOL actedFullScreen;
 - (instancetype)initWithContentRect:(NSRect)rect;
 - (ArdiaCoreTab *)openTab:(NSString *)url profile:(ArdiaCoreProfile *)profile foreground:(BOOL)foreground;
 - (ArdiaCoreTab *)duplicateTab:(ArdiaCoreTab *)source profile:(ArdiaCoreProfile *)profile foreground:(BOOL)foreground;

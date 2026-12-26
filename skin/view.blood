@@ -17,9 +17,13 @@ pub struct WindowView {
     pub peek: bool = false
     /// Whether paint of ours can tint a page: true on Wayland and macOS, false on X11, which only cuts holes in a page.
     pub tints_page: bool = true
+    /// The page has all of the window: nothing else shows but the notice.
+    pub filled: bool = false
     pub sidebar: SidebarView
     pub menu: Option<MenuView> = .None
     pub command: Option<CommandView> = .None
+    /// The search in the page. Give the keyboard to `find_field()` while it is `typing`.
+    pub find: Option<FindView> = .None
     /// One line about something Bloodia did not do, like "Bloodia can't do this yet". Take it away after `NOTICE_MS`.
     pub notice: str = ""
     /// Shortcuts that work wherever the keyboard is in the window, over a menu and the command bar too. Each comes back
@@ -27,6 +31,8 @@ pub struct WindowView {
     pub keys: Vec<Hot> = []
     /// How much blood the window shows: 0 is none, `BLOOD` is the usual amount, 100 is the most.
     pub blood: u8 = BLOOD
+    /// What the blood follows.
+    pub flow: Flow = Flow {}
 }
 
 /// The usual amount of blood, where the slider starts.
@@ -39,9 +45,12 @@ pub struct Hot { pub key: ui.KeyIn, pub mods: ui.Mods }
 pub enum Body {
     /// A page is showing, so nothing is painted in `page_area`.
     Page
+    /// Two pages are showing, in the panes of `split_shape`. Nothing is painted in a pane that has its page.
+    Pair(PairView)
     /// No page is there yet, or none will come. Its place is painted.
     Bare
     NewTab(NewTabView)
+    Settings(SettingsView)
 }
 
 @derive(Eq)
@@ -74,8 +83,10 @@ pub enum Safety {
     Secure
     /// Anyone on the way can read or change this page.
     Open
-    /// A page of Bloodia's own, or a file.
+    /// A file, or another page that is no website.
     Local
+    /// The settings page.
+    Settings
 }
 
 @derive(Copy, Eq)
@@ -93,6 +104,7 @@ pub struct Pin {
 @derive(Eq)
 pub enum Row {
     Tab(TabRow)
+    Pair(PairRow)
     Group(GroupRow)
 }
 
@@ -105,7 +117,18 @@ pub struct TabRow {
     pub sound: Sound = .None
     pub selected: bool = false
     pub in_group: bool = false
+    /// The settings page's tab, which has the gear for its icon.
+    pub settings: bool = false
 }
+
+/// Two tabs side by side in one row. The row is selected when one of them is.
+@derive(Eq)
+pub struct PairRow { pub left: TabRow, pub right: TabRow }
+
+pub fn Row.in_group(r: Row) -> bool { match r { .Tab(t) => t.in_group, .Pair(p) => p.left.in_group, .Group(_) => false } }
+
+/// Whether this tab is in the row.
+pub fn Row.holds(r: Row, id: u64) -> bool { match r { .Tab(t) => t.id == id, .Pair(p) => p.left.id == id || p.right.id == id, .Group(_) => false } }
 
 @derive(Eq)
 pub struct GroupRow { pub id: u64, pub title: str, pub folded: bool = false }
@@ -121,6 +144,8 @@ pub struct NewTabView {
     /// What is typed in the address line.
     pub typed: str = ""
     pub recent: Vec<Recent>
+    /// The page the tab goes to is already under this one, with nothing to show yet.
+    pub over_page: bool = false
 }
 
 @derive(Eq)
@@ -182,8 +207,6 @@ pub enum MenuKind { Profile, Context }
 @derive(Eq)
 pub enum MenuItem {
     Entry { id: u64, label: str, keys: str, enabled: bool, checked: bool }
-    /// `value` goes from 0 to 100, with a mark at `BLOOD`.
-    Slider { id: u64, label: str, value: u8 }
     Line
 }
 
@@ -197,7 +220,19 @@ pub struct Art {
     /// picture is missing, the rows get its room.
     pub abbey_dark: ui.ImageId = ui.ImageId.none()
     pub abbey_light: ui.ImageId = ui.ImageId.none()
+    /// The engraving `SMALL_W` wide for the theme cards: dark, light, and dark with light at the right of a slant.
+    pub small_dark: ui.ImageId = ui.ImageId.none()
+    pub small_light: ui.ImageId = ui.ImageId.none()
+    pub small_both: ui.ImageId = ui.ImageId.none()
+    /// The person's own picture, and its width and height in pixels.
+    pub picture: ui.ImageId = ui.ImageId.none()
+    pub picture_size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    /// A copy of it at most 460 wide, for the small picture in the settings. Without one that shrinks the whole picture.
+    pub picture_small: ui.ImageId = ui.ImageId.none()
 }
+
+/// How wide the engraving is on a theme card.
+pub const SMALL_W: f32 = 236.0
 
 /// The face slots the window's font is registered in with `Window.font`.
 pub const FACE: u8 = 16
@@ -212,7 +247,7 @@ pub enum Act {
     Reload
     Stop
     OpenProfiles
-    /// The gear, which opens `theme_menu`.
+    /// The gear, which opens the settings page.
     OpenSettings
     EditAddress
     PickPin { id: u64 }
@@ -234,24 +269,56 @@ pub enum Act {
     /// The wheel turned over the list, whether or not it is long enough to scroll.
     Scroll { by: f32 }
     Type { text: str }
+    /// A press in the address line, which puts the keyboard there.
+    EditHome
+    /// Escape in the address line.
+    LeaveHome
     /// Enter in the address line.
     Go { mods: ui.Mods }
     PickRecent { id: u64 }
     PickMenu { id: u64 }
-    /// The blood slider was pressed or dragged to this place, from 0 to 100. `LetBloodGo` always follows.
-    SlideBlood { to: u8 }
-    LetBloodGo
-    /// Left, Right, Home or End while the blood slider itself has the keyboard.
-    StepBlood { key: ui.KeyIn }
+    /// The person picked this value for a setting: a card, a row or a switch.
+    PickSetting { id: str, value: str }
+    /// A setting's slider was pressed or dragged to this value. `LetSettingGo` always follows.
+    SlideSetting { id: str, to: u32 }
+    LetSettingGo
+    /// Left, Right, Home or End while a setting's slider has the keyboard.
+    StepSetting { id: str, key: ui.KeyIn }
+    /// A setting's button.
+    PressSetting { id: str }
     CloseMenu
+    PickSection { section: Section }
+    /// The wheel turned over the settings page, or a key scrolls it.
+    ScrollSettings { by: f32 }
+    /// The keyboard came to a control of the settings page that lies between these two heights of it.
+    ShowSetting { top: f32, foot: f32 }
+    /// Goes back to the list of sections, at the settings page's top.
+    ToSections
     /// The pointer came to the window's edge with the sidebar hidden, or left the sidebar that is out over the page.
     /// It can come more than once. Peek once the pointer has been there for `PEEK_REST_MS`.
     AtEdge { on: bool }
+    /// The header of a pane was clicked.
+    EnterPane { id: u64 }
+    /// The split button in a pane's header, or a right click there.
+    AskPaneMenu { id: u64, x: f32, y: f32 }
+    /// The button went down on the gap between the panes. `LetSplitGo` always follows.
+    TakeSplit
+    /// The gap is being dragged, with the pointer here. `share_at` says what that makes of the panes.
+    DragSplit { x: f32 }
+    LetSplitGo
+    /// A double click on the gap makes the panes as wide as each other.
+    EvenSplit
     EditCommand { edit: Edit }
     /// Up, Down, Tab or Enter in the command bar.
     CommandKey { key: ui.KeyIn, mods: ui.Mods }
     PickFound { row: u64 }
     CloseCommand
+    EditFind { edit: Edit }
+    /// A press on the search's text while the page has the keyboard.
+    TakeFind
+    FindNext
+    FindPrevious
+    CloseFind
     /// A press on the title bar, which moves the window if it turns into a drag. `LetGo` follows.
     MoveWindow
     LetGo
@@ -264,7 +331,7 @@ pub enum Act {
     Settle
 }
 
-/// A change to the command bar's text, for `TextField.apply_change`.
+/// A change to a field's text, for `TextField.apply_change`.
 pub struct Edit { pub change: ui.FieldChange }
 
 impl std.Eq for Edit {

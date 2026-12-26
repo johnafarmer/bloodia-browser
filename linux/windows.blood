@@ -15,10 +15,11 @@ struct Win {
     watch: u64 = 0
     /// Whether the engine and the browser know the window.
     announced: bool = false
-    /// Where the page goes and what covers it.
+    /// Where a page goes that has no place of its own, and what covers the pages.
     frame: Option<app.PageFrame> = .None
     covers: Vec<app.PageFrame> = []
-    shown: Option<app.PageId> = .None
+    /// The pages on the screen: one, or two side by side.
+    shown: Vec<app.PageId> = []
     waiting: Option<KeyWait> = .None
     /// Pages to hide once the window shows something else in their place.
     retiring: Vec<Retiring> = []
@@ -36,7 +37,7 @@ struct Retiring { page: app.PageId, close: bool = false }
 
 /// What a call to the engine needs to know of a window.
 @derive(Copy)
-struct WinInfo { parent: u64, host: u64, announced: bool, shown: Option<app.PageId>, waiting: bool = false, closing: Option<app.PageId> = .None }
+struct WinInfo { parent: u64, host: u64, announced: bool, waiting: bool = false, closing: Option<app.PageId> = .None }
 
 fn App.window_index(a: App, window: app.WindowId) -> Option<u64> { a.windows.find_index { w => w.id == window } }
 
@@ -47,7 +48,7 @@ fn window_of(handle: u64, window: app.WindowId) -> Option<WinInfo> {
         if a.window_index(window) is .Some(i) {
             let w: view Win = a.windows[i]
             let closing: Option<app.PageId> = if w.waiting is .Some(c) { c.closing } else { .None }
-            .Some(WinInfo { parent: w.parent, host: w.window.host_handle(), announced: w.announced, shown: w.shown, waiting: w.waiting.is_some(), closing })
+            .Some(WinInfo { parent: w.parent, host: w.window.host_handle(), announced: w.announced, waiting: w.waiting.is_some(), closing })
         } else { .None }
     }
 }
@@ -120,10 +121,12 @@ fn read_inputs(handle: u64, window: app.WindowId) -> bool needs { Live } {
         return false
     }
     let seen: Vec<app.Event> = []
-    let more = a.windows[w].announced && a.windows[w].inputs(mut a.browser, a.display == 0, mut seen)
+    let repeats: u64 = 0
+    let more = a.windows[w].announced && a.windows[w].inputs(mut a.browser, a.display == 0, mut seen, mut repeats)
     let moving = more && a.browser.keyboard_pending(window, a.windows[w].shown)
     std.hot.box_put<App>(handle, move a)
     if moving { begin_switch(handle, window) }
+    if repeats > 0 { repeat_typed(handle, window, repeats) }
     flush(handle)
     if !seen.is_empty() { handle_events(handle, move seen) }
     more
@@ -136,7 +139,7 @@ fn pointer_left(window: app.WindowId, e: ui.engine.HostEvent) -> Option<app.Even
     .Some(.Message { window, msg: .Did { act: .AtEdge { on: false } } })
 }
 
-fn Win.inputs(mut w: Win, mut b: app.Browser, x11: bool, mut seen: Vec<app.Event>) -> bool needs { ui.WindowHost, ui.NativeWindowHost } {
+fn Win.inputs(mut w: Win, mut b: app.Browser, x11: bool, mut seen: Vec<app.Event>, mut repeats: u64) -> bool needs { ui.WindowHost, ui.NativeWindowHost } {
     let window = w.id
     let art = w.art
     let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
@@ -154,9 +157,10 @@ fn Win.inputs(mut w: Win, mut b: app.Browser, x11: bool, mut seen: Vec<app.Event
         if pointer_left(window, e) is .Some(event) { seen.push(event) }
         if e.kind == ui.engine.EV_RESIZE { seen.push(.WindowResized { window, width: e.a.to_f32() / 16.0, height: e.b.to_f32() / 16.0 }) }
         if x11 {
-            w.x11.input(host, window, e, mut seen)
+            w.x11.input(host, window, e, b, mut seen)
             if e.kind == ui.engine.EV_TEXT && w.waiting.is_some() && b.keyboard_page(window).is_some() { w.hold(.Text { code: e.b.to_u32() }) }
         } else if e.kind == ui.engine.EV_FOCUS { seen.push(.WindowFocused { window }) }
+        else if e.mods & ui.engine.MOD_REPEAT != 0 && (e.kind == ui.engine.EV_TEXT || e.kind == ui.engine.EV_KEY) { repeats += 1 }
         if e.kind == ui.engine.EV_QUIT { seen.push(.WindowClosed { window }) }
         count += 1
     }
@@ -181,7 +185,7 @@ priv fn Win.draw(mut w: Win, mut b: app.Browser) -> Drawn needs { ui.WindowHost 
     let window = w.id
     for (address, file) in b.missing_pictures(window) { b.set_picture(window, address, skin.pictures.site_icon(mut w.window, file.view_of())) }
     for image in b.take_unused_pictures(window) { w.window.release_image(image) }
-    b.prepare(window, mut w.scene)
+    b.prepare(window, mut w.scene, ui.WindowHost.now_ns())
     b.measure(window, w.window)
     let art = w.art
     let now = Option.Some(b.view(window))

@@ -24,6 +24,12 @@ pub enum Command {
     SwitchRecentTab { back: bool }
     MoveTabUp
     MoveTabDown
+    /// Opens an empty pane beside the tab.
+    SplitPane
+    NextPane
+    PreviousPane
+    MovePaneLeft
+    MovePaneRight
     TogglePin
     NewTabInGroup
     NewGroupWithTab
@@ -41,9 +47,15 @@ pub enum Command {
     /// Reloads without the cache.
     ForceReload
     Stop
+    /// Searches the page that is showing.
+    FindInPage
+    FindNext
+    FindPrevious
     /// Opens the command bar, on the page's address when there is one.
     OpenCommandBar
     ToggleSidebar
+    /// Has the window fill the whole screen, or puts it back.
+    ToggleFullScreen
     OpenSettings
     Quit
 }
@@ -63,6 +75,7 @@ pub fn shortcut_for(system: System, chord: Chord) -> Option<Shortcut> {
     let (key, shift): (view str, bool) = match chord.key {
         "{" => ("[", true)
         "}" => ("]", true)
+        "+" => ("=", true)
         _ => (chord.key, chord.shift)
     }
     let mods = held(chord.ctrl, CTRL) | held(chord.alt, ALT) | held(shift, SHIFT) | held(chord.cmd, CMD)
@@ -70,7 +83,8 @@ pub fn shortcut_for(system: System, chord: Chord) -> Option<Shortcut> {
         .Linux => listed(LINUX, key, mods)
         .Mac => listed(MAC, key, mods)
     } ?? return .None
-    .Some(Shortcut { command, page_first: command.is_page_first(system) })
+    // On Linux a page types the character of a key with Super held, which nobody wants.
+    .Some(Shortcut { command, page_first: command.is_page_first(system) && !(system == .Linux && chord.cmd) })
 }
 
 /// Every key of a system with its command.
@@ -133,13 +147,15 @@ priv fn numbered(system: System, key: str, mods: u8) -> Option<Command> {
 priv fn Command.is_page_first(c: Command, system: System) -> bool {
     match c {
         .CloseAllTabs | .MoveTabUp | .MoveTabDown | .TogglePin | .NewTabInGroup | .NewGroupWithTab | .CloseGroup => true
+        .SplitPane | .NextPane | .PreviousPane | .MovePaneLeft | .MovePaneRight => true
         .OpenProfileMenu | .Back | .Forward | .Reload | .ForceReload | .Stop => true
+        .FindInPage | .FindNext | .FindPrevious => true
         .SwitchRecentTab { .. } | .ToggleSidebar => system == .Mac
         _ => false
     }
 }
 
-priv const LINUX: [Row; 42] = [
+priv const LINUX: [Row; 51] = [
     Row { mods: CTRL, key: "t", command: .NewTab }
     Row { mods: CTRL, key: "w", command: .CloseTab }
     Row { mods: CTRL | SHIFT, key: "k", command: .CloseAllTabs }
@@ -154,6 +170,11 @@ priv const LINUX: [Row; 42] = [
     Row { mods: CTRL | SHIFT, key: "Tab", command: .SwitchRecentTab { back: true } }
     Row { mods: CTRL | SHIFT, key: "PageUp", command: .MoveTabUp }
     Row { mods: CTRL | SHIFT, key: "PageDown", command: .MoveTabDown }
+    Row { mods: CTRL, key: "\\", command: .SplitPane }
+    Row { mods: CMD | SHIFT, key: "]", command: .NextPane }
+    Row { mods: CMD | SHIFT, key: "[", command: .PreviousPane }
+    Row { mods: ALT | SHIFT, key: "Left", command: .MovePaneLeft }
+    Row { mods: ALT | SHIFT, key: "Right", command: .MovePaneRight }
     Row { mods: CTRL | ALT | SHIFT, key: "d", command: .TogglePin }
     Row { mods: CTRL | ALT, key: "t", command: .NewTabInGroup }
     Row { mods: CTRL | CMD, key: "c", command: .NewTabInGroup }
@@ -174,17 +195,21 @@ priv const LINUX: [Row; 42] = [
     Row { mods: CTRL | SHIFT, key: "r", command: .ForceReload }
     Row { mods: SHIFT, key: "F5", command: .ForceReload }
     Row { mods: CTRL, key: ".", command: .Stop }
+    Row { mods: CTRL, key: "f", command: .FindInPage }
+    Row { mods: CTRL, key: "g", command: .FindNext }
+    Row { mods: CTRL | SHIFT, key: "g", command: .FindPrevious }
     Row { mods: CTRL, key: "l", command: .OpenCommandBar }
     Row { mods: 0, key: "F6", command: .OpenCommandBar }
     Row { mods: ALT, key: "d", command: .OpenCommandBar }
     Row { mods: CTRL, key: "s", command: .ToggleSidebar }
     Row { mods: CTRL | SHIFT, key: "l", command: .ToggleSidebar }
     Row { mods: CTRL | SHIFT, key: "f", command: .ToggleSidebar }
+    Row { mods: 0, key: "F11", command: .ToggleFullScreen }
     Row { mods: CTRL, key: ",", command: .OpenSettings }
     Row { mods: CTRL | SHIFT, key: "q", command: .Quit }
 ]
 
-priv const MAC: [Row; 39] = [
+priv const MAC: [Row; 48] = [
     Row { mods: CMD, key: "t", command: .NewTab }
     Row { mods: CMD, key: "w", command: .CloseTab }
     Row { mods: CMD | SHIFT, key: "k", command: .CloseAllTabs }
@@ -199,6 +224,11 @@ priv const MAC: [Row; 39] = [
     Row { mods: CTRL | SHIFT, key: "Tab", command: .SwitchRecentTab { back: true } }
     Row { mods: CTRL | SHIFT, key: "PageUp", command: .MoveTabUp }
     Row { mods: CTRL | SHIFT, key: "PageDown", command: .MoveTabDown }
+    Row { mods: CTRL | SHIFT, key: "=", command: .SplitPane }
+    Row { mods: CTRL | SHIFT, key: "]", command: .NextPane }
+    Row { mods: CTRL | SHIFT, key: "[", command: .PreviousPane }
+    Row { mods: CTRL | ALT, key: "Left", command: .MovePaneLeft }
+    Row { mods: CTRL | ALT, key: "Right", command: .MovePaneRight }
     Row { mods: CMD | ALT | SHIFT, key: "d", command: .TogglePin }
     Row { mods: CMD | ALT, key: "t", command: .NewTabInGroup }
     Row { mods: CTRL | CMD, key: "c", command: .NewTabInGroup }
@@ -217,11 +247,15 @@ priv const MAC: [Row; 39] = [
     Row { mods: CMD, key: "r", command: .Reload }
     Row { mods: CMD | SHIFT, key: "r", command: .ForceReload }
     Row { mods: CMD, key: ".", command: .Stop }
+    Row { mods: CMD, key: "f", command: .FindInPage }
+    Row { mods: CMD, key: "g", command: .FindNext }
+    Row { mods: CMD | SHIFT, key: "g", command: .FindPrevious }
     Row { mods: CMD, key: "l", command: .OpenCommandBar }
     Row { mods: CTRL, key: "F5", command: .OpenCommandBar }
     Row { mods: CMD, key: "s", command: .ToggleSidebar }
     Row { mods: CMD | SHIFT, key: "l", command: .ToggleSidebar }
     Row { mods: CMD | SHIFT, key: "f", command: .ToggleSidebar }
+    Row { mods: CTRL | CMD, key: "f", command: .ToggleFullScreen }
     Row { mods: CMD, key: ",", command: .OpenSettings }
     Row { mods: CMD, key: "q", command: .Quit }
 ]

@@ -6,6 +6,7 @@ test "news about a page names that page" {
     assert went is .Some(.PageChanged { page: p, change: .Committed { url: "https://a.test/", failed: true } }) && p == page
     let go = event_of(Notice { kind: 5, page: 7, flags: 2 }, "")
     assert go is .Some(.PageChanged { change: .CanGo { back: false, forward: true }, .. })
+    assert event_of(Notice { kind: 21, page: 7, flags: 45 }, "") is .Some(.PageChanged { change: .Progress { percent: 45 }, .. })
     assert event_of(Notice { kind: 8, page: 7 }, "") is .Some(.PageClosed { page: p }) && p == page
 }
 
@@ -17,11 +18,32 @@ test "an offer without a known opener says so" {
 test "a notice nobody knows is left alone" { assert event_of(Notice { kind: 99 }, "x") is .None }
 
 test "a refusal names the page when it is known" {
-    assert event_of(Notice { kind: 18, page: 7, value: 1 }, "") is .Some(.Refused { page: .Some(_), wish: .FullScreen })
+    assert event_of(Notice { kind: 18, page: 7, value: 1 }, "") is .Some(.Refused { page: .Some(_), wish: .Extension })
     assert event_of(Notice { kind: 18, value: 0 }, "") is .Some(.Refused { page: .None, wish: .Download })
 }
 
 test "the system's look comes as two bits" {
     assert event_of(Notice { kind: 19, flags: 1 }, "") is .Some(.SystemLook { light: true, less_motion: false })
     assert event_of(Notice { kind: 19, flags: 2 }, "") is .Some(.SystemLook { light: false, less_motion: true })
+}
+
+test "a page and a window that fill the screen are told apart" {
+    assert event_of(Notice { kind: 22, page: 7, flags: 1 }, "") is .Some(.PageFilled { page: p, on: true }) && p == (app.PageId { n: 7 })
+    assert event_of(Notice { kind: 23, window: 3 }, "") is .Some(.WindowFilled { window: w, on: false }) && w == (app.WindowId { n: 3 })
+}
+
+test "a search's counts come with their page" {
+    assert event_of(Notice { kind: 24, page: 7, value: 17, flags: 3, window: 1 }, "") is .Some(.Found { page: p, count: 17, active: 3, done: true }) && p == (app.PageId { n: 7 })
+}
+
+test "a picked file comes with its path, and a picker called off with none" {
+    assert event_of(Notice { kind: 30, window: 3, flags: 1 }, "/p/a.png") is .Some(.FilePicked { window: w, kind: .Image, path: .Some("/p/a.png") }) && w.n == 3
+    assert event_of(Notice { kind: 30, window: 3, flags: 1, value: 1 }, "/p") is .Some(.FilePicked { kind: .Folder, path: .Some("/p"), .. })
+    assert event_of(Notice { kind: 30, window: 3 }, "") is .Some(.FilePicked { kind: .Image, path: .None, .. })
+}
+
+test "how a page came is one of the engine's words, and any other is not known" {
+    for (flags, link) in [(1u32, app.Link.Secure), (2, .Mixed), (3, .Open), (4, .BadCertificate), (0, .Unknown), (9, .Unknown)] {
+        assert event_of(Notice { kind: 34, page: 7, flags }, "https://a.test/") is .Some(.PageChanged { change: .Linked { link: l, url }, .. }) && l == link && url == "https://a.test/"
+    }
 }

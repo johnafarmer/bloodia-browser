@@ -4,13 +4,13 @@ priv const PAGE: str = "https://github.com/"
 
 fn listing() -> Suggestions {
     Suggestions {
-        rows: [.Page { title: "GitHub", url: PAGE }, .Search { text: "gith", url: search_url("gith") }, .Tab { id: 5, title: "Gith", url: "https://gith.test/" }]
+        rows: [.Page { title: "GitHub", url: PAGE }, .Search { text: "gith", url: search_url("gith", .Google) }, .Tab { id: 5, title: "Gith", url: "https://gith.test/" }]
         completion: "ub.com"
     }
 }
 
 fn pressed(system: System, keys: str, typed: str, selected: u64) -> Option<BarStep> {
-    bar_key(system, chord(keys), typed, listing(), selected)
+    bar_key(system, chord(keys), typed, listing(), selected, .Google)
 }
 
 fn open(url: str, place: Place) -> Option<BarStep> { .Some(.Open { url: url.clone(), place }) }
@@ -31,7 +31,7 @@ test "tab takes the completion, then the selected address, then the next row" {
 
 test "enter takes the selected row" {
     assert pressed(.Linux, "Enter", "gith", 0) == open(PAGE, .Here)
-    assert pressed(.Mac, "Enter", "gith", 1) == open(search_url("gith"), .Here)
+    assert pressed(.Mac, "Enter", "gith", 1) == open(search_url("gith", .Google), .Here)
     assert pressed(.Mac, "Enter", "gith", 2) == .Some(BarStep.SwitchTo { tab: 5 })
 }
 
@@ -42,9 +42,11 @@ test "enter with a modifier opens elsewhere, by each system's keys" {
         assert pressed(system, "shift+Enter", "gith", 0) == open(PAGE, .NewWindow)
         assert pressed(system, "ctrl+Enter", "gith", 0) == open("https://www.gith.com", .Here)
         assert pressed(system, "ctrl+shift+Enter", "gith", 0) == open("https://www.gith.com", .NewWindow)
-        assert pressed(system, "cmd+shift+Enter", "github.com", 0) == open(search_url("github.com"), .Here)
+        assert pressed(system, "cmd+shift+Enter", "github.com", 0) == open(search_url("github.com", .Google), .Here)
     }
-    assert pressed(.Mac, "alt+Enter", "gith", 0) == .None
+    assert pressed(.Mac, "alt+Enter", "gith", 0) == open(PAGE, .Beside)
+    assert pressed(.Linux, "alt+shift+Enter", "gith", 0) == open(PAGE, .Beside)
+    assert pressed(.Mac, "alt+shift+Enter", "gith", 0) == .None
     assert pressed(.Linux, "cmd+Enter", "gith", 0) == .None
 }
 
@@ -54,11 +56,11 @@ test "only a plain word becomes a site" {
 
 test "an open tab that is not a web page is only ever switched to" {
     let listed = Suggestions { rows: [.Tab { id: 1, title: "x", url: "data:text/html,x" }], completion: "" }
-    assert bar_key(.Linux, chord("alt+Enter"), "x", listed, 0) == .Some(BarStep.SwitchTo { tab: 1 })
+    assert bar_key(.Linux, chord("alt+Enter"), "x", listed, 0, .Google) == .Some(BarStep.SwitchTo { tab: 1 })
 }
 
 test "an empty list stays, and other keys go to the text field" {
     let none = Suggestions { rows: [], completion: "" }
-    for keys in ["Up", "Down", "Tab", "Enter", "alt+Enter"] { assert bar_key(.Linux, chord(keys), "", none, 0) == .Some(BarStep.Stay) }
+    for keys in ["Up", "Down", "Tab", "Enter", "alt+Enter"] { assert bar_key(.Linux, chord(keys), "", none, 0, .Google) == .Some(BarStep.Stay) }
     for keys in ["a", "Left", "shift+Up", "ctrl+Down", "alt+Tab", "Escape"] { assert pressed(.Linux, keys, "gith", 0) == .None }
 }

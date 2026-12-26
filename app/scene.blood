@@ -8,10 +8,16 @@ pub fn draw(b: Browser, window: WindowId, art: skin.Art, mut v: ui.View<skin.Act
 /// of the engine with `take_ops` once those return.
 pub fn on_message(mut b: Browser, window: WindowId, move act: skin.Act, move cmds: ui.Cmds<skin.Act>) -> ui.Cmds<skin.Act> {
     // A press put the scene's keyboard on what was pressed.
+    let slid = act is .LetSettingGo
+    let picked = act is .PickSection { .. }
     let pressed = returns_keyboard(act)
     b.act(window, .Did { act: move act })
     let .Some(s) = b.screen(window) else { return move cmds }
     let hold = b.hold(s)
+    // The slider on the settings page keeps the keyboard, so the arrow keys go on from the pointer.
+    if slid && hold is .Settings { .. } { pressed = false }
+    // Choosing a section leaves the keyboard on it.
+    if picked { b.screens[s].chrome.hold = hold }
     if hold != b.screens[s].chrome.hold || pressed {
         b.screens[s].chrome.hold = hold
         cmds.focus(hold.control())
@@ -24,36 +30,44 @@ fn Browser.hold(b: Browser, s: u64) -> Hold {
     let c: view Chrome = b.screens[s].chrome
     if c.bar.open { return .Bar { n: c.bars } }
     if c.menu.is_some() { return .Menu }
-    if b.screens[s].shown.is_none() && c.home.tab is .Some(tab) { return .Home { tab } }
+    if c.finding { return .Find }
+    if c.home.tab is .Some(tab) && (if b.leaves_home(s) { c.home.editing } else { b.screens[s].shown.is_none() }) { return .Home { tab } }
+    if b.on_settings(s) is .Some(tab) { return .Settings { tab, section: c.section } }
     .Nowhere
 }
 
 priv fn Hold.control(s: Hold) -> ui.Id {
-    match s { .Bar { .. } => skin.command_field(), .Home { .. } => skin.address_field(), .Menu | .Nowhere => ui.Id.none() }
+    match s { .Bar { .. } => skin.command_field(), .Find => skin.find_field(), .Home { .. } => skin.address_field(), .Settings { section, .. } => skin.settings_section(section), .Menu | .Nowhere => ui.Id.none() }
 }
 
 /// Takes an event from outside the scene that belongs to a window, given that window's own scene. An event about a page or
 /// the whole app goes to `Browser.on`. Afterwards compare `Browser.view` of each window with what it last drew, and have
-/// the scene draw again when it changed.
-pub fn Browser.on_event(mut b: Browser, mut scene: ui.Scene<skin.Act>, event: Event) -> Vec<EngineOp> {
+/// the scene draw again when it changed. `now_ns` is the window host's time.
+pub fn Browser.on_event(mut b: Browser, mut scene: ui.Scene<skin.Act>, event: Event, now_ns: u64) -> Vec<EngineOp> {
     let window = event.window()
     b.handle(event)
-    if window is .Some(w) { b.prepare(w, mut scene) }
+    if window is .Some(w) { b.prepare(w, mut scene, now_ns) }
     b.take_ops()
 }
 
 /// Puts the scene's keyboard where it belongs and sets how much it moves. Call it for each window before it is drawn: an
 /// event about a page can change either. Then `take_ops`.
-pub fn Browser.prepare(mut b: Browser, window: WindowId, mut scene: ui.Scene<skin.Act>) {
+pub fn Browser.prepare(mut b: Browser, window: WindowId, mut scene: ui.Scene<skin.Act>, now_ns: u64) {
     let .Some(s) = b.screen(window) else { return }
+    let none = skin.Art {}
+    // The scene knows the time only from its own events and from its frames while something moves. What starts to move for any
+    // other reason must not start back then.
+    if now_ns > scene.now_ns && !scene.wants_frame_now() {
+        scene.input_with(mut b, .Tick { now_ns }, { b, mut v => draw(b, window, none, mut v) }, { mut b, move act, move cmds => on_message(mut b, window, move act, move cmds) })
+    }
     scene.prefer(if b.less_motion { .Instant } else { .Full })
     if b.hold(s) == b.screens[s].chrome.hold { return }
-    let none = skin.Art {}
     ui.dispatch_with(mut scene, mut b, .Settle, { b, mut v => draw(b, window, none, mut v) }, { mut b, move act, move cmds => on_message(mut b, window, move act, move cmds) })
 }
 
-/// Measures the command bar's text after a change, so that a click lands between the right letters. Call it before drawing.
+/// Measures the text of the command bar and of the search after a change, so that a click lands between the right letters. Call it before drawing.
 pub fn Browser.measure(mut b: Browser, window: WindowId, sh: ui.Window) needs { ui.WindowHost } {
     let .Some(s) = b.screen(window) else { return }
     if b.screens[s].chrome.bar.open { skin.measure_typed(mut b.screens[s].chrome.bar.field, sh) }
+    if b.screens[s].chrome.finding { if b.searched(window) is .Some(p) { skin.measure_find(mut b.pages[p].find.field, sh) } }
 }

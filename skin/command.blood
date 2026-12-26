@@ -14,7 +14,7 @@ pub fn measure_typed(mut f: ui.TextField, sh: ui.Window) needs { ui.WindowHost }
 fn command(mut v: ui.View<Act>, win: WindowView, c: CommandView, look: Look) {
     let left = ui.clamp01(v.spring("command-left", if c.closing { 0.0 } else { 1.0 }, LEAVE))
     // A page that cannot be tinted cannot show a fade either.
-    if c.closing && (left <= 0.0 || (win.body is .Page && !win.tints_page)) { return }
+    if c.closing && (left <= 0.0 || (win.has_pages() && !win.tints_page)) { return }
     let p = look.p
     let abbey = !(if look.light < 0.5 { look.art.abbey_dark } else { look.art.abbey_light }).is_none()
     let shape = command_shape(win.frame, look.w, look.h, win.page_side(), c.rows.len(), c.selected, abbey)
@@ -31,7 +31,7 @@ fn command(mut v: ui.View<Act>, win: WindowView, c: CommandView, look: Look) {
             place(mut v, "away", all, ui.StyleId.none()) { mut _v => }
             closes_outside(mut v, at, .CloseCommand)
         }
-        let on_page = win.body is .Page && !win.tints_page
+        let on_page = win.has_pages() && !win.tints_page
         if on_page { fill(mut v, "matte", matted(at), p.chrome) }
         let shadow: f32 = if on_page { 0.0 } else { 0.7 }
         let panel = v.style(ui.Style {
@@ -48,14 +48,15 @@ fn command(mut v: ui.View<Act>, win: WindowView, c: CommandView, look: Look) {
 
 /// Our own paint and the page are dimmed apart: they blend differently, and some pages cannot be dimmed.
 priv fn dim(mut v: ui.View<Act>, win: WindowView, look: Look) {
-    if !(win.body is .Page) {
+    if !win.has_pages() {
         fill(mut v, "dim", ui.Rect.new(0.0, 0.0, look.w, look.h), scrim(false))
         return
     }
     let page = page_area(win.frame, look.w, look.h, win.page_side())
     fill(mut v, "dim-top", ui.Rect.new(0.0, 0.0, look.w, page.y), scrim(false))
     fill(mut v, "dim-side", ui.Rect.new(0.0, page.y, page.x, page.h), scrim(false))
-    if win.tints_page { fill(mut v, "dim-page", page, scrim(true)) }
+    if win.body is .Pair(pair) { dim_panes(mut v, pair, page, win.tints_page) }
+    else if win.tints_page { fill(mut v, "dim-page", page, scrim(true)) }
 }
 
 priv fn panel_parts(mut v: ui.View<Act>, c: CommandView, shape: CommandShape, look: Look) {
@@ -71,7 +72,7 @@ priv fn panel_parts(mut v: ui.View<Act>, c: CommandView, shape: CommandShape, lo
     if !c.naming { icon(mut v, "search", icons.SEARCH, ui.Rect.new(FRAME_W + 20.0, FRAME_W + 26.0, 18.0, 18.0), p.second) }
     input(mut v, c, ui.Rect.new(FRAME_W + left, FRAME_W, shape.list - left - 16.0, INPUT_H), look)
     if shape.count == 0 { return }
-    trim(mut v, ui.Rect.new(FRAME_W + 20.0, FRAME_W + INPUT_H, shape.list - 40.0, TRIM_H), look)
+    trim(mut v, ui.Rect.new(FRAME_W + 20.0, FRAME_W + INPUT_H, shape.list - 40.0, TRIM_H), p.overlay, look)
     // The rows lie on the bar's color, not the window's.
     let on = Look { p: Palette { chrome: p.overlay, hover: p.pressed, ..p }, ..look }
     for k in 0..shape.count {
@@ -94,21 +95,27 @@ priv fn input(mut v: ui.View<Act>, c: CommandView, at: ui.Rect, look: Look) {
         return
     }
     let air = (at.h - TYPED * 1.25) / 2.0
-    let style = v.style(ui.Style {
-        font: ui.Font.sized(TYPED, FACE)
-        bg: .Some(ui.Color.clear())
-        hover_bg: .Some(ui.Color.clear())
-        pressed_bg: .Some(ui.Color.clear())
-        color: .Some(if c.field.value.is_empty() { p.quiet } else { p.bright })
-        caret_ink: .Some(p.caret)
-        pad: ui.Insets { left: TYPED_PAD, top: air, right: TYPED_PAD, bottom: air }
-    })
+    let style = field_style(mut v, TYPED, ui.Insets { left: TYPED_PAD, top: air, right: TYPED_PAD, bottom: air }, c.field.value.is_empty(), look)
     place(mut v, "typed", at, ui.StyleId.none()) { mut v =>
         let spec = ui.FieldSpec { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style }
         v.text_field("field", c.hint, c.field, spec) { move change => .EditCommand { edit: Edit { change: move change } } }
         v.on_input() { move e => command_key(e) }
-        if look.focused { chosen(mut v, c.field, ui.Rect.new(TYPED_PAD, air, at.w - TYPED_PAD * 2.0, TYPED * 1.25), look) }
+        if look.focused { chosen(mut v, c.field, TYPED, ui.Rect.new(TYPED_PAD, air, at.w - TYPED_PAD * 2.0, TYPED * 1.25), TYPED_PAD, look) }
     }
+}
+
+/// A field on a panel: its text alone, with no box of its own. `pad` makes its line 1.25 times the text.
+fn field_style(mut v: ui.View<Act>, size: f32, pad: ui.Insets, empty: bool, look: Look) -> ui.StyleId {
+    let p = look.p
+    v.style(ui.Style {
+        font: ui.Font.sized(size, FACE)
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.clear())
+        pressed_bg: .Some(ui.Color.clear())
+        color: .Some(if empty { p.quiet } else { p.bright })
+        caret_ink: .Some(p.caret)
+        pad
+    })
 }
 
 priv fn command_key(e: ui.InputEvent) -> ui.Reply<Act> {
@@ -121,13 +128,13 @@ priv fn command_key(e: ui.InputEvent) -> ui.Reply<Act> {
 }
 
 /// The text while a part of it is selected, in our colors. `ui` marks a selection in a blue of its own, and this covers
-/// all of what it draws, the cursor too.
-priv fn chosen(mut v: ui.View<Act>, f: ui.TextField, at: ui.Rect, look: Look) {
+/// all of what it draws, the cursor too. `pad` is the field's own space at each side of `at`.
+fn chosen(mut v: ui.View<Act>, f: ui.TextField, size: f32, at: ui.Rect, pad: f32, look: Look) {
     let lo = f.selection.start()
     let hi = f.selection.end()
     if lo == hi || hi > f.value.len() { return }
     let p = look.p
-    let font = ui.Font.sized(TYPED, FACE)
+    let font = ui.Font.sized(size, FACE)
     let line = v.measure_text(f.value, font)
     let from = v.measure_text(f.value[0..lo], font)
     let to = v.measure_text(f.value[0..hi], font)
@@ -136,7 +143,7 @@ priv fn chosen(mut v: ui.View<Act>, f: ui.TextField, at: ui.Rect, look: Look) {
     let style = v.style(ui.Style { font, color: .Some(p.bright) })
     let clip = v.style(ui.Style { clip_children: true })
     // `ui` paints into the space beside the text too.
-    fill(mut v, "blank", ui.Rect.new(at.x - TYPED_PAD, at.y, at.w + TYPED_PAD * 2.0, at.h), p.overlay)
+    fill(mut v, "blank", ui.Rect.new(at.x - pad, at.y, at.w + pad * 2.0, at.h), p.overlay)
     place(mut v, "chosen", at, clip) { mut v =>
         fill(mut v, "band", ui.Rect.new(from - moved, 0.0, to - from, at.h), p.edge)
         place(mut v, "line", ui.Rect.new(-moved, 0.0, ENDLESS, at.h), ui.StyleId.none()) { mut v =>
@@ -148,9 +155,10 @@ priv fn chosen(mut v: ui.View<Act>, f: ui.TextField, at: ui.Rect, look: Look) {
 }
 
 /// The line of small diamonds under the input.
-priv fn trim(mut v: ui.View<Act>, at: ui.Rect, look: Look) {
+/// The row of diamonds, over `under`.
+fn trim(mut v: ui.View<Act>, at: ui.Rect, under: ui.Color, look: Look) {
     let p = look.p
-    let ink = p.trim.with_alpha(1.0 - cover_alpha(p.overlay, p.trim, 1.0 - mix(0.5, 0.8, look.light)))
+    let ink = p.trim.with_alpha(1.0 - cover_alpha(under, p.trim, 1.0 - mix(0.5, 0.8, look.light)))
     sketch(mut v, "trim", at) { mut c =>
         let n = trim_tiles(at.w)
         let wide = at.w / n.to_f32()

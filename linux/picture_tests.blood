@@ -1,0 +1,54 @@
+/// The person's own picture in the app: kept on another thread, then given to the windows.
+namespace linux
+
+fn await_picture(handle: u64) needs { Live, engine.fake.Fake } {
+    let until = steady_ms() + 10000
+    while std.hot.with_box<App, bool>(handle, { a => a.work.is_some() }) && steady_ms() < until { engine.fake.Fake.make_readable() }
+}
+
+fn pictures(handle: u64) -> u64 { std.hot.with_box<App, u64>(handle) { a => a.browser.picture } }
+
+fn pick(handle: u64, path: str) needs { Live } {
+    let id = first_window(handle)
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.browser.ask_picture(id) }
+    flush(handle)
+    // The test is the picker, so the one that opened is put away.
+    let _ = put_picker_away(handle)
+    handle_events(handle, [app.Event.FilePicked { window: id, kind: .Image, path: .Some(path.clone()) }])
+}
+
+test "a picked picture is kept, a bad one is told of, and the app can end in the middle of one" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, Desktop, Env } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia")?
+        defer dir.close_quiet()
+        let root = dir.join("root")?
+        use_bus("unix:path=${dir.join("none")?}")?
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.root = .Some(root.clone()) }
+        let dots: Vec<u8> = [200u8 for _ in 0..64]
+        std.sys.Fs.write(dir.join("a.png")?, image.png_encode(image.Image { w: 4, h: 4, pixels: dots })?)?
+
+        pick(handle, dir.join("a.png")?)
+        // The window's thread is back before the picture is, and hears of it later.
+        assert pictures(handle) == 0
+        await_picture(handle)
+        assert pictures(handle) == 1 && store.has_picture(root)
+        assert line_of(handle) == ""
+
+        pick(handle, dir.join("missing.png")?)
+        await_picture(handle)
+        assert pictures(handle) == 1
+        assert line_of(handle) == "Bloodia can't read that picture"
+
+        // A folder stands where the copy is written.
+        std.sys.Fs.make_dir_all(std.path.join(root, "state/picture.new/x"))?
+        pick(handle, dir.join("a.png")?)
+        await_picture(handle)
+        assert pictures(handle) == 1
+        assert line_of(handle) == "Bloodia can't save that picture"
+
+        pick(handle, dir.join("a.png")?)
+        close_app(handle)
+        assert store.has_picture(root)
+    } }
+}

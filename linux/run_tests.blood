@@ -94,7 +94,7 @@ test "the app opens its page in a real window, asks to quit when closed and take
 
         tell(handle, .Do { command: .NewWindow })
         assert window_ids(handle).len() == 2
-        let second = window_of(handle, window_ids(handle)[1]) ?? WinInfo { parent: 0, host: 0, announced: false, shown: .None }
+        let second = window_of(handle, window_ids(handle)[1]) ?? WinInfo { parent: 0, host: 0, announced: false }
         assert engine.fake.Fake.log().to_str()?.contains("attach 48 2 ${second.parent}\n")
         assert second.announced
         let watches = std.hot.with_box<App, Vec<u64>>(handle) { a => [w.watch for w in a.windows] }
@@ -127,8 +127,9 @@ test "on X11 a page is opened, shown and focused, and the next one is shown befo
         tell(handle, .Go { address: "https://2.test/" })
         let two = key_at(handle, 1)
         assert asked() == ["tab.create $two", "tab.show on $two", "tab.call focus $two"]
+        // The second page has no address yet, so the new tab page still covered it. The first is shown free of that.
         tell(handle, .Do { command: .SelectTab { index: 0 } })
-        assert asked() == ["tab.show on $one", "tab.call focus $one", "tab.show off $two"]
+        assert asked() == ["tab.show on $one", "tab.call focus $one", "tab.show off $two", "tab.show on $one"]
         for (msg, method) in [(app.Command.Back, "goBack"), (app.Command.Forward, "goForward"), (app.Command.Stop, "stopLoading"), (app.Command.ForceReload, "forceReload")] {
             tell(handle, .Do { command: msg })
             assert asked() == ["tab.call $method $one"]
@@ -168,7 +169,7 @@ test "what the engine reports inside a call waits for the next turn" {
         tell(handle, .Do { command: .CloseTab })
         assert asked() == ["tab.op executeChromeCommand $two"]
         let _ = engine.fake.Fake.turn()
-        assert asked() == ["tab.show on $one", "tab.call focus $one"]
+        assert asked() == ["tab.show on $one", "tab.call focus $one", "tab.show on $one"]
         assert rows(handle) == 1
         close_app(handle)
     } }
@@ -233,14 +234,25 @@ test "a page the engine will not open leaves a failed tab and no page behind" {
     } }
 }
 
-test "full screen, a download, an extension and an offer from nowhere are each refused" {
+test "a page's full screen gives it the whole window until a new tab is opened" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let one = key_at(handle, 0)
+        engine.fake.Fake.clear()
+        emit_tab(one, "fullscreen", "{\"fullscreen\":true}")
+        assert engine.fake.Fake.log().to_str()?.contains("\"unit\":\"px\",\"x\":0.0,\"y\":0.0,")
+        tell(handle, .Do { command: .NewTab })
+        assert engine.fake.Fake.log().to_str()?.contains("tab.op {\"key\":\"$one\",\"op\":\"exitFullscreen\"} 42\n")
+        close_app(handle)
+    } }
+}
+
+test "a download, an extension and an offer from nowhere are each refused" {
     provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
         let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
         let one = key_at(handle, 0)
         assert engine.fake.Fake.log().to_str()?.contains("ac_downloads_list {} \n")
         engine.fake.Fake.clear()
-        emit_tab(one, "fullscreen", "{\"fullscreen\":true}")
-        emit_tab(one, "fullscreen", "{\"fullscreen\":false}")
         engine.fake.Fake.emit(c"engine", c"{\"topic\":\"downloads.changed\",\"payload\":{\"profile\":\"work\",\"download\":{\"id\":\"d1\",\"state\":\"downloading\"}}}")
         engine.fake.Fake.emit(c"engine", c"{\"topic\":\"downloads.changed\",\"payload\":{\"profile\":\"work\",\"download\":{\"id\":\"d1\",\"state\":\"cancelled\"}}}")
         engine.fake.Fake.emit(c"bridge", c"{\"event\":\"extensionInstallPrompt\",\"profile\":\"\",\"prompt\":{\"requestId\":\"install1\"}}")
@@ -253,7 +265,6 @@ test "full screen, a download, an extension and an offer from nowhere are each r
         assert std.hot.with_box<App, str>(handle) { a => a.browser.view(a.windows[0].id).notice } == "Bloodia can't download files yet"
         let lines = [l.clone() for l in engine.fake.Fake.log().to_str()?.lines() if !l.starts_with("tab.show")]
         assert lines == [
-            "tab.op {\"key\":\"$one\",\"op\":\"exitFullscreen\"} 42"
             "ac_downloads_command {\"id\":\"d1\",\"command\":\"cancel\"} work"
             "engine.op {\"op\":\"resolveExtensionInstall\",\"requestId\":\"install1\",\"accepted\":false} 0"
             "tab.discard {\"adopt\":\"offer:3\"} 0"
@@ -309,7 +320,7 @@ test "the page keeps its editing keys, while a shortcut is answered before showi
         let old = covers(handle)
         handle_events(handle, [app.Event.WindowResized { window: first_window(handle), width: 700.0, height: 400.0 }])
         let new = covers(handle)
-        handle_events(handle, [app.Event.PagePressed { window: first_window(handle) }])
+        handle_events(handle, [app.Event.PagePressed { window: first_window(handle), page: .None }])
         assert !std.hot.with_box<App, bool>(handle) { a => a.windows[0].x11.controls }
         let lines = engine.fake.Fake.log().to_str()?.lines()
         let now = app.page_frame(700.0, 400.0)
@@ -383,6 +394,31 @@ test "a sidebar that slid out at the edge goes when the pointer jumps into the p
         assert pointer_left(first_window(handle), at) is .None
         if pointer_left(first_window(handle), ui.engine.HostEvent { a: -16, b: -16, ..at }) is .Some(gone) { handle_events(handle, [gone]) }
         assert !std.hot.with_box<App, bool>(handle) { a => a.browser.screens[0].chrome.peek }
+        close_app(handle)
+    } }
+}
+
+test "how a page came is one of the engine's words, and any other is not known" {
+    for (level, link) in [("secure", app.Link.Secure), ("mixed", .Mixed), ("insecure", .Open), ("certificateError", .BadCertificate), ("safer", .Unknown), ("", .Unknown)] { assert link_of(level) == link }
+}
+
+test "the engine's word on a page that is not there yet does not close the lock of the one that is" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let one = key_at(handle, 0)
+        for (name, data, host, lock) in [
+            ("navigation", "{\"committedUrl\":\"https://1.test/\",\"documentCount\":4}", "1.test", skin.Safety.Local)
+            ("security", "{\"level\":\"certificateError\",\"url\":\"https://bad.test/\"}", "1.test", skin.Safety.Local)
+            ("navigation", "{\"committedUrl\":\"https://bad.test/\",\"documentCount\":5}", "bad.test", .Open)
+            ("security", "{\"level\":\"secure\",\"url\":\"https://good.test/\"}", "bad.test", .Local)
+            ("navigation", "{\"committedUrl\":\"https://good.test/\",\"documentCount\":6}", "good.test", .Secure)
+            // Without an address the word is about no page.
+            ("security", "{\"level\":\"secure\"}", "good.test", .Local)
+        ] {
+            emit_tab(one, name, data)
+            let side = std.hot.with_box<App, skin.SidebarView>(handle) { a => a.browser.view(a.windows[0].id).sidebar }
+            assert side.host == host && side.safety == lock
+        }
         close_app(handle)
     } }
 }

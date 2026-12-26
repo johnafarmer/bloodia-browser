@@ -7,10 +7,14 @@ its own window, drawn by Blood's `ui`, with real web pages in it. Checked on Dec
 |---|---|---|---|
 | Where | Ubuntu 24.04, Xfwm4, software graphics | Sway and labwc, no screen, software graphics | macOS 26 virtual machine |
 | Tabs, windows, profiles, kept session | Works | Works | Works |
+| A page asks for files or a folder, or saves one, with the system's own panel | Works | Works | Works |
+| A video's picture in picture | Works | Works, but it goes behind the window that is clicked | Works |
+| A file dropped on a page | Does not arrive | Works | Works |
 | Panels over the page: command bar, menus, peeking sidebar | Works. The page behind the command bar is not dimmed | Works | Works |
 | Keyboard shared with the page | Works. Fast typing across a change of tab or a new tab arrives whole | Works | Works |
 | Left, right and middle button, sideways wheel | Works | Works | Works |
 | Processor use while nothing happens | 0% | 0% | Under 1% of a core for Bloodia itself |
+| Full screen: a film or a game in a page, and the window itself | Works | Works | Works |
 | Every shortcut in the table | 60 of 62 checks. Xfwm4 takes Ctrl+Alt+arrows for itself | 62 of 62 checks | Works |
 
 `tools/run` builds and starts Bloodia on each.
@@ -39,8 +43,24 @@ Middle values, measured in the same throwaway computers. Memory is for the same 
   sign that the page has drawn.
 - **Wayland:** closing the shown tab lets the desktop through for one frame.
 - **macOS:** at the first start macOS asks about notifications for "Bloodia" and "Chromium".
-- **macOS:** the engine keeps its key in the Mac's keychain under Ardia's name, which is still to change. Do not start the
-  bare app on a Mac that has Ardia.
+
+## The Mac cookie key
+
+New installations use “Bloodia Safe Storage” in the login keychain. The browser links a small library that redirects
+the engine's calls for that one item. Before starting, it checks the framework version and the addresses the loader
+actually bound. The signed engine and its helpers stay unchanged.
+
+On an empty profile Bloodia reads the key or, if absent, saves 16 random bytes encoded in base64 and reads
+them back. Only then does it mark the folder and start Chromium. If access fails, the profile stays empty.
+An interrupted first launch can use the same key even if Chromium has already written `Local State`.
+
+An existing profile needs the same key. If the old item is newer than the Bloodia data folder, trusts only this
+signature, opens without a prompt and unlocks a saved cookie, Bloodia can copy it under the new name. It skips
+the copy if it finds the Ardia app or its data. It verifies the copy and leaves the original in place. Both then
+hold the same secret. The move needs a private macOS function to check the trusted app's signing requirement.
+
+If a check fails, the profile keeps using the old name and logs the reason. A system access prompt can then name
+“Ardia Safe Storage”. Bloodia never creates a replacement key for a profile with data.
 
 ## The change to Blood's `ui`
 
@@ -67,6 +87,12 @@ The patches against v0.0.22, in `patches/blood-ui/`, applied in this order. Each
 | 0018, X11 | 12 / 2 | A click handled before the keys typed after it |
 | 0019, Linux | 533 / 48 | Wet drops and spreading films |
 | 0020, macOS | 276 / 9 | Wet drops and spreading films |
+| 0021, every system | 71 / 0 | How long ago a movement began, for one worked out from its age |
+| 0022, Linux | 14 / 3 | The whole screen for a window, and whether it has it |
+| 0025, Linux | 50 / 33 | Two pages side by side, and which of them was pressed |
+| 0026, every system | 10 / 1 | A key or a pointer step that draws no frame of what moves by itself |
+| 0027, Linux | 25 / 3 | The newest frame in place of one that still waits for the screen, and a rest after a slow one |
+| 0028, macOS | 31 / 3 | Keys and clicks at once while something moves, by keeping the screen's timer off the main thread |
 
 ## What Blood's `ui` lacks, and what it costs
 
@@ -81,7 +107,8 @@ These affect Bloodia's own controls, not the web page. Sizes are estimates from 
 
 ## What Bloodia refuses for now
 
-Permissions such as camera and location, full screen, downloads and extension installs.
+Downloads and extension installs. On macOS also permissions such as camera and location. On Linux the engine asks for those
+in its own box.
 
 ## Not tested
 

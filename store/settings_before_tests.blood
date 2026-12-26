@@ -1,0 +1,53 @@
+/// Goes with `settings_before.blood`.
+namespace store
+
+priv fn old(root: str, file: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } { Slot { path: "$root/state/$file", kind: file.clone() }.save(value)? }
+
+priv fn before(values: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/r/state")?
+    for (file, value) in values { old("/r", file, value)? }
+}
+
+priv fn now() -> app.Settings needs { std.sys.Fs } {
+    let s = app.Settings.new()
+    s.restore(load_settings("/r"))
+    s
+}
+
+test "the four files of a profile made before are taken over whole, and the first change writes them all down" {
+    provide { std.sys.MemFs } {
+        before([("theme", "light"), ("blood", "84"), ("engine", "kagi"), ("launch", "asleep")])?
+        for _start in 0..2 {
+            let s = now()
+            assert s.choice(app.THEME) == .Light && s.amount(app.BLOOD) == 84 && s.choice(app.SEARCH_ENGINE) == .Kagi && s.choice(app.START) == .Asleep
+        }
+        assert !std.sys.Fs.exists("/r/state/settings")?
+        let b = app.Browser.new(app.Model.new())
+        b.settings.restore(load_settings("/r"))
+        b.change(app.BLOOD.plain(), "10")
+        for op in b.take_ops() { if op is .KeepSettings { body } { keep_settings("/r", body)? } }
+        let s = now()
+        assert s.choice(app.THEME) == .Light && s.amount(app.BLOOD) == 10 && s.choice(app.SEARCH_ENGINE) == .Kagi && s.choice(app.START) == .Asleep
+        // From here on the old files say nothing, and an older build still finds them.
+        old("/r", "theme", "dark")?
+        assert now().choice(app.THEME) == .Light && std.sys.Fs.exists("/r/state/blood")?
+    }
+}
+
+test "a file that is missing, damaged or holds nonsense costs its own setting alone" {
+    provide { std.sys.MemFs } {
+        before([("theme", "dark"), ("engine", "altavista"), ("launch", "fresh")])?
+        std.sys.Fs.write("/r/state/launch", std.bytes.of_str("fresh"))?
+        let s = now()
+        assert s.choice(app.THEME) == .Dark && s.amount(app.BLOOD) == 50 && s.choice(app.SEARCH_ENGINE) == .Google && s.choice(app.START) == .Last
+    }
+}
+
+test "after a damaged settings file the old choices do not come back from the dead" {
+    provide { std.sys.MemFs } {
+        before([("theme", "light")])?
+        keep_settings("/r", app.settings_of([("theme", "dark")]))?
+        std.sys.Fs.write("/r/state/settings", std.bytes.of_str("broken"))?
+        for _start in 0..2 { assert now().choice(app.THEME) == .System }
+    }
+}

@@ -1,0 +1,114 @@
+/// What the blood follows in a window. After every event the tab list is held beside what it was, so each way of opening,
+/// closing and picking a tab counts, and nobody has to say which it was.
+namespace app
+
+struct Veins {
+    /// The profile whose list this was. `None` before the window is first seen, when nothing in it is new.
+    profile: Option<ProfileId> = .None
+    tabs: Vec<TabId> = []
+    places: Vec<skin.RowPlace> = []
+    flow: skin.Flow = skin.Flow {}
+    /// When each running load began, by its number.
+    began: Vec<(u64, u64)> = []
+    /// The picked tab, while its new tab page shows.
+    fresh: Option<TabId> = .None
+    minted: u64 = 0
+}
+
+priv fn Veins.mint(mut f: Veins) -> u64 {
+    f.minted += 1
+    f.minted
+}
+
+/// `v` is what the window shows now.
+fn Browser.bleed(mut b: Browser, s: u64, v: skin.WindowView) {
+    let window = b.screens[s].id
+    let f = std.mem.replace(mut b.screens[s].chrome.veins, Veins {})
+    if b.model.shown_list(window) is .Some(list) {
+        let picked: Option<u64> = if list.selected is .Some(id) { .Some(id.n) } else { .None }
+        let same = f.profile == .Some(list.profile)
+        // Nothing is kept for later: blood that nobody could see does not come once somebody looks.
+        let seen = v.blood > 0 && (v.side_shown || v.peek || v.body is .NewTab(_))
+        if !same || !seen || b.less_motion { f.settle() }
+        if same && seen && !b.less_motion { f.follow_tabs(b.model, list, picked) }
+        f.follow_loads(b.model, window, list, b.clock, same && seen && !b.less_motion)
+        f.flow.still = b.less_motion
+        f.flow.picked = picked
+        f.fresh = if v.body is .NewTab(_) { list.selected } else { .None }
+        f.profile = .Some(list.profile)
+        f.tabs = [t.id for t in list.tabs]
+        f.places = skin.row_places(v.sidebar)
+    }
+    b.screens[s].chrome.veins = move f
+}
+
+/// Ends what moves, and leaves what stays when it is over.
+priv fn Veins.settle(mut f: Veins) {
+    f.flow.spread = .None
+    f.flow.left = .None
+    f.flow.pulls.retain { p => p.state != .Failed }
+    for p in mut f.flow.pulls { if p.state == .Ready { p.state = .Dry } }
+}
+
+priv fn Veins.follow_tabs(mut f: Veins, m: Model, list: TabList, picked: Option<u64>) {
+    let was = f.flow.picked
+    // The picked row leaves the bead when several close at once. A tab that went to another window is not closed.
+    let gone: Option<skin.RowPlace> = .None
+    for p in f.places {
+        if m.tab(TabId { n: p.id }).is_some() { continue }
+        if gone.is_none() || was == .Some(p.id) { gone = .Some(p) }
+    }
+    if gone is .Some(p) {
+        f.flow.spread = .None
+        f.flow.left = .Some(skin.Left { n: f.mint(), x: p.x, y: p.y, blank: p.blank })
+    }
+    if picked == was { return }
+    f.flow.spread = .None
+    let .Some(id) = picked else { return }
+    let why = if f.tabs.contains(TabId { n: id }) { skin.Why.Picked } else { skin.Why.Opened { from: was } }
+    f.flow.spread = .Some(skin.Spread { n: f.mint(), id, why })
+}
+
+priv fn Veins.follow_loads(mut f: Veins, m: Model, window: WindowId, list: TabList, now: u64, seen: bool) {
+    f.flow.pulls.retain { p => m.window_of(TabId { n: p.id }) == .Some(window) }
+    for t in list.tabs {
+        let id = t.id.n
+        let loading = t.loading && !t.failed
+        let at = f.flow.pulls.find_index { p => p.id == id }
+        let runs = if at is .Some(i) { f.flow.pulls[i].state == .Running } else { false }
+        if loading && !runs {
+            if at is .Some(i) { let _ = f.flow.pulls.try_remove(i) }
+            let again = at.is_some()
+            let n = f.mint()
+            f.flow.pulls.push(skin.Pull { n, id, part: t.progress, fresh: f.fresh == .Some(t.id), again })
+            f.began.push((n, now))
+            continue
+        }
+        let .Some(i) = at else { continue }
+        if loading {
+            // A page can send its load on to another, which starts from the beginning. The blood never climbs.
+            f.flow.pulls[i].part = std.num.max(f.flow.pulls[i].part, t.progress)
+        } else if runs { f.end_load(i, t, now, seen) }
+        // A page that broke later, or a tab that went back to a page of ours, has no pool.
+        else if t.is_new_tab_page() || (t.failed && f.flow.pulls[i].state != .Failed) { let _ = f.flow.pulls.try_remove(i) }
+    }
+    let pulls: view Vec<skin.Pull> = f.flow.pulls
+    f.began.retain { x => pulls.any { p => p.n == x.0 && p.state == .Running } }
+}
+
+priv fn Veins.end_load(mut f: Veins, i: u64, t: Tab, now: u64, seen: bool) {
+    let n = f.flow.pulls[i].n
+    let began = now
+    for x in f.began { if x.0 == n { began = x.1 } }
+    let quick = now - std.num.min(began, now) < skin.QUICK_MS
+    // A file, an empty answer or a stopped first load leaves no page either.
+    if t.failed || t.url.is_empty() {
+        if quick || !seen { let _ = f.flow.pulls.try_remove(i) } else { f.flow.pulls[i].state = .Failed }
+        return
+    }
+    let on = f.flow.picked == .Some(t.id.n)
+    f.flow.pulls[i].quick = quick
+    f.flow.pulls[i].seen = on
+    f.flow.pulls[i].state = if seen { .Ready } else { .Dry }
+    if seen && on && !quick { f.flow.spread = .Some(skin.Spread { n: f.mint(), id: t.id.n, why: .Ready }) }
+}

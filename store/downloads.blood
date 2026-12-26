@@ -10,6 +10,31 @@ namespace store
 priv const REFUSE: str = "\"download_restrictions\":3"
 priv const MAX_PREFERENCES: u64 = 64 * 1024 * 1024
 
+/// On macOS an empty profile must stay empty until the engine checks whether it may create a key.
+/// A killed first start can leave just the initial rule. Put that exact file back under its temporary
+/// name while holding the first-start lock. Anything else in the profile stays where it is.
+pub fn wait_to_refuse_downloads(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = engine_folder(root)
+    if std.sys.Fs.exists("$folder/Local State")? { return false }
+    for entry in std.sys.Fs.list(folder)? {
+        if entry.name.starts_with("Profile ") { return false }
+    }
+    let dir = "$folder/Default"
+    if !std.sys.Fs.exists(dir)? { return true }
+    let files = std.sys.Fs.list(dir)?
+    if files.is_empty() { return true }
+    if files.len() != 1 { return false }
+    if files[0].name != "Preferences" { return files[0].name == "Preferences.bloodia" }
+    let path = "$dir/Preferences"
+    let rule = "{$REFUSE}"
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, rule.len()) catch {
+        std.sys.IoError { .. } => return false
+    }
+    if bytes.view_of() != std.bytes.of_str(rule).view_of() { return false }
+    std.sys.Fs.rename(path, "$path.bloodia")?
+    true
+}
+
 /// Refuses downloads in every profile there is, and in the default one before it is made. Call it before the engine
 /// starts: it opens the default profile before Bloodia hears from it.
 pub fn refuse_all_downloads(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -21,17 +46,21 @@ pub fn refuse_all_downloads(root: str) needs { std.sys.Fs } fails { std.sys.IoEr
 
 /// Refuses downloads in the profile the engine calls `name` (`ProfileId.engine_name`). Call it before the engine opens the
 /// profile for the first time. A profile that refuses them already is left alone.
-pub fn refuse_downloads(root: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn refuse_downloads(root: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } { change_preferences(root, name, { object => with_refusal(object) })? }
+
+/// Changes the engine's preferences for the profile it calls `name`, before it opens it. `change` gets them as one JSON
+/// object, and returns `None` to leave them alone.
+fn change_preferences(root: str, name: str, change: |str| -> Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let folder = std.path.join(engine_folder(root), if name.is_empty() { "Default" } else { "Profile $name" })
     let path = std.path.join(folder, "Preferences")
     let old: Option<std.bytes.Bytes> = try { .Some(std.sys.Fs.read_regular_bounded_nofollow(path, MAX_PREFERENCES)?) } catch {
         std.sys.IoError { kind: .NotFound, .. } => .None
         _ => ?
     }
-    let new = "{$REFUSE}"
+    let new = change("{}") ?? return
     if old is .Some(bytes) {
         if object_in(bytes.view_of()) is .Some(object) {
-            let .Some(more) = with_refusal(object) else { return }
+            let .Some(more) = change(object) else { return }
             new = more
         // The engine sets a file aside that it can not read, and starts over. The refusal has to outlast that.
         } else { std.sys.Fs.rename(path, "$path.bad")? }

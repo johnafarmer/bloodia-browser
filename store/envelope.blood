@@ -39,4 +39,23 @@ pub fn unseal(kind: str, bytes: [u8]) -> Opened {
     if text.starts_with("$kind ") { .Newer } else { .Damaged }
 }
 
+/// The same outside around a body that is not text.
+fn seal_bytes(kind: str, body: [u8]) -> Vec<u8> {
+    let inner = std.bytes.of_str("$kind $VERSION\n")
+    inner.push_bytes(body)
+    let out = std.bytes.of_str("bloodia ${sum(inner)}\n")
+    out.push_bytes(inner)
+    out
+}
+
+/// The body, or `None` for a file that is damaged, of another kind or from another version.
+fn unseal_bytes(kind: str, bytes: [u8]) -> Option<[u8]> {
+    let start: u64 = 8 + 64 + 1
+    if bytes.len() < start { return .None }
+    let inner = bytes[start..bytes.len()]
+    let line = "$kind $VERSION\n"
+    if !std.bytes.eq(bytes[0..start], std.bytes.of_str("bloodia ${sum(inner)}\n")) || inner.len() < line.len() { return .None }
+    if std.bytes.eq(inner[0..line.len()], std.bytes.of_str(line)) { .Some(inner[line.len()..inner.len()]) } else { .None }
+}
+
 fn sum(bytes: [u8]) -> str { std.text.to_hex(std.hash.blake3(bytes).to_vec()) }

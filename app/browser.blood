@@ -26,14 +26,19 @@ pub struct Browser {
     pub frame: skin.Frame
     /// Whether what Bloodia paints over a page can let it through: true on Wayland and macOS, false on X11.
     pub tints_page: bool
-    /// The chosen theme. The platform sets the saved one before `start`.
-    pub theme: skin.Theme
-    /// How much blood every window shows, from 0 to 100. The platform sets the saved amount before `start`.
-    pub blood: u8
-    /// Whether `blood` has changed since it was last written down.
-    blood_changed: bool
+    /// What the person chose on the settings page. The platform has it `restore` the saved ones before `start`.
+    pub settings: Settings
+    /// Whether a setting has changed since they were last written down.
+    settings_unsaved: bool
+    /// The profiles that are open, and so know the settings the engine carries out.
+    told: Vec<ProfileId>
     system_light: bool
     less_motion: bool
+    /// The file the person is picking.
+    asking: Option<(WindowId, FileKind)>
+    /// Counts the person's own pictures, so 0 is none. The platform sets it to 1 before `start` when `store` has one.
+    pub picture: u64
+    pictures: Pictures
     /// A number from the system's random source, for the profiles made in this run. The platform sets it before `start`.
     pub random: u64
     /// Every shortcut, as the windows listen for it.
@@ -44,24 +49,28 @@ pub fn Browser.new(move model: Model) -> Browser {
     let keys: Vec<skin.Hot> = []
     for (chord, _) in shortcuts(System.current()) {
         if chord.to_hot() is .Some(hot) { keys.push(hot) }
-        // With Shift held Blood names the brackets by what they type then.
-        for (plain, shifted) in [("[", "{"), ("]", "}")] {
+        // With Shift held Blood names these by what they type then.
+        for (plain, shifted) in [("[", "{"), ("]", "}"), ("=", "+")] {
             let other = Chord { key: shifted.clone(), ..chord.clone() }
             if chord.shift && chord.key == plain && other.to_hot() is .Some(hot) { keys.push(hot) }
         }
     }
     Browser {
         model: move model, screens: [], pages: [], icons: [], icons_seen: .None, focus: .None, leaving: .None, partings: [], quitting: false, now: 0, clock: 0, out: []
-        frame: if System.current() == .Mac { .Mac } else { .Linux }, tints_page: true, theme: .System, blood: skin.BLOOD, blood_changed: false, system_light: false, less_motion: false
+        frame: if System.current() == .Mac { .Mac } else { .Linux }, tints_page: true, settings: Settings.new(), settings_unsaved: false, told: [], system_light: false, less_motion: false
         random: 0, keys
+        asking: .None, picture: 0, pictures: Pictures {}
     }
 }
 
-/// Opens the windows the model has, or one for `url`. A `url` beside restored windows opens in a new tab.
+/// Opens the windows the model has, as `START` says, or one for `url`. A `url` beside restored windows opens in a new tab.
 pub fn Browser.start(mut b: Browser, url: str) -> Vec<EngineOp> {
     let now = b.tick()
-    if b.model.windows.is_empty() { b.carry(b.model.open_window(DEFAULT_PROFILE, url, now)) }
+    let start = b.settings.choice(START)
+    let profile = if start == .Fresh { b.model.close_for_start() } else { DEFAULT_PROFILE }
+    if b.model.windows.is_empty() { b.carry(b.model.open_window(profile, url, now)) }
     else {
+        if start == .Asleep { b.model.sleep_for_start(now) }
         b.carry(b.model.start(now))
         if !url.is_empty() { b.carry(b.model.open(b.model.windows[0].id, NewTab { url: url.clone() }, now)) }
     }
@@ -109,6 +118,8 @@ fn Browser.handle(mut b: Browser, event: Event) {
             b.arrange()
             b.ask_for(window)
             b.give_keyboard(window)
+            b.pictures.wanted = b.picture != 0
+            b.next_picture()
         }
         .WindowFailed { window } => {
             // A window that never came up has nothing to bring back.
@@ -119,7 +130,9 @@ fn Browser.handle(mut b: Browser, event: Event) {
             if b.screens[s].width == width && b.screens[s].height == height { return }
             b.screens[s].width = width
             b.screens[s].height = height
-            if b.model.window(window) is .Some(w) {
+            // The next start opens the window as large as it was before it filled the screen.
+            let full = b.screens[s].chrome.full.on || b.screens[s].chrome.full.want
+            if b.model.window(window) is .Some(w) && !full {
                 b.model.place_window(window, WindowPlace { width: width.to_i32(), height: height.to_i32(), ..w.place })
             }
         }
@@ -129,19 +142,23 @@ fn Browser.handle(mut b: Browser, event: Event) {
             b.give_keyboard(window)
         }
         .WindowBlurred { window } => if b.screen(window) is .Some(s) { b.screens[s].chrome.active = false }
+        .WindowFilled { window, on } => if b.screen(window) is .Some(s) { b.window_fills(s, on) }
         .WindowClosed { window } => b.close_window(window)
         .KeyPressed { window, chord } => {
             if shortcut_for(System.current(), chord) is .Some(k) { b.receive(window, .Do { command: k.command }) }
-            else if chord.key == "Escape" { b.dismiss(window) }
+            else if chord.key == "Escape" && !b.escape_find(window) { b.dismiss(window) }
         }
-        .PagePressed { window } => {
+        .PagePressed { window, page } => {
             if b.screen(window) is .Some(s) { b.screens[s].chrome.pressed = false }
+            if page is .Some(p) { b.enter_pane(window, p) }
             b.dismiss(window)
         }
         .Message { window, msg } => b.receive(window, msg)
         .PageOpened { page } => b.page_opened(page)
         .PageChanged { page, change } => b.page_changed(page, change)
+        .PageFilled { page, on } => b.page_fills(page, on)
         .PageClosed { page } => b.page_closed(page)
+        .Found { page, count, active, done } => b.found(page, count, active, done)
         .IconFetched { address, file } => b.icon_fetched(address, file)
         .PageWanted { page } => if b.model.tab_of_page(page) is .Some(tab) { b.carry(b.model.switch_to(tab, b.tick())) }
         .PageOffered { opener, adopt, url, background } => b.take_offer(opener, adopt, url, background)
@@ -150,7 +167,15 @@ fn Browser.handle(mut b: Browser, event: Event) {
             b.quitting = false
             if b.focus is .Some(window) { b.give_keyboard(window) }
         }
-        .Refused { page, wish } => b.notify(page, wish)
+        .Refused { page, wish } => {
+            if wish == .Download && page is .Some(p) { b.page_settled(p) }
+            b.notify(page, wish)
+        }
+        .FilePicked { window, kind, path } => b.file_picked(window, kind, path)
+        .PictureReady => b.picture_ready()
+        .PictureFailed => b.picture_failed("Bloodia can't read that picture")
+        .PictureUnsaved => b.picture_failed("Bloodia can't save that picture")
+        .PickerFailed { window } => b.say(window, "Bloodia can't pick a file here")
         .SystemLook { light, less_motion } => {
             b.system_light = light
             b.less_motion = less_motion
@@ -158,6 +183,7 @@ fn Browser.handle(mut b: Browser, event: Event) {
         .Tick => b.time_passed()
     }
     let freed = b.close_orphans()
+    freed.append_move(b.end_editing())
     b.arrange()
     for window in freed { b.give_keyboard(window) }
     b.ask_for_icons()
@@ -166,7 +192,7 @@ fn Browser.handle(mut b: Browser, event: Event) {
 /// The window the person did this in, for an event that a person makes. It ends the closing of a window that a page held up.
 priv fn Event.used_window(e: Event) -> Option<WindowId> {
     match e {
-        .KeyPressed { window, .. } | .PagePressed { window } | .Message { window, .. } | .WindowClosed { window } => .Some(window)
+        .KeyPressed { window, .. } | .PagePressed { window, .. } | .Message { window, .. } | .WindowClosed { window } => .Some(window)
         _ => .None
     }
 }
@@ -174,8 +200,11 @@ priv fn Event.used_window(e: Event) -> Option<WindowId> {
 /// Puts away what lies over the page, and gives the page the keyboard back.
 priv fn Browser.dismiss(mut b: Browser, window: WindowId) {
     let .Some(s) = b.screen(window) else { return }
-    let held = b.screens[s].chrome.holds_keyboard()
+    let held = b.holds_keyboard(s)
+    b.give_up_bar(s)
+    let .Some(s) = b.screen(window) else { return }
     b.close_panels(s)
+    b.screens[s].chrome.finding = false
     b.at_edge(s, false)
     if !held { return }
     b.arrange()
@@ -184,11 +213,11 @@ priv fn Browser.dismiss(mut b: Browser, window: WindowId) {
 
 fn Browser.receive(mut b: Browser, window: WindowId, msg: Msg) {
     let .Some(at) = b.screen(window) else { return }
-    let held = b.screens[at].chrome.holds_keyboard()
+    let held = b.holds_keyboard(at)
     let returns = if msg is .Did { act } { returns_keyboard(act) } else { msg is .SelectTab { .. } }
     let now = b.tick()
     // Any other act means the button is up, whether or not the release was seen.
-    if !(msg is .Did { act: .DragTab { .. } }) && !(msg is .Did { act: .DropTab { .. } }) && !(msg is .Did { act: .Settle }) { b.screens[at].chrome.pressed = false }
+    if !(msg is .Did { act: .DragTab { .. } }) && !(msg is .Did { act: .DragSplit { .. } }) && !(msg is .Did { act: .DropTab { .. } }) && !(msg is .Did { act: .Settle }) { b.screens[at].chrome.pressed = false }
     match msg {
         .Did { act } => b.did(at, act)
         .Do { command } => b.run(window, command)
@@ -200,7 +229,7 @@ fn Browser.receive(mut b: Browser, window: WindowId, msg: Msg) {
     }
     // The window may be gone, or another one.
     let .Some(s) = b.screen(window) else { return }
-    if held != b.screens[s].chrome.holds_keyboard() || returns {
+    if held != b.holds_keyboard(s) || returns {
         b.arrange()
         b.give_keyboard(window)
     }
@@ -267,7 +296,9 @@ priv const MAX_ICON_ADDRESS: u64 = 65536
 
 priv fn Browser.page_changed(mut b: Browser, page: PageId, change: PageChange) {
     let now = b.tick()
+    if change is .Loading { loading: true } { b.lose_count(page) }
     match change {
+        .Linked { link, url } => if b.live(page) is .Some(p) { b.pages[p].link = link; b.pages[p].linked = origin_of(url) }
         .NotOpened => {
             let window: Option<WindowId> = if b.live(page) is .Some(p) { .Some(b.pages[p].window) } else { .None }
             b.model.page_changed(page, change, now)
@@ -278,6 +309,14 @@ priv fn Browser.page_changed(mut b: Browser, page: PageId, change: PageChange) {
         .Icon { address } => {
             b.model.page_changed(page, change, now)
             b.icon_named(address)
+        }
+        .Loading { loading } => {
+            b.model.page_changed(page, change, now)
+            if !loading { b.page_settled(page) }
+        }
+        .Crashed => {
+            b.model.page_changed(page, change, now)
+            b.page_fills(page, false)
         }
         _ => b.model.page_changed(page, change, now)
     }

@@ -1,0 +1,445 @@
+diff --git a/pkg/ui/linux/pool.wgsl.inc b/pkg/ui/linux/pool.wgsl.inc
+new file mode 100644
+index 0000000..fb0ea17
+--- /dev/null
++++ b/pkg/ui/linux/pool.wgsl.inc
+@@ -0,0 +1,165 @@
++
++// A pool shares two headers, 32 balls and 96 pairs of heights and masks across
++// all its image rectangles. Distances are points, including in the reflection.
++fn pool_hash(p: vec2f) -> f32 {
++    let v = bitcast<vec2u>(vec2i(floor(p)));
++    var h = v.x*0x9e3779b9u + v.y*0x85ebca6bu;
++    h = (h ^ (h >> 16u))*0x7feb352du;
++    h = (h ^ (h >> 15u))*0x846ca68bu;
++    return f32(h >> 8u)*(1.0/16777216.0);
++}
++
++fn pool_noise(p: vec2f) -> f32 {
++    let i = floor(p);
++    let f = smoothstep(vec2f(0),vec2f(1),fract(p));
++    return mix(mix(pool_hash(i),pool_hash(i+vec2f(1,0)),f.x),
++               mix(pool_hash(i+vec2f(0,1)),pool_hash(i+vec2f(1)),f.x),f.y);
++}
++
++// Field strength, its gradient and the weighted radius. A soft cutoff at
++// five radii leaves no step when moving across a mask boundary.
++fn pool_field(base: u32, size: vec2f, p: vec2f) -> vec4f {
++    let bin = vec2u(clamp(p*96.0/size,vec2f(0),vec2f(95)));
++    let bits = vec2u(clips[base+34u+bin.x].radii.xy) & vec2u(clips[base+34u+bin.y].radii.zw);
++    var mask = bits.x | (bits.y << 16u);
++    var field = vec4f(0);
++    while (mask != 0u) {
++        let ball = clips[base+2u+countTrailingZeros(mask)].rect;
++        mask &= mask-1u;
++        let d = p-ball.xy;
++        let rr = max(ball.w,1e-8);
++        let d2 = dot(d,d)/rr;
++        let q = 1.0/(d2+0.22);
++        let k = q*q*(1.0-smoothstep(9.0,25.0,d2));
++        field += vec4f(k,(-4.0*k*q/rr)*d,k*ball.z);
++    }
++    return field;
++}
++
++fn pool_box(x: f32, a: f32, b: f32, s: f32) -> f32 {
++    return smoothstep(a-s,a+s,x)*(1.0-smoothstep(b-s,b+s,x));
++}
++
++fn pool_body(field: vec4f, ground: vec3f, grain: f32, px: f32) -> vec3f {
++    let inv = inverseSqrt(max(1.0,field.x));
++    let z = sqrt(max(1.0-inv,0.0004));
++    let radius = field.w/max(field.x,1e-6);
++    let n = normalize(vec3f(-field.yz*(0.3375*radius*inv*inv*inv/z),1.0));
++    let ray = reflect(vec3f(0,0,-1),n);
++    let sun = saturate(dot(n,normalize(vec3f(-0.4,-0.75,0.55))));
++    let rim = max(0.0,1.0-n.z);
++    var c = mix(vec3f(0.62,0.018,0.05),vec3f(0.20,0.003,0.016),smoothstep(0.0,0.8,z));
++    c *= (0.42+0.85*sun)*(0.93+0.144*sun+grain*0.17);
++    c += vec3f(0.85,0.05,0.09)*pow(rim,2.2)*saturate(n.y*0.8+0.35)*0.8;
++    // Broaden the soft lights on small drops so subpixel glints roll instead of blinking.
++    let s = max(0.05,min(0.4,1.8*px/max(radius,0.1)));
++    let key = pool_box(ray.x,-0.66,-0.2,s)*pool_box(-ray.y,0.4,0.8,s);
++    let fill = pool_box(ray.x,0.5,0.66,s)*pool_box(-ray.y,-0.1,0.72,max(0.12,s));
++    let room = vec3f(1,0.95,0.92)*(key*1.15+fill*0.3)
++             + vec3f(0.35,0.014,0.035)*smoothstep(-0.1,0.9,ray.y)+ground*0.10;
++    return c+room*(0.3805+0.8595*pow(rim,5.0));
++}
++
++fn pool_mirror(base: u32, size: vec2f, p: vec2f, back: f32, slope: f32,
++               t: f32, stir: f32, room: vec3f, grain: f32, px: f32) -> vec3f {
++    let dp = max(0.0,p.y-back);
++    let depth = max(size.y-back,1.0);
++    let q = saturate(dp/depth);
++    let x = p.x/size.x;
++    // Foreshortening compresses the ripples at the horizon. Suppress frequencies
++    // above the pixel grid there, keeping the far lip continuous.
++    let z = 1.0/(q*1.5+0.09);
++    let m = vec2f((x-0.597)*(3.0+z*0.9),z);
++    let a = pool_noise(m*vec2f(3.1,1.1)+t*vec2f(0.10,0.16))-0.5;
++    let b = pool_noise(m*vec2f(7.3,2.3)-t*vec2f(0.17,0.11))-0.5;
++    let ripple = (a*vec2f(1.1,0.6)+b*vec2f(0.55,0.9))*(0.24+stir*2.2)
++               / (1.0+1.6*px*z*z/depth);
++    let span = max(1.0,min(size.x*0.040,depth*0.74));
++    let mapped = vec2f(x+ripple.x*0.034*(0.4+q)+slope*0.12*q,
++                    back/size.y-dp*(back/size.y-0.2475)/span*(1.0+ripple.y*0.30));
++    let f = pool_field(base,size,mapped*size);
++    let blur = saturate(px*back/(span*max(f.w/max(f.x,1e-6),0.1)));
++    let body = smoothstep(0.55-0.32*blur,1.7+1.6*blur,f.x);
++    let face = saturate(f.z*inverseSqrt(max(dot(f.yz,f.yz),1e-12)));
++    var mirror = mix(room*vec3f(0.62,0.10,0.12),vec3f(0.60,0.018,0.05)*(0.75+0.75*face),body);
++    if (body > 0.0) {
++        let glint = pool_body(f,room,0.0,px*back/span);
++        mirror += glint*vec3f(0.21,0.29,0.31)*body*(1.0-blur);
++    }
++    let left = pool_box(mapped.x,0.07,0.36,0.05)*pool_box(mapped.y,0.5025,0.603,0.024);
++    let right = pool_box(mapped.x,0.80,0.965,0.03)*pool_box(mapped.y,0.5475,0.627,0.021);
++    let sky = pool_box(mapped.x,0.42,0.71,0.09)*pool_box(mapped.y,0.6825,0.711,0.011);
++    mirror += vec3f(1,0.93,0.90)*(left*0.95+right*0.8+sky*0.38)*(1.0-body*0.8);
++    let deep = mix(vec3f(0.34,0.007,0.026),vec3f(0.070,0.0012,0.008),pow(q,0.55));
++    var c = deep*(0.98+grain*0.09)+mirror*mix(0.92,0.16,pow(q,0.42))*0.86;
++    let lip = dp/max(1.5,size.x*0.0021);
++    c = mix(c,vec3f(0.70,0.022,0.06),exp(-lip)*(0.5+0.25*stir));
++    let shine = smoothstep(0.45,0.95,pool_noise(vec2f(x*7.0-t*0.12,2.0)));
++    c += vec3f(1,0.86,0.82)*exp(-5.44*(lip-1.0)*(lip-1.0))*(0.06+(0.26+stir*0.5)*shine);
++    return c*(1.0-0.28*smoothstep(0.55,1.0,q)*(1.0-left));
++}
++
++@fragment
++fn pool_fs(in: ImageVOut) -> @location(0) vec4f {
++    let im = images[in.iid];
++    let cov = image_coverage(im,in.pt);
++    if (cov <= 0.0005) { discard; }
++    let base = u32(im.uv.z);
++    let header = clips[base];
++    let size = header.rect.xy;
++    let stir = header.rect.w;
++    let p = in.pt-im.uv.xy;
++    let px = 1.0/u.scale;
++    let x = p.x/size.x;
++    let ix = min(u32(x*95.0),94u);
++    let s0 = clips[base+34u+ix].rect;
++    let s1 = clips[base+35u+ix].rect;
++    let room = clips[base+1u].rect;
++    let t = room.x;
++    let u0 = x*95.0-f32(ix);
++    let h = mix(s0.xy,s1.xy,smoothstep(0.0,1.0,u0))
++          + u0*(1.0-u0)*mix(s0.zw,-s1.zw,u0);
++    let rise = 0.0065*exp(-min(x,1.0-x)/0.007);
++    let waves = (0.0004+stir*0.0016)*sin(x*41.0+t*1.5)+(0.0003+stir*0.0012)*sin(x*83.0-t*2.1);
++    let back = header.rect.z-h.x-(rise+waves)*size.x;
++    let dp = p.y-back;
++    let scale = 150.0/size.x;
++    let k = exp(clamp(dp*scale,-18.0,7.0));
++    var f = pool_field(base,size,p);
++    f += vec4f(k,0,k*scale,k*size.x*0.008);
++    let width = max(1e-5,px*length(f.yz));
++    let aa = smoothstep(-0.88,0.88,(f.x-1.0)/width);
++    let wet = (h.y-h.x)/size.x;
++    if (aa == 0.0 && (wet <= 0.0008 || dp < -wet*size.x)) { discard; }
++    let ground = header.radii.rgb;
++    let grain = pool_hash(in.pos.xy)-0.5;
++    let ratio = smoothstep(0.35,0.8,k/max(f.x,1e-6));
++    var c = vec3f(0);
++    if (aa > 0.0) {
++        if (ratio < 1.0) { c = pool_body(f,room.yzw,grain,px)*(1.0+0.07*header.radii.w); }
++        if (ratio > 0.0) {
++            let l = clips[base+34u+max(ix,1u)-1u].rect.x;
++            let r = clips[base+34u+min(ix+2u,95u)].rect.x;
++            let slope = mix(s1.x-l,r-s0.x,u0)*47.5/size.x;
++            c = mix(c,pool_mirror(base,size,p,back,slope,t,stir,room.yzw,grain,px),ratio);
++        }
++    }
++    var alpha = aa;
++    var ink = aa*saturate(c+grain/255.0);
++    if (aa < 1.0 && wet > 0.0008) {
++        let trail = pool_noise(vec2f(x*64.0,3))*0.55+pool_noise(vec2f(x*21.0,9))*0.45;
++        let v = saturate(1.0+dp/(wet*size.x));
++        let cut = 0.03+trail*0.10;
++        let bead = (v-cut-0.07)/0.035;
++        let film = smoothstep(cut,cut+0.09,v)*(0.20+0.55*v*v+0.09*(trail-0.5))*smoothstep(0.0008,0.010,wet)
++                 + 0.10*exp(-bead*bead)*smoothstep(0.006,0.02,wet);
++        ink += vec3f(0.40,0.008,0.030)*film*(1.0-aa);
++        alpha += film*(1.0-aa);
++    }
++    // Preserve the sRGB appearance of a translucent edge over the given
++    // ground, then let the window composite the premultiplied linear result.
++    let color = ink+(1.0-alpha)*room.yzw;
++    let linear = vec3f(txb_srgb_decode(color.r),txb_srgb_decode(color.g),txb_srgb_decode(color.b));
++    let remain = pow(1.0-alpha,2.4);
++    return vec4f(max(linear-remain*ground,vec3f(0)),1.0-remain)*(cov*f16x4(im.tint).a);
++}
+diff --git a/pkg/ui/linux/shaders_wgsl.h b/pkg/ui/linux/shaders_wgsl.h
+index 185659f..5334948 100644
+--- a/pkg/ui/linux/shaders_wgsl.h
++++ b/pkg/ui/linux/shaders_wgsl.h
+@@ -10,3 +10,8 @@ static const char ui_liquid_wgsl[] = {
+ #embed "liquid.wgsl.inc" suffix(,)
+     0
+ };
++static const char ui_pool_wgsl[] = {
++#embed "shaders.wgsl.inc" suffix(,)
++#embed "pool.wgsl.inc" suffix(,)
++    0
++};
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index 1eac139..b15b4e8 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -51,6 +51,8 @@ UI_LINUX_DEP_LIB("wgpu_native");
+ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
+ #define MAX_IMAGE_INSTS 1024u
+ #define IMAGE_LIQUID    64u
++#define IMAGE_POOL      128u
++#define IMAGE_EFFECT    (IMAGE_LIQUID | IMAGE_POOL)
+ // Image ids are 1..MAX_IMAGES; 0 names none.
+ #define MAX_IMAGES      256u
+
+@@ -88,6 +90,14 @@ static void on_device_lost(WGPUDevice const *d, WGPUDeviceLostReason reason, WGP
+     if (dl) atomic_store_explicit(&dl->lost, true, memory_order_release);
+ }
+
++typedef struct {
++    UiGpu *gpu;
++    WGPURenderPipeline pso;
++    pthread_t thread;
++    bool started, ready;
++    atomic_bool built, wanted;
++} ImageEffect;
++
+ struct UiGpu {
+     UiLinuxPostPass     post_next;
+     void               *post_ctx;
+@@ -105,10 +115,7 @@ struct UiGpu {
+     WGPURenderPipeline  glyph_pso;
+     WGPURenderPipeline  stroke_pso;
+     WGPURenderPipeline  image_pso;
+-    WGPURenderPipeline  liquid_pso;
+-    pthread_t           liquid_thread;
+-    bool                liquid_started, liquid_ready;
+-    atomic_bool         liquid_built, liquid_wanted;
++    ImageEffect         liquid, pool;
+     void              (*repaint)(void *);
+     void               *repaint_ctx;
+     WGPUBindGroup       no_plate;
+@@ -754,8 +761,11 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+     g->height_pt = height_pt > 0 ? height_pt : 1u;
+     g->scale = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
+     g->headless = !surf || surf->kind == UI_SURFACE_HEADLESS;
+-    atomic_init(&g->liquid_built, false);
+-    atomic_init(&g->liquid_wanted, false);
++    g->pool.gpu = g->liquid.gpu = g;
++    atomic_init(&g->liquid.built, false);
++    atomic_init(&g->liquid.wanted, false);
++    atomic_init(&g->pool.built, false);
++    atomic_init(&g->pool.wanted, false);
+     g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
+     g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
+
+@@ -1013,41 +1023,62 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+ // Lavapipe compiles on the first *draw*. Doing that on the window's queue
+ // stalls the next present, even when submitted from another thread. Prime
+ // Mesa's cache once on a private one-pixel target, with no window or surface.
+-static void prime_lavapipe(void) {
++static void prime_lavapipe(uint32_t effect) {
+     UiGpu *scratch = ui_gpu_create(NULL, 1, 1, 1);
+     if (!scratch) return;
+-    ImageInst i = { .rect = {0, 0, 1, 1}, .flags = IMAGE_LIQUID };
+-    ui_gpu_render(scratch, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &i, 1, NULL, 0, 0);
++    ImageInst i = { .rect = {0, 0, 1, 1}, .flags = effect };
++    ClipRect clips[130] = {{ .rect = {1, 1, 0, 0} }};
++    ui_gpu_render(scratch, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &i, 1, clips, 130, 0);
+     ui_gpu_destroy(scratch);
+ }
+
+-static void *build_liquid(void *ctx) {
+-    UiGpu *g = ctx;
++static void prime_liquid(void) { prime_lavapipe(IMAGE_LIQUID); }
++static void prime_pool(void) { prime_lavapipe(IMAGE_POOL); }
++
++static void *build_effect(void *ctx) {
++    ImageEffect *e = ctx;
++    UiGpu *g = e->gpu;
+     if (is_device_lost(g)) return NULL;
+-    WGPUShaderModule shader = make_shader(g, ui_liquid_wgsl, sizeof(ui_liquid_wgsl) - 1);
++    bool pool = e == &g->pool;
++    WGPUShaderModule shader = pool ? make_shader(g, ui_pool_wgsl, sizeof(ui_pool_wgsl) - 1)
++                                   : make_shader(g, ui_liquid_wgsl, sizeof(ui_liquid_wgsl) - 1);
+     if (shader) {
+-        if (!is_device_lost(g)) g->liquid_pso = make_pso(g, shader, g->image_pl, "image_vs", "liquid_fs");
++        if (!is_device_lost(g)) e->pso = make_pso(g, shader, g->image_pl, "image_vs", pool ? "pool_fs" : "liquid_fs");
+         wgpuShaderModuleRelease(shader);
+     }
+-    if (!g->headless && g->liquid_pso && !is_device_lost(g)) {
++    if (!g->headless && e->pso && !is_device_lost(g)) {
+         WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
+         if (wgpuAdapterGetInfo(g->adapter, &info) == WGPUStatus_Success) {
+-            static pthread_once_t prime = PTHREAD_ONCE_INIT;
+-            if (info.adapterType == WGPUAdapterType_CPU) pthread_once(&prime, prime_lavapipe);
++            static pthread_once_t liquid_once = PTHREAD_ONCE_INIT, pool_once = PTHREAD_ONCE_INIT;
++            if (info.adapterType == WGPUAdapterType_CPU)
++                pthread_once(pool ? &pool_once : &liquid_once, pool ? prime_pool : prime_liquid);
+             wgpuAdapterInfoFreeMembers(info);
+         }
+     }
+-    atomic_store(&g->liquid_built, true);
+-    if (g->liquid_pso && !is_device_lost(g) && atomic_load(&g->liquid_wanted) && g->repaint)
++    atomic_store(&e->built, true);
++    if (e->pso && !is_device_lost(g) && atomic_load(&e->wanted) && g->repaint)
+         g->repaint(g->repaint_ctx);
+     return NULL;
+ }
+
+ void ui_gpu_prepare_liquid(UiGpu *g, void (*repaint)(void *), void *ctx) {
+-    if (!g || g->headless || g->liquid_started || is_device_lost(g)) return;
+-    g->repaint = repaint;
+-    g->repaint_ctx = ctx;
+-    g->liquid_started = pthread_create(&g->liquid_thread, NULL, build_liquid, g) == 0;
++    if (!g || g->headless || is_device_lost(g)) return;
++    if (!g->liquid.started && !g->pool.started) {
++        g->repaint = repaint;
++        g->repaint_ctx = ctx;
++    }
++    if (!g->liquid.started)
++        g->liquid.started = pthread_create(&g->liquid.thread, NULL, build_effect, &g->liquid) == 0;
++    if (!g->pool.started && atomic_load(&g->pool.wanted))
++        g->pool.started = pthread_create(&g->pool.thread, NULL, build_effect, &g->pool) == 0;
++}
++
++static void request_effect(ImageEffect *e, bool wanted) {
++    if (e->ready) return;
++    if (e->gpu->headless && wanted) build_effect(e);
++    // Announce demand before sampling readiness, once for the whole frame.
++    atomic_store(&e->wanted, wanted);
++    e->ready = atomic_load(&e->built);
+ }
+
+ // Keep painter's order, batching only neighbours with the same texture and shader.
+@@ -1059,17 +1090,18 @@ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint
+     while (i < end) {
+         uint32_t img = g->imgs[i].image;
+         uint32_t j = i + 1;
+-        const uint32_t liquid = g->imgs[i].flags & IMAGE_LIQUID;
+-        while (j < end && g->imgs[j].image == img && (g->imgs[j].flags & IMAGE_LIQUID) == liquid) j++;
++        const uint32_t kind = g->imgs[i].flags & IMAGE_EFFECT;
++        while (j < end && g->imgs[j].image == img && (g->imgs[j].flags & IMAGE_EFFECT) == kind) j++;
+         uint32_t slot = image_index(img);
+         WGPUBindGroup group = slot == UINT32_MAX ? NULL : g->images[slot].group;
+-        if (liquid) {
+-            if (!g->liquid_ready) { i = j; continue; }
++        ImageEffect *effect = kind == IMAGE_POOL ? &g->pool : &g->liquid;
++        if (kind) {
++            if (!effect->ready) { i = j; continue; }
+             // A drop without stone never samples the texture. Bind the existing atlas.
+             if (!img && !g->no_plate) g->no_plate = image_group(g, g->atlas_view);
+             if (!img) group = g->no_plate;
+         }
+-        WGPURenderPipeline pso = liquid ? g->liquid_pso : g->image_pso;
++        WGPURenderPipeline pso = kind ? effect->pso : g->image_pso;
+         if (pso && group) {
+             if (active != pso) {
+                 wgpuRenderPassEncoderSetPipeline(rp, pso);
+@@ -1354,13 +1386,11 @@ uint64_t ui_gpu_render_scene(
+     ui_partition_images_banded(images, image_count, fb_cn, g->imgs, MAX_IMAGE_INSTS,
+         &base_i, &base_i_max, prim_base_mask, &ov_i, &ov_i_max, prim_ov_mask);
+     uint32_t in_n = base_i + ov_i;
+-    if (!g->liquid_ready) {
+-        uint32_t i = 0;
+-        while (i < in_n && !(g->imgs[i].flags & IMAGE_LIQUID)) ++i;
+-        if (g->headless && i < in_n) build_liquid(g);
+-        // Announce demand before sampling readiness, once for the whole frame.
+-        atomic_store(&g->liquid_wanted, i < in_n);
+-        g->liquid_ready = atomic_load(&g->liquid_built);
++    if (!g->liquid.ready || !g->pool.ready) {
++        uint32_t effects = 0;
++        for (uint32_t i = 0; i < in_n; i++) effects |= g->imgs[i].flags;
++        request_effect(&g->liquid, effects & IMAGE_LIQUID);
++        request_effect(&g->pool, effects & IMAGE_POOL);
+     }
+     ui_band_mask_or(base_mask, prim_base_mask);
+     ui_band_mask_or(ov_mask, prim_ov_mask);
+@@ -2010,10 +2040,10 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+ void ui_gpu_destroy(UiGpu *g) {
+     if (!g) return;
+     // The worker borrows the device and shell. Join only on teardown, before either disappears.
+-    if (g->liquid_started) {
+-        atomic_store(&g->liquid_wanted, false);
+-        pthread_join(g->liquid_thread, NULL);
+-    }
++    atomic_store(&g->liquid.wanted, false);
++    atomic_store(&g->pool.wanted, false);
++    if (g->liquid.started) pthread_join(g->liquid.thread, NULL);
++    if (g->pool.started) pthread_join(g->pool.thread, NULL);
+     // Let every submitted frame finish before its buffers and textures go away.
+     if (g->device && !is_device_lost(g)) wgpuDevicePoll(g->device, true, NULL);
+     // The swapchain is the device's and the queue's: unconfigure it before either is released, or
+@@ -2027,7 +2057,8 @@ void ui_gpu_destroy(UiGpu *g) {
+     free(g->tris);
+     if (g->tri_buf) wgpuBufferRelease(g->tri_buf);
+     if (g->tri_pso) wgpuRenderPipelineRelease(g->tri_pso);
+-    if (g->liquid_pso) wgpuRenderPipelineRelease(g->liquid_pso);
++    if (g->liquid.pso) wgpuRenderPipelineRelease(g->liquid.pso);
++    if (g->pool.pso) wgpuRenderPipelineRelease(g->pool.pso);
+     if (g->no_plate) wgpuBindGroupRelease(g->no_plate);
+     free(g->quads); free(g->glyphs); free(g->clips); free(g->strokes); free(g->imgs);
+     if (g->readback_buf) wgpuBufferRelease(g->readback_buf);
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index 988bc9f..43a80b1 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -4217,6 +4217,55 @@ priv fn run_gpu_probe(probe: str) -> Option<std.sys.Output>
+     .Some(run([bin])?)
+ }
+
++test "a dry frame skips the pool and closing during compilation tolerates device loss" {
++    if std.os.target_os() != 0 { return }
++    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
++        let probe = r##"#define _POSIX_C_SOURCE 200809L
++#include <assert.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#include <webgpu/webgpu.h>
++
++static pthread_barrier_t compiling;
++static atomic_bool *demand;
++static WGPUShaderModule hold(WGPUDevice dev, const WGPUShaderModuleDescriptor *desc) {
++    if (demand) {
++        pthread_barrier_wait(&compiling);
++        // Destruction cancels demand before joining the compiler.
++        while (atomic_load(demand)) sched_yield();
++    }
++    return wgpuDeviceCreateShaderModule(dev, desc);
++}
++#define wgpuDeviceCreateShaderModule hold
++#include "pkg/ui/linux/wgpu_linux.c"
++
++static void unexpected(void *ctx) { (void)ctx; assert(false); }
++
++int main(void) {
++    pthread_barrier_init(&compiling, NULL, 2);
++    for (int lost = 0; lost < 2; lost++) {
++        UiGpu *g = ui_gpu_create(NULL, 16, 16, 1);
++        assert(g);
++        assert(ui_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0));
++        assert(!g->pool.started && !g->pool.ready && !atomic_load(&g->pool.wanted));
++        g->repaint = unexpected;
++        demand = &g->pool.wanted;
++        atomic_store(demand, true);
++        assert(!pthread_create(&g->pool.thread, NULL, build_effect, &g->pool));
++        g->pool.started = true;
++        pthread_barrier_wait(&compiling);
++        if (lost) atomic_store(&g->device_lost->lost, true);
++        ui_gpu_destroy(g);
++        demand = NULL;
++    }
++    pthread_barrier_destroy(&compiling);
++}
++"##
++        let .Some(ran) = run_gpu_probe(probe)? else { return }
++        assert ran.status is .Code(0)
++    }
++}
++
+ test "closing one of two Linux windows keeps the wgpu instance the other still presents with" {
+     if std.os.target_os() != 0 { return }
+     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {

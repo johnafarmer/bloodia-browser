@@ -1,0 +1,50 @@
+/// The person's own picture: what is done with it, one thing at a time. The old one stays until the new one is ready.
+namespace app
+
+struct Pictures {
+    /// The file picked last, and where, while it waits its turn.
+    picked: Option<(WindowId, str)> = .None
+    /// A window came up without the picture there is.
+    wanted: bool = false
+    doing: Doing = .Nothing
+}
+
+@derive(Copy, Eq)
+priv enum Doing { Nothing, Reading, Copying { window: WindowId } }
+
+/// The person wants a picture of their own from a file. Call it only for what the person did.
+pub fn Browser.ask_picture(mut b: Browser, window: WindowId) { b.ask_file(window, .Image) }
+
+fn Browser.next_picture(mut b: Browser) {
+    if b.pictures.doing != .Nothing { return }
+    if std.mem.take(mut b.pictures.picked) is .Some(picked) {
+        b.pictures.doing = .Copying { window: picked.0 }
+        b.out.push(.UsePicture { file: .Some(picked.1) })
+    } else if b.pictures.wanted {
+        b.pictures.doing = .Reading
+        b.out.push(.UsePicture { file: .None })
+    }
+}
+
+fn Browser.picture_ready(mut b: Browser) {
+    if b.pictures.doing is .Copying { .. } { b.picture += 1 }
+    b.pictures.doing = .Nothing
+    // It went to every window there is.
+    b.pictures.wanted = false
+    b.next_picture()
+}
+
+/// `line` is for the person who picked a file.
+fn Browser.picture_failed(mut b: Browser, line: str) {
+    match b.pictures.doing {
+        .Copying { window } => b.say(window, line)
+        // The copy is damaged. Bloodia goes on as if there were none.
+        .Reading => {
+            b.picture = 0
+            b.pictures.wanted = false
+        }
+        .Nothing => {}
+    }
+    b.pictures.doing = .Nothing
+    b.next_picture()
+}

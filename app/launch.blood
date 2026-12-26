@@ -1,0 +1,33 @@
+/// What comes back when Bloodia starts, by Ardia 0.2.53's three choices.
+namespace app
+
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum Launch {
+    /// The windows and tabs of last time. Each window's page loads.
+    Last
+    /// The same, and every window shows a new tab.
+    Asleep
+    /// One window with a new tab.
+    Fresh
+}
+
+/// Closes every window of the last session, for a fresh start, and says which profile the first one showed. The pins wait
+/// for the next window, and the windows can be reopened.
+fn Model.close_for_start(mut m: Model) -> ProfileId {
+    let shows = if m.windows.is_empty() { DEFAULT_PROFILE } else { m.windows[0].shows }
+    while !m.windows.is_empty() { m.close_window_at(m.windows.len() - 1) }
+    // The engine never knew them.
+    m.ops.clear()
+    m.closing.clear()
+    shows
+}
+
+/// Selects a new tab page in every window, so that no page loads until its tab is picked.
+fn Model.sleep_for_start(mut m: Model, now: u64) {
+    for w in 0..m.windows.len() {
+        let l = m.list_for(w, m.windows[w].shows)
+        let spare = m.windows[w].lists[l].spare()
+        let t = m.windows[w].lists[l].index_of(spare) ?? m.push_blank(w, l)
+        m.activate(Spot { w, l, t }, now)
+    }
+}

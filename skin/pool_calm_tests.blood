@@ -1,0 +1,186 @@
+/// The pool never works itself up. Heights are points in a window 1440 wide.
+namespace skin
+
+const SEC: u64 = 1_000_000_000
+
+/// The page of a window: the sidebar at the left, the address line and four recent pages in the middle.
+fn place_of(w: f32, h: f32) -> PoolPlace {
+    let page = w - 280.0
+    let wide = std.num.min(520.0, page - 60.0)
+    let line = (h * 0.43).round()
+    PoolPlace {
+        w, h
+        body: ui.Rect.new(280.0, 36.0, page, line - 36.0 - 20.0)
+        text: ui.Rect.new(280.0 + (page - wide) / 2.0, line, wide, 170.0)
+    }
+}
+
+/// Nanoseconds to the next frame, at 30, 60, 120 and at frames that come as they like.
+fn frame_after(rate: u64, i: u64) -> u64 {
+    match rate {
+        0 => SEC / 30
+        1 => SEC / 60
+        2 => SEC / 120
+        _ => [4u64, 21, 9, 48, 13, 90, 7, 17][i % 8] * 1_000_000
+    }
+}
+
+fn top_of_pool(p: Pool) -> f32 {
+    let top: f32 = 0.0
+    // What is drawn lies between two steps, so it is never higher.
+    for h in p.water.h { top = std.num.max(top, h.abs()) }
+    top
+}
+
+/// A pool and its clock.
+struct Bench { pool: Pool, now: u64 = 0, frame: u64 = 0, rate: u64 = 1 }
+
+fn Bench.new(amount: u8, rate: u64) -> Bench {
+    let b = Bench { pool: Pool.new(place_of(1440.0, 960.0), amount, amount.to_u64() + 7), rate }
+    b.pool.step(0)
+    b
+}
+
+/// One frame. Returns how long it took, in seconds.
+fn Bench.tick(mut b: Bench) -> f32 {
+    let ns = frame_after(b.rate, b.frame)
+    b.frame += 1
+    b.now += ns
+    b.pool.step(b.now)
+    ns.to_f32() / 1_000_000_000.0
+}
+
+/// Goes on for `seconds` with somebody typing, and says how high the pool came.
+fn Bench.leave_alone(mut b: Bench, seconds: u64) -> f32 {
+    let end = b.now + seconds * SEC
+    let top: f32 = 0.0
+    while b.now < end {
+        b.pool.key()
+        let _ = b.tick()
+        top = std.num.max(top, top_of_pool(b.pool))
+    }
+    top
+}
+
+/// How long the pool stays over 3 points, in seconds, looked at for 4.
+fn Bench.calm_after(mut b: Bench) -> f32 {
+    let from = b.now
+    let last = b.now
+    while b.now < from + 4 * SEC {
+        b.pool.key()
+        let _ = b.tick()
+        if top_of_pool(b.pool) > 3.0 { last = b.now }
+    }
+    (last - from).to_f32() / 1_000_000_000.0
+}
+
+fn Bench.shake(mut b: Bench, seconds: f32, times: f32, far: f32) -> f32 {
+    let t: f32 = 0.0
+    let at: f32 = 0.0
+    let top: f32 = 0.0
+    while t < seconds {
+        t += b.tick()
+        let to = std.f32.sin(t * std.f32.TAU * times) * far
+        b.pool.window_moved(to - at, (to - at) * 0.3)
+        at = to
+        top = std.num.max(top, top_of_pool(b.pool))
+    }
+    top
+}
+
+/// Every seed is another amount, frame rate and run. The usual eight are quick. After a change to the movement, `--seeds 400`
+/// takes each amount from 1 to 100 at each rate, and `--seeds 4000` goes on for hours of the pool's time.
+fn Bench.of_seed(seed: u64) -> Bench {
+    let amount = (1 + seed / 4 * 37 % 100).to_u8()
+    let b = Bench { pool: Pool.new(place_of(1440.0, 960.0), amount, amount.to_u64() + 7 + seed / 400), rate: seed % 4 }
+    b.pool.step(0)
+    b
+}
+
+test "untouched, no drop raises more than a ring, however long it goes on" (seed: u64) {
+    let b = Bench.of_seed(seed)
+    let top = b.leave_alone(10)
+    assert top > 0.0 && top <= 3.0
+}
+
+test "a hard shake throws the pool about thirty high, and it is calm within three seconds" (seed: u64) {
+    let b = Bench.of_seed(seed)
+    // As fast as a hand can, and as far as it can.
+    let fast = b.shake(3.0, 3.0, 137.0)
+    let calm = b.calm_after()
+    let far = b.shake(4.0, 0.4, 420.0)
+    assert far > 14.0 && std.num.max(fast, far) <= CREST + 0.01
+    assert calm <= 3.0 && b.calm_after() <= 3.0
+}
+
+test "a pointer that rests or trembles in the pool does not stir it" {
+    for rate in 0u64..4u64 {
+        for shaky in [0.0f32, 3.0f32] {
+            let b = Bench.new(50, rate)
+            let top: f32 = 0.0
+            let t: f32 = 0.0
+            while t < 8.0 {
+                b.pool.pointer(720.0 + std.f32.sin(t * 50.0) * shaky, 915.0 + std.f32.cos(t * 41.0) * shaky)
+                t += b.tick()
+                top = std.num.max(top, top_of_pool(b.pool))
+            }
+            assert top <= 3.0
+        }
+    }
+}
+
+test "clicks without end, a gap, another size and a window that never stops stay under the ceiling" {
+    for rate in [0u64, 3u64] {
+        let b = Bench.new(100, rate)
+        let top: f32 = 0.0
+        for i in 0u64..40u64 {
+            b.pool.press(300.0 + (i * 397 % 900).to_f32(), 930.0)
+            b.pool.release()
+            for _ in 0..4 { let _ = b.tick() }
+            top = std.num.max(top, top_of_pool(b.pool))
+        }
+        let clicked = b.calm_after()
+        for i in 0u64..80u64 {
+            b.pool.resized(place_of(1440.0 - (i % 40).to_f32() * 12.0, 960.0 - (i % 23).to_f32() * 9.0))
+            let _ = b.tick()
+            top = std.num.max(top, top_of_pool(b.pool))
+        }
+        b.pool.resized(place_of(1440.0, 960.0))
+        let resized = b.calm_after()
+        let _ = b.shake(1.0, 3.0, 137.0)
+        b.now += 7200 * SEC
+        let gap = b.calm_after()
+        top = std.num.max(top, b.shake(4.0, 2.2, 90.0))
+        let shaken = b.calm_after()
+        assert top < 41.0 && clicked <= 3.0 && resized <= 3.0 && gap <= 3.0 && shaken <= 3.0
+    }
+}
+
+test "in a narrow window or a wide one no wave passes the limit, and all of them calm down" {
+    for i in 0u64..12u64 {
+        let w = [600.0f32, 820.0f32, 1440.0f32, 3000.0f32][i % 4]
+        let amount = [1u8, 25u8, 100u8][i / 4]
+        let b = Bench.new(amount, 3)
+        b.pool.resized(place_of(w, 700.0))
+        // Long enough for a drop to land. It raises most in the least blood.
+        if amount == 1 {
+            assert b.calm_after() <= 3.0
+            assert b.leave_alone(5) <= 3.0
+        }
+        let dies: u64 = 77
+        for n in 0u64..120u64 {
+            let x = dice(mut dies) * w
+            // Each width meets three of these, and each amount all four.
+            match (i + i / 4) % 4 {
+                0 => if n % 5 == 0 { b.pool.press(x, 690.0) }
+                1 => b.pool.pointer(x, 690.0)
+                2 => if n % 7 == 0 { b.pool.window_moved(x - w / 2.0, 100.0 - x * 0.1) }
+                _ => if n % 9 == 0 { b.pool.resized(place_of(w - x * 0.2, 700.0 - x * 0.05)) }
+            }
+            let _ = b.tick()
+            assert top_of_pool(b.pool) <= CREST + 0.01
+        }
+        b.pool.pointer_gone()
+        assert b.calm_after() <= 3.0
+    }
+}

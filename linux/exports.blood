@@ -64,7 +64,7 @@ fn on_key(handle: u64, time: u32, key: u32, mods: u32, name: std.ffi.CStr) -> i3
 }
 
 @c_fn("bloodia_on_child_press")
-fn on_child_press(handle: u64) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { child_pressed(handle) } } }
+fn on_child_press(handle: u64, surface: u64) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { child_pressed(handle, surface) } } }
 
 @c_fn("bloodia_watch_pages")
 fn on_watch_pages(handle: u64) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { watch_pages(handle) } } }
@@ -76,7 +76,10 @@ fn on_save(handle: u64) {
     provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { save_due(handle) } }
 }
 
-/// The only call that is not on the engine's UI thread: it runs on the writer's own.
+/// This and the next are the only calls that are not on the engine's UI thread. Each runs on one of its own.
+@c_fn("bloodia_on_work")
+fn on_work(work: u64) { provide { std.sys.SystemFs } { work_on(work) } }
+
 @c_fn("bloodia_on_write")
 fn on_write(write: u64) -> i32 { provide { std.sys.SystemStdio, std.sys.SystemFs } { write_down(write) } }
 
@@ -98,6 +101,14 @@ fn on_readable(handle: u64, _fd: i32, _ready: u32) { provide { std.Unsafe } { pr
 @c_fn("bloodia_on_look")
 fn on_look(handle: u64, _fd: i32, _ready: u32) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { read_look(handle) } } }
 
+/// The file picker has something to say.
+@c_fn("bloodia_on_picked")
+fn on_picked(handle: u64, _fd: i32, _ready: u32) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { read_picker(handle) } } }
+
+/// The work is done.
+@c_fn("bloodia_on_worked")
+fn on_worked(handle: u64, _fd: i32, _ready: u32) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { picture_done(handle) } } }
+
 /// A turn the app asked for itself.
 @c_fn("bloodia_on_turn")
 fn on_turn(handle: u64) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { turn(handle) } } }
@@ -107,6 +118,10 @@ fn on_ask(handle: u64, json: Option<std.ffi.CStr>, reply: u64, context: u64) {
     let .Some(q) = json else { return }
     provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { asked_about_key(handle, q.to_str() ?? "", reply, context) } }
 }
+
+/// The next frame of a movement.
+@c_fn("bloodia_on_frame")
+fn on_frame(handle: u64) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { frame(handle) } } }
 
 @c_fn("bloodia_on_event")
 fn on_event(handle: u64, topic: Option<std.ffi.CStr>, json: Option<std.ffi.CStr>) {

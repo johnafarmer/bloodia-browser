@@ -4,6 +4,8 @@ namespace linux
 struct Page {
     id: app.PageId
     window: app.WindowId
+    /// Its own place, when it does not have the window's.
+    frame: Option<app.PageFrame> = .None
     /// The page's wl_surface. Only on Wayland, and only once the engine named it.
     view: u64 = 0
     /// Counts the times the page was attached to a window, on Wayland.
@@ -12,6 +14,8 @@ struct Page {
     documents: i64 = 0
     /// The first document can accept typing after its first frame.
     ready_at: Option<u64> = .None
+    /// Shown on Wayland, and not drawn since.
+    undrawn: bool = false
     waiting_layout: bool = false
     /// Whether the page shows the engine's error page.
     failed: bool = false
@@ -42,6 +46,22 @@ priv fn page_of_key(key: str) -> Option<app.PageId> {
 }
 
 fn App.page_index(a: App, page: app.PageId) -> Option<u64> { a.pages.find_index { p => p.id == page } }
+
+/// Where the page goes in its window.
+fn App.place_of(a: App, page: app.PageId) -> Option<app.PageFrame> {
+    let p = a.page_index(page)?
+    if a.pages[p].frame is .Some(own) { .Some(own) } else { a.windows[a.window_index(a.pages[p].window)?].frame }
+}
+
+/// The page on the screen that belongs to the keyboard, when nothing of ours holds it.
+fn App.front(a: App, window: app.WindowId) -> Option<app.PageId> {
+    let page = a.browser.keyboard_page(window)?
+    if a.windows[a.window_index(window)?].shown.contains(page) { .Some(page) } else { .None }
+}
+
+fn shown_pages(handle: u64, window: app.WindowId) -> Vec<app.PageId> {
+    std.hot.with_box<App, Vec<app.PageId>>(handle) { a => if a.window_index(window) is .Some(w) { a.windows[w].shown.clone() } else { [] } }
+}
 
 /// `args` is JSON.
 fn request(handle: u64, verb: str, args: str, parent: u64, move asked: Asked) needs { engine.Calls, Callbacks, std.sys.Stdio } {
@@ -81,15 +101,24 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         .Page { op: page } => carry_out_page(handle, page)
         .PlacePage { window, frame } => {
             with_window(handle, window, { mut w => w.frame = .Some(frame) })
-            if is_x11(handle) { place_x11(handle, window) } else { place_wayland(handle, window) }
+            place_pages(handle, window)
+        }
+        .PlacePane { page, frame } => {
+            let window = std.hot.with_box_mut<App, Option<app.WindowId>>(handle) { mut a =>
+                let .Some(p) = a.page_index(page) else { return .None }
+                a.pages[p].frame = frame
+                let .Some(w) = a.window_index(a.pages[p].window) else { return .None }
+                if a.windows[w].shown.contains(page) { .Some(a.windows[w].id) } else { .None }
+            }
+            if window is .Some(id) { if is_x11(handle) { place_x11(handle, id, page) } else { place_wayland(handle, id, page) } }
         }
         .CoverPage { window, areas } => {
             let covers = areas.clone()
             with_window(handle, window, { mut w => w.covers = covers.clone() })
-            if is_x11(handle) { place_x11(handle, window) } else { cover_wayland(handle, window) }
+            if is_x11(handle) { place_pages(handle, window) } else { cover_wayland(handle, window) }
         }
         .FocusPage { window, page } => {
-            if std.hot.with_box<App, bool>(handle, { a => a.browser.keyboard_pending(window, .Some(page)) }) { return }
+            if std.hot.with_box<App, bool>(handle, { a => a.browser.keyboard_pending(window, [page]) }) { return }
             if is_x11(handle) { focus_page_x11(handle, window, page) } else { focus_page_wayland(handle, window, page) }
         }
         .FocusWindow { window } => if is_x11(handle) { focus_window_x11(handle, window) } else { focus_window_wayland(handle, window) }
@@ -97,6 +126,8 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         .Forward { page } => call_page(handle, page, "goForward")
         .Reload { page, fresh } => call_page(handle, page, if fresh { "forceReload" } else { "reload" })
         .Stop { page } => call_page(handle, page, "stopLoading")
+        .Find { page, text, forward } => find(handle, page, text, forward)
+        .StopFinding { page } => call_page(handle, page, "stopFinding")
         .AskToClose { page } => {
             let args = "{\"key\":\"${page_key(page)}\",\"op\":\"executeChromeCommand\",\"command\":$CLOSE_TAB}"
             request(handle, "tab.op", args, parent_of(handle, page), .Leave { page })
@@ -109,10 +140,21 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         .MoveWindow { window } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.move_window(w.host) }
         .Minimize { window } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.minimize_window(w.host) }
         .Maximize { window } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.maximize_window(w.host) }
-        .KeepTheme { theme } => keep_theme(handle, theme)
-        .KeepBlood { blood } => keep_blood(handle, blood)
+        .FillScreen { window, on } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.fill_screen(w.host, if on { 1 } else { 0 }) }
+        .LeaveFullScreen { page } => {
+            request(handle, "tab.op", "{\"key\":\"${page_key(page)}\",\"op\":\"exitFullscreen\"}", parent_of(handle, page), .Nothing)
+        }
+        .AskFile { window, kind } => ask_file(handle, window, kind)
+        .UsePicture { file } => use_picture(handle, file)
+        .KeepSettings { body } => keep_settings(handle, body)
         .Quit => request(handle, "app.quit", "{}", 0, .Nothing)
     }
+}
+
+/// Sends every page of the window to its place again.
+priv fn place_pages(handle: u64, window: app.WindowId) needs { Live } {
+    if !is_x11(handle) { cover_wayland(handle, window) }
+    for page in shown_pages(handle, window) { if is_x11(handle) { place_x11(handle, window, page) } else { place_wayland(handle, window, page) } }
 }
 
 fn with_window(handle: u64, window: app.WindowId, change: |mut Win| -> ()) {
@@ -128,7 +170,10 @@ priv fn carry_out_page(handle: u64, op: app.PageOp) needs { Live } {
             if !opened { handle_events(handle, [app.Event.WindowFailed { window }]) }
             else if is_x11(handle) { announce(handle, window) }
         }
-        .CloseWindow { window } => close_window(handle, window)
+        .CloseWindow { window } => {
+            close_window(handle, window)
+            call_picker_off(handle, window)
+        }
         .Open { page, window, profile, url, adopt, .. } => {
             std.hot.with_box_mut<App, ()>(handle) { mut a => a.pages.push(Page { id: page, window }) }
             let name = profile.engine_name()
@@ -166,7 +211,7 @@ fn forget(handle: u64, page: app.PageId) needs { ui.NativeWindowHost } {
     std.hot.with_box_mut<App, ()>(handle) { mut a =>
         for w in mut a.windows {
             w.retiring.retain { r => r.page != page }
-            if w.shown == .Some(page) { w.shown = .None }
+            w.shown.retain { p => p != page }
         }
         a.pages.retain { p => p.id != page }
     }
@@ -176,10 +221,11 @@ fn forget(handle: u64, page: app.PageId) needs { ui.NativeWindowHost } {
 fn show(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
     std.hot.with_box_mut<App, ()>(handle) { mut a =>
         let .Some(w) = a.window_index(window) else { return }
-        a.windows[w].shown = .Some(page)
+        a.windows[w].shown.retain { p => p != page }
+        a.windows[w].shown.push(page)
         a.windows[w].retiring.retain { r => r.page != page }
     }
-    if is_x11(handle) { show_x11(handle, window) } else { show_wayland(handle, window, page) }
+    if is_x11(handle) { show_x11(handle, window, page) } else { show_wayland(handle, window, page) }
 }
 
 /// Hides the page once nothing bare would show. On X11 the page that replaced it already covers it.
@@ -187,13 +233,13 @@ fn hide(handle: u64, page: app.PageId) needs { Live } {
     let window = std.hot.with_box_mut<App, Option<app.WindowId>>(handle) { mut a =>
         let .Some(p) = a.page_index(page) else { return .None }
         let .Some(w) = a.window_index(a.pages[p].window) else { return .None }
-        if a.windows[w].shown == .Some(page) { a.windows[w].shown = .None }
+        a.windows[w].shown.retain { p => p != page }
         a.windows[w].retiring.push(Retiring { page })
         .Some(a.windows[w].id)
     }
     let .Some(id) = window else { return }
     if !is_x11(handle) { cover_wayland(handle, id); return }
-    if window_of(handle, id) is .Some(w) { if w.shown.is_some() { retire(handle, id, true) } }
+    if !shown_pages(handle, id).is_empty() { retire(handle, id, true) }
 }
 
 /// Hides, and closes if asked, the pages that wait for it. Without `covered` only when no page took their place.
@@ -201,7 +247,7 @@ fn retire(handle: u64, window: app.WindowId, covered: bool) needs { Live } {
     if key_waits(handle, window) { return }
     let pages = std.hot.with_box_mut<App, Vec<Retiring>>(handle) { mut a =>
         let .Some(w) = a.window_index(window) else { return [] }
-        if !covered && a.windows[w].shown.is_some() { return [] }
+        if !covered && !a.windows[w].shown.is_empty() { return [] }
         std.mem.take(mut a.windows[w].retiring)
     }
     for r in pages { let_go(handle, window, r) }

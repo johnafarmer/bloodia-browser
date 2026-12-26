@@ -1,5 +1,10 @@
 #!/bin/sh
-# The C compiler for Linux builds (BLOOD_CC): Clang 19 or newer with wgpu-native from tools/get-blood in reach.
+# The Mac's loader takes interposing libraries only at launch.
+if [ "$(uname -s)" = Darwin ]; then
+  exec clang -Xlinker -needed_library -Xlinker "$PWD/build/Bloodia.app/Contents/Frameworks/BloodiaStorage.dylib" "$@"
+fi
+
+# On Linux use Clang 19 or newer with wgpu-native from tools/get-blood in reach.
 wgpu="$(cd "$(dirname "$0")/.." && pwd)/.deps/wgpu"
 clang="$(command -v clang-19 || echo clang)"
 exec "$clang" -DUI_LINUX_HAS_WGPU=1 -isystem "$wgpu/include" -L"$wgpu/lib" -Wl,-rpath,"$wgpu/lib" "$@"

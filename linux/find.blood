@@ -1,0 +1,12 @@
+/// Finding words in a page.
+namespace linux
+
+fn find(handle: u64, page: app.PageId, text: str, forward: bool) needs { engine.Calls, Callbacks, std.sys.Stdio } {
+    let args = "{\"key\":\"${page_key(page)}\",\"method\":\"find\",\"text\":${quoted(text)},\"forward\":$forward}"
+    request(handle, "tab.call", args, parent_of(handle, page), .Nothing)
+}
+
+fn found(page: app.PageId, data: std.json.Cursor) -> app.Event fails { std.json.Bad } {
+    let (count, active) = (data.i64_or("count", 0)?, data.i64_or("active", 0)?)
+    .Found { page, count: std.num.max(count, 0).to_u64(), active: std.num.max(active, 0).to_u64(), done: data.bool_or("final", false)? }
+}

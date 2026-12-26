@@ -22,14 +22,18 @@ static NSColor *pageColor;
 // What Blood was last told.
 @property NSString *toldURL, *toldTitle, *toldIcon;
 @property bool toldFailed, toldLoading, toldSound;
-@property uint32_t toldCanGo;
+@property uint32_t toldCanGo, toldProgress;
+// A load began or ended since the last report. One that did both, such as a file, is told as an end.
+@property bool loadingChanged;
 - (instancetype)initWithIdent:(uint64_t)ident window:(BloodiaWindow *)window;
 - (void)take:(ArdiaCoreTab *)tab;
 - (void)show;
+- (void)comeForward;
 - (void)report;
 @end
 
 static BloodiaPage *numbered(uint64_t page) { return pages[@(page)]; }
+BloodiaPage *pageNumbered(uint64_t ident) { return numbered(ident); }
 
 static BloodiaPage *pageOf(ArdiaCoreTab *tab) {
     for (BloodiaPage *page in pages.objectEnumerator) if (tab && page.tab == tab) return page;
@@ -67,53 +71,79 @@ static NSView *crashNotice(NSRect frame) {
     tab.delegate = self;
     tab.contentsBackgroundColor = pageColor;
     // A page in the background is laid out at the size it will be shown in.
-    tab.view.frame = _window.pageFrame;
+    tab.view.frame = self.frame;
     tell((Notice){.kind = NoticeOpened, .page = _ident}, nil);
+    [self tabDidChangeSecurity:tab];
     [self note];
+}
+
+- (NSRect)frame { return [_window frameOf:_place]; }
+
+- (void)setPlace:(NSRect)place {
+    _place = place;
+    _tab.view.frame = self.frame;
+    if (_window.shown == self) _window.shown = self;
 }
 
 - (void)show {
     NSView *view = _tab.view;
     if (!view) return;
-    _window.owner.activeProfile = _tab.profile;
-    [_window.owner activateTab:_tab];
-    view.frame = _window.pageFrame;
+    [self comeForward];
+    view.frame = self.frame;
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     // The engine hides the view of a page made in the background.
     view.hidden = NO;
-    // A loaded page goes under the one it replaces until the engine has drawn it again. Any other goes over it at once.
-    bool waits = _window.shown != self && _window.held != self && self.committed.length && !_notice;
-    if (waits) _oldPicture = self.picture;
-    if (_window.held == self) _window.held = nil;
-    if (waits && !_window.held) _window.held = _window.shown;
-    NSView *above = waits && _window.held ? _window.held.tab.view : _window.canvas;
+    NSArray<BloodiaPage *> *there = [_window.pages arrayByAddingObjectsFromArray:_window.held];
+    // A loaded page goes under those it may replace until the engine has drawn it again. Any other goes over them at once.
+    // A window nobody sees gets no frames, so nothing there would end the wait.
+    self.waiting = there.count && ![there containsObject:self] && self.committed.length && !_notice && _window.visible;
+    if (_waiting) _oldPicture = self.picture;
+    NSView *above = _window.canvas;
+    if (_waiting) {
+        NSArray<NSView *> *views = [there valueForKeyPath:@"tab.view"];
+        for (NSView *each in _window.canvas.superview.subviews) if ([views containsObject:each]) { above = each; break; }
+    }
     [_window.canvas.superview addSubview:view positioned:NSWindowBelow relativeTo:above];
-    if (!waits) [_window letGo];
-    _window.shown = self;
+    [_window.held removeObject:self];
+    if (![_window.pages containsObject:self]) [_window.pages addObject:self];
+    [_window letGo];
     [_tab noteInShownSlot];
     [_tab noteShownByHost:YES];
 }
 
+// The engine's window has one active tab, whose dialogs it brings up. It is the one the person is in.
+- (void)comeForward {
+    _window.owner.activeProfile = _tab.profile;
+    [_window.owner activateTab:_tab];
+    _window.shown = self;
+}
+
 - (void)hide {
-    if (_window.shown == self) {
-        _window.shown = nil;
-        [_window letGo];
-    }
-    if (_window.held != self) [self leave];
+    if (![_window.pages containsObject:self]) return;
+    [_window.pages removeObject:self];
+    if (_window.shown == self) _window.shown = _window.pages.lastObject;
+    for (BloodiaPage *page in _window.pages) if (page.waiting) return [_window hold:self];
+    [self leave];
+    [_window letGo];
 }
 
 - (void)leave {
+    self.waiting = false;
     [_tab noteShownByHost:NO];
     [_tab.view removeFromSuperview];
     if (_closing) [_tab closeNow];
 }
 
-- (bool)drawn {
-    id picture = self.picture;
-    if (!picture || picture == _oldPicture) return false;
+- (void)checkDrawn {
+    id picture = _waiting ? self.picture : nil;
+    if (!picture || picture == _oldPicture) return;
+    self.waiting = false;
+}
+
+- (void)setWaiting:(bool)waiting {
+    _waiting = waiting;
     // It can be a whole screen of memory.
-    _oldPicture = nil;
-    return true;
+    if (!waiting) _oldPicture = nil;
 }
 
 // The engine keeps the page's picture two layers below the view that draws it, and puts a new one there when it draws again.
@@ -149,6 +179,8 @@ static NSView *crashNotice(NSRect frame) {
     if (url.length && !_notice && (![url isEqualToString:_toldURL] || _failed != _toldFailed)) {
         _toldURL = url;
         _toldFailed = _failed;
+        // History names each address, and this one may have the title of the last.
+        _toldTitle = @"";
         tell((Notice){.kind = NoticeCommitted, .page = _ident, .flags = _failed}, utf8(url));
     }
     if (![title isEqualToString:_toldTitle]) {
@@ -164,9 +196,16 @@ static NSView *crashNotice(NSRect frame) {
         _toldCanGo = canGo;
         tell((Notice){.kind = NoticeCanGo, .page = _ident, .flags = canGo}, nil);
     }
-    if (_tab.loading != _toldLoading) {
+    if (_tab.loading != _toldLoading || (_loadingChanged && !_tab.loading)) {
         _toldLoading = _tab.loading;
+        _toldProgress = 0;
         tell((Notice){.kind = NoticeLoading, .page = _ident, .flags = _toldLoading}, nil);
+    }
+    _loadingChanged = false;
+    uint32_t progress = _toldLoading ? (uint32_t)(MIN(MAX(_tab.progress, 0), 1) * 100) : 0;
+    if (progress != _toldProgress) {
+        _toldProgress = progress;
+        tell((Notice){.kind = NoticeProgress, .page = _ident, .flags = progress}, nil);
     }
     if (_tab.audible != _toldSound) {
         _toldSound = _tab.audible;
@@ -176,10 +215,19 @@ static NSView *crashNotice(NSRect frame) {
 
 - (void)tabDidChangeTitle:(id)tab { [self note]; }
 - (void)tabDidChangeURL:(id)tab { [self note]; }
-- (void)tabDidChangeLoading:(id)tab { [self note]; }
+- (void)tabDidChangeLoading:(id)tab {
+    _loadingChanged = true;
+    [self note];
+}
+- (void)tabDidChangeProgress:(id)tab { [self note]; }
 - (void)tabDidChangeFavicon:(id)tab { [self note]; }
 - (void)tabDidChangeNavigationState:(id)tab { [self note]; }
 - (void)tabDidChangeAudio:(id)tab { [self note]; }
+- (void)tabDidChangeSecurity:(ArdiaCoreTab *)tab {
+    NSDictionary *info = tab.securityInfo;
+    NSUInteger at = [@[@"secure", @"mixed", @"insecure", @"certificateError"] indexOfObject:info[@"level"] ?: @""];
+    tell((Notice){.kind = NoticeLinked, .page = _ident, .flags = at == NSNotFound ? 0 : (uint32_t)at + 1}, utf8(info[@"url"] ?: @""));
+}
 
 // For a page that will not load the engine commits its own error page first, and then says why.
 - (void)tabDidCommitDocument:(id)tab {
@@ -203,11 +251,8 @@ static NSView *crashNotice(NSRect frame) {
     tell((Notice){.kind = NoticeCrashed, .page = _ident}, nil);
 }
 
-// Bloodia has no screens for these yet, so each gets the answer a person who declines would give.
-- (NSArray<NSString *> *)tab:(id)tab answerFileChooser:(NSDictionary *)chooser {
-    tellRefused(tab, RefusedOther);
-    return @[];
-}
+// Bloodia has no screen for this yet, so it gets the answer a person who declines would give. A file chooser is not here:
+// without an answer from us the engine brings up the system's own panel.
 - (void)tab:(id)tab externalAppRequest:(NSDictionary *)request {
     dispatch_async(dispatch_get_main_queue(), ^{
         [engineClass() resolveExternalApp:request[@"id"] open:NO remember:NO];
@@ -244,7 +289,10 @@ static NSView *crashNotice(NSRect frame) {
         if (isQuitting()) tell((Notice){.kind = NoticeQuitting}, nil);
         [page hide];
         // Nothing of it is left to hold.
-        if (page.window.held == page) [page.window letGo];
+        if ([page.window.held containsObject:page]) {
+            [page.window.held removeObject:page];
+            [page leave];
+        }
         [pages removeObjectForKey:@(page.ident)];
         tell((Notice){.kind = NoticeClosed, .page = page.ident}, nil);
     }
@@ -268,9 +316,7 @@ static NSView *crashNotice(NSRect frame) {
 }
 
 - (void)window:(id)owner tab:(ArdiaCoreTab *)tab didChangeFullscreen:(BOOL)on {
-    if (!on) return;
-    dispatch_async(dispatch_get_main_queue(), ^{ [tab exitFullscreen]; });
-    tellRefused(tab, RefusedFullScreen);
+    tell((Notice){.kind = NoticePageFilled, .page = pageOf(tab).ident, .flags = on}, nil);
 }
 - (void)window:(id)owner passwordPrompt:(NSDictionary *)prompt forTab:(ArdiaCoreTab *)tab {
     dispatch_async(dispatch_get_main_queue(), ^{ [tab resolvePasswordPrompt:@"dismiss" username:nil password:nil]; });
@@ -344,6 +390,7 @@ void bloodia_page_color(uint32_t rgb) {
     for (BloodiaPage *page in pages.objectEnumerator) page.tab.contentsBackgroundColor = pageColor;
 }
 
+void bloodia_leave_full_screen(uint64_t page) { [numbered(page).tab exitFullscreen]; }
 void bloodia_mute(uint64_t page, bool muted) { numbered(page).tab.muted = muted; }
 void bloodia_show(uint64_t page) { [numbered(page) show]; }
 void bloodia_hide(uint64_t page) { [numbered(page) hide]; }
@@ -355,7 +402,13 @@ void bloodia_reload(uint64_t page, bool fresh) {
     else [numbered(page).tab reload];
 }
 
+// An empty box gives the page the window's place.
+void bloodia_place_pane(uint64_t page, float x, float y, float width, float height) {
+    numbered(page).place = NSMakeRect(x, y, width, height);
+}
+
 void bloodia_focus(uint64_t page) {
+    if (numbered(page).window.shown != numbered(page)) [numbered(page) comeForward];
     [numbered(page).tab focus];
     // Update the active text input client before AppKit delivers another key.
     [NSApp updateWindows];
@@ -370,7 +423,7 @@ void bloodia_close_page(uint64_t ident) {
     tab.delegate = nil;
     if (!leaving) leaving = [NSMapTable strongToStrongObjectsMapTable];
     if (tab) [leaving setObject:page.window forKey:tab];
-    if (page.window.held == page) page.closing = true;
+    if ([page.window.held containsObject:page]) page.closing = true;
     else [tab closeNow];
 }
 

@@ -50,21 +50,6 @@ test "a field's text moves only as far as its cursor needs" {
     assert field_scroll(200.0, 500.0, 100.0) == 114.0
 }
 
-test "the theme menu checks the chosen theme and reads back what is picked" {
-    for theme in [Theme.Dark, Theme.Light, Theme.System] {
-        let m = theme_menu(.Mac, 280.0, theme, BLOOD)
-        let checked: u64 = 0
-        for item in m.items {
-            if item is .Entry { id, checked: on, .. } && on {
-                checked += 1
-                assert theme_of(id) == .Some(theme)
-            }
-        }
-        assert checked == 1
-    }
-    assert theme_of(9) is .None
-}
-
 priv fn bar() -> CommandView {
     let field = ui.TextField {}
     field.set("one.example")
@@ -209,9 +194,22 @@ test "no two parts share a name with everything open" {
         d.win.peek = true
         d.win.command = .Some(bar())
         d.win.notice = "Bloodia can't do this yet"
-        d.win.menu = .Some(theme_menu(frame, 280.0, .System, BLOOD))
+        d.win.menu = .Some(small_menu())
         let w = open(d)
         let seen: Set<u64> = Set.new()
         for id in w.slab.shown.id { assert seen.insert(id.bits) }
     }
+}
+
+test "a page that has all of the window shares it with the notice alone" {
+    let d = desk(.Linux, .Page)
+    d.win.filled = true
+    let all = ui.Rect.new(0.0, 0.0, 1000.0, 700.0)
+    assert page_box(d.win, 1000.0, 700.0) == all
+    assert covers(d.win, 1000.0, 700.0).is_empty()
+    assert strays(open(d), all, ui.Rect.new(0.0, 0.0, 0.0, 0.0)) == 0
+    d.win.notice = "Bloodia can't do this yet"
+    assert covers(d.win, 1000.0, 700.0) == [notice_box(all)]
+    d.win.frame = .Mac
+    assert mac_buttons(d.win) is .None
 }

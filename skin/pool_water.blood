@@ -1,0 +1,187 @@
+/// The pool: liquid in a long, shallow box, as wide as the window. It is kept as heights and, between each two heights, a
+/// flow. What leaves one place arrives in the next, so none is made or lost. Lengths are points, times seconds.
+namespace skin
+
+const POINTS: u64 = 96
+const FLOWS: u64 = 95
+
+/// How fast a wave runs over a pool of the usual depth.
+const WAVE: f32 = 1152.0
+const USUAL_DEPTH: f32 = 85.0
+/// The most the pool swings on the whole.
+const HIGHEST: f32 = 25.0
+/// No single wave stands higher than this, and none digs deeper.
+const CREST: f32 = 40.0
+/// Thickness. It takes the short ripples first and leaves the long swell.
+const THICK: f32 = 10_000.0
+
+struct Water {
+    /// Heights over the still surface. They add up to nothing.
+    pub h: [f32; 96] = [0.0; 96]
+    /// The heights one step ago.
+    pub was: [f32; 96] = [0.0; 96]
+    /// How fast each height changes.
+    pub rate: [f32; 96] = [0.0; 96]
+    pub wet: [f32; 96] = [0.0; 96]
+    /// The flow from each point to the next, positive to the right.
+    pub flow: [f32; 95] = [0.0; 95]
+    pub depth: f32 = 0.0
+    /// The space between two points.
+    pub gap: f32 = 15.0
+    /// How high the whole swing is, moving and standing parts together.
+    pub swing: f32 = 0.0
+    pub stir: f32 = 0.0
+    /// A finger lifts the surface by this much at `hand_x`, or presses it down.
+    pub lift: f32 = 0.0
+    pub hand_x: f32 = 0.0
+}
+
+fn Water.at(w: Water, x: f32) -> f32 {
+    let q = std.num.clamp(x / w.gap, 0.0, 94.999)
+    let i = q.to_u64()
+    let t = q - i.to_f32()
+    w.h[i] + (w.h[i + 1] - w.h[i]) * t
+}
+
+/// Another depth. The waves keep their share of it, so they never reach the ground.
+fn Water.deepen(mut w: Water, depth: f32) {
+    if depth < w.depth {
+        let k = if depth > 0.5 { depth / w.depth } else { 0.0 }
+        for i in 0..POINTS {
+            w.h[i] *= k
+            w.was[i] *= k
+            w.wet[i] *= k
+        }
+        for i in 0..FLOWS { w.flow[i] *= k }
+    }
+    w.depth = depth
+}
+
+/// Pushes the liquid away from `x` at first `speed` points a second, over `wide` points. It comes back as a ring.
+fn Water.hit(mut w: Water, x: f32, speed: f32, wide: f32) {
+    if w.depth < 1.0 { return }
+    let half = std.num.max(wide, w.gap * 1.6)
+    let push = std.num.min(speed, 12.0 * w.depth) * wide / w.depth
+    for i in 0..FLOWS {
+        let q = ((i.to_f32() + 0.5) * w.gap - x) / half
+        w.flow[i] += push * q * std.f32.exp(-0.5 * q * q)
+    }
+}
+
+/// The window sped up by this much. The liquid stays behind, so all of the pool tilts, and going up or down it bulges.
+fn Water.jolt(mut w: Water, dx: f32, dy: f32) {
+    if w.depth < 1.0 { return }
+    let tilt = 0.055 * 95.0 * w.gap / (w.depth * 0.5 + USUAL_DEPTH * 0.5)
+    for i in 0..FLOWS {
+        let s = (i.to_f32() + 0.5) / 95.0
+        w.flow[i] += dy * 0.10 * std.f32.sin(s * std.f32.TAU * 2.0) - dx * tilt * 4.0 * s * (1.0 - s)
+    }
+}
+
+/// One step of `dt`. `settle` goes from 0 to 1 as everything comes to rest.
+fn Water.step(mut w: Water, dt: f32, settle: f32) {
+    w.was = w.h
+    if w.depth < 1.0 {
+        w.stir = 0.0
+        return
+    }
+    w.hold_down()
+    let calm = std.f32.exp(-w.swing * w.swing / 64.0)
+    let keep = std.f32.exp(-(2.5 + 2.8 * calm) * dt * 0.5)
+    for _ in 0..2 { w.half_step(dt * 0.5, keep) }
+    let sum: f32 = 0.0
+    for i in 0..POINTS {
+        sum += w.rate[i].abs()
+        let left = w.wet[i] - (6.0 + 0.9 * (w.wet[i] - w.h[i])) * (1.0 + 10.0 * settle) * dt
+        w.wet[i] = std.num.max(left, w.h[i])
+    }
+    let stir = std.num.min(sum / 96.0 / 120.0, 1.0) * (1.0 - settle)
+    w.stir += (stir - w.stir) * std.num.min((if stir > w.stir { 8.0f32 } else { 1.8f32 }) * dt, 1.0)
+}
+
+/// Measures the swing and takes away what is over the ceiling, from the heights and from the flows that would feed them.
+priv fn Water.hold_down(mut w: Water) {
+    let still: f32 = 0.0
+    let moving: f32 = 0.0
+    for i in 0..POINTS { still += w.h[i] * w.h[i] }
+    for i in 0..FLOWS { moving += w.flow[i] * w.flow[i] }
+    let high = std.f32.sqrt(2.0 / 96.0 * still)
+    let quick = std.f32.sqrt(2.0 / 96.0 * moving * w.depth / w.pull())
+    let most = std.num.min(HIGHEST, w.depth * 0.6)
+    let k = std.num.min(1.0, most / std.num.max(high, 0.001))
+    // A shake turns before its flow has become height, so a flow may hold more. What is too much goes on its way up.
+    let flow = std.num.min(k, 2.2 * most / std.num.max(quick, 0.001))
+    if k < 1.0 { for i in 0..POINTS { w.h[i] *= k } }
+    if flow < 1.0 { for i in 0..FLOWS { w.flow[i] *= flow } }
+    w.swing = std.f32.hypot(high * k, quick * flow)
+}
+
+/// The weight that levels the pool. A deep one is quicker, and none is too quick for the space between two points.
+priv fn Water.pull(w: Water) -> f32 {
+    // Over a wide window it takes no longer than over one of 1440, or it would never lie still.
+    let speed = WAVE * std.f32.sqrt(std.f32.sqrt(w.depth / USUAL_DEPTH)) * std.num.max(w.gap * 95.0 / 1440.0, 1.0)
+    let c = std.num.min(speed, 130.0 * w.gap)
+    c * c / w.depth
+}
+
+priv fn Water.half_step(mut w: Water, dt: f32, keep: f32) {
+    let fall = w.pull() * dt / w.gap
+    let thick = std.num.min(THICK * dt / (w.gap * w.gap), 0.2)
+    // What stands higher runs to what stands lower, and neighbors drag each other along.
+    let before: f32 = 0.0
+    let high = w.h[0] - w.finger(0)
+    for i in 0..FLOWS {
+        let next = w.h[i + 1] - w.finger(i + 1)
+        let here = w.flow[i]
+        let after: f32 = if i + 1 < FLOWS { w.flow[i + 1] } else { 0.0 }
+        w.flow[i] = (here - fall * (next - high) + thick * (before + after - 2.0 * here)) * keep
+        before = here
+        high = next
+    }
+    // The liquid itself moves. Where it comes from decides how much there is, and an empty place gives nothing. No flow
+    // is so quick that it could throw a wave up where it stops.
+    let most = std.num.min(0.4 * w.gap / dt, 2.3 * std.num.min(HIGHEST, w.depth * 0.5) * std.f32.sqrt(w.pull() / w.depth))
+    let arrives: f32 = 0.0
+    for i in 0..POINTS {
+        let leaves: f32 = 0.0
+        if i < FLOWS {
+            w.flow[i] = std.num.clamp(w.flow[i], -most, most)
+            let right = w.flow[i] > 0.0
+            let from = if right { w.h[i] } else { w.h[i + 1] }
+            let to = if right { w.h[i + 1] } else { w.h[i] }
+            let deep = std.num.max(w.depth + from, 0.0)
+            // Two flows can meet in one place, so each gets half of the room that is left there.
+            let room = std.num.max(std.num.min(CREST - to, CREST + from), 0.0) * 0.5 * w.gap / (dt * std.num.max(deep, 1.0))
+            w.flow[i] = std.num.clamp(w.flow[i], -room, room)
+            leaves = w.flow[i] * deep
+        }
+        w.rate[i] = (arrives - leaves) / w.gap
+        w.h[i] += w.rate[i] * dt
+        arrives = leaves
+    }
+}
+
+priv fn Water.finger(w: Water, i: u64) -> f32 {
+    if w.lift.abs() < 0.05 { return 0.0 }
+    let q = (i.to_f32() * w.gap - w.hand_x) / std.num.max(62.0, w.gap * 1.6)
+    if q.abs() > 4.0 { 0.0 } else { w.lift * std.f32.exp(-0.5 * q * q) }
+}
+
+/// All of it at once: weight times height, and speed. Only for comparing.
+fn Water.energy(w: Water) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..POINTS { sum += w.pull() * w.h[i] * w.h[i] }
+    for i in 0..FLOWS { sum += (w.depth + (w.h[i] + w.h[i + 1]) * 0.5) * w.flow[i] * w.flow[i] }
+    sum
+}
+
+fn Water.flatten(mut w: Water) {
+    w.h = [0.0; 96]
+    w.was = [0.0; 96]
+    w.rate = [0.0; 96]
+    w.wet = [0.0; 96]
+    w.flow = [0.0; 95]
+    w.swing = 0.0
+    w.stir = 0.0
+    w.lift = 0.0
+}

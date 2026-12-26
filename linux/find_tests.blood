@@ -1,0 +1,30 @@
+namespace linux
+
+test "a search goes to the engine with its text as one JSON string, and the counts come back" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let page = key_at(handle, 0)
+        tell(handle, .Do { command: .FindInPage })
+        engine.fake.Fake.clear()
+        let change = ui.FieldChange { operation: .Commit, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "say \"é\",\\" }
+        tell(handle, .Did { act: .EditFind { edit: skin.Edit { change } } })
+        assert engine.fake.Fake.log().to_str()? == "tab.call {\"key\":\"$page\",\"method\":\"find\",\"text\":\"say \\\"é\\\",\\\\\",\"forward\":true} 42\n"
+        engine.fake.Fake.clear()
+        for data in ["{\"count\":-1,\"active\":-1,\"final\":false}", "{\"count\":3,\"active\":1,\"final\":true}", "{\"count\":\"x\"}"] { emit_tab(page, "find", data) }
+        tell(handle, .Do { command: .FindPrevious })
+        assert engine.fake.Fake.log().to_str()?.contains("\"forward\":false")
+        engine.fake.Fake.clear()
+        emit_tab(page, "find", "{\"count\":3,\"active\":1,\"final\":true}")
+        engine.fake.Fake.clear()
+        tell(handle, .Did { act: .CloseFind })
+        assert asked().contains("tab.call stopFinding $page")
+        close_app(handle)
+    } }
+}
+
+test "what the engine counts is never below nothing" {
+    let page = app.PageId { n: 4 }
+    let some = found(page, std.json.Cursor.new("{\"count\":3,\"active\":2,\"final\":true}"))?
+    assert some is .Found { page: p, count: 3, active: 2, done: true } && p == page
+    assert found(page, std.json.Cursor.new("{\"count\":-1,\"active\":-1}"))? is .Found { count: 0, active: 0, .. }
+}

@@ -1,0 +1,107 @@
+/// Turns a picture file from anywhere into pixels a window can use. Nothing in the file is believed: its kind and size are
+/// checked before any memory is taken for them, and only pixels leave.
+namespace store
+
+/// The longest side a window has a use for.
+pub const PICTURE_SIDE: u32 = 3840
+priv const MOST_SIDE: u32 = 16384
+/// More than the 50 megapixels of today's phones. Decoded, that is at most 256 MB.
+priv const MOST_PIXELS: u64 = 64_000_000
+/// A PNG of the largest file size, in the 8 KB pieces that libpng writes, has some 5000.
+priv const MOST_CHUNKS: u64 = 16384
+
+/// The picture as a person sees it: turned upright, and no longer than `PICTURE_SIDE` on a side. Of an animation it is the
+/// first frame.
+fn read_photo(bytes: [u8]) -> image.Image fails { image.Error } {
+    let head = check(bytes, [.Jpeg, .Png, .Webp, .Gif], MOST_SIDE)?
+    if head.format != .Jpeg { return shrink(image.decode(bytes, caps())?)? }
+    // A JPEG can be decoded at a part of its size, in eighths, which spares most of the memory of a large one.
+    let long = std.num.max(head.w, head.h)
+    let scale: u32 = 8
+    while scale > 1 && long * (scale / 2) / 8 >= PICTURE_SIDE { scale = scale / 2 }
+    turn(shrink(image.jpeg_decode_with(bytes, caps(), image.JpegOptions { scale })?)?, orientation(bytes))
+}
+
+fn check(bytes: [u8], kinds: Vec<image.Format>, side: u32) -> image.Header fails { image.Error } {
+    let head = image.inspect(bytes, caps())?
+    if !kinds.contains(head.format) { fail .Unsupported }
+    if head.w > side || head.h > side { fail .PixelLimit { w: head.w, h: head.h } }
+    head
+}
+
+fn caps() -> image.Caps { image.Caps { max_pixels: MOST_PIXELS, max_chunks: MOST_CHUNKS } }
+
+priv fn shrink(move img: image.Image) -> image.Image fails { image.Error } {
+    let long = std.num.max(img.w, img.h).to_u64()
+    if long <= PICTURE_SIDE.to_u64() { return img }
+    image.resize(img, shorter(img.w, long), shorter(img.h, long))?
+}
+
+priv fn shorter(side: u32, long: u64) -> u32 { std.num.max((side.to_u64() * PICTURE_SIDE.to_u64() + long / 2) / long, 1).to_u32() }
+
+/// The picture turned and mirrored from the way it was stored, `how` being the EXIF orientation from 1 to 8.
+fn turn(move img: image.Image, how: u8) -> image.Image {
+    if how < 2 || how > 8 { return img }
+    let (w, h) = (img.w.to_u64(), img.h.to_u64())
+    let (across, down) = if how > 4 { (h, w) } else { (w, h) }
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..down {
+        for x in 0..across {
+            let (from_x, from_y) = match how {
+                2 => (w - 1 - x, y)
+                3 => (w - 1 - x, h - 1 - y)
+                4 => (x, h - 1 - y)
+                5 => (y, x)
+                6 => (y, h - 1 - x)
+                7 => (w - 1 - y, h - 1 - x)
+                _ => (w - 1 - y, x)
+            }
+            let at = (from_y * w + from_x) * 4
+            out.push_bytes(img.pixels[at..at + 4])
+        }
+    }
+    image.Image { w: across.to_u32(), h: down.to_u32(), pixels: move out }
+}
+
+/// How the camera was held, from the JPEG's EXIF block, or 1 when it does not say so in a way that can be read.
+fn orientation(jpeg: [u8]) -> u8 {
+    let at: u64 = 2
+    // Every segment before the picture itself begins with FF, its kind and its length.
+    while at + 4 <= jpeg.len() && jpeg[at] == 0xff {
+        let kind = jpeg[at + 1]
+        // Any number of FF may stand before a kind.
+        if kind == 0xff { at += 1; continue }
+        let size = number(jpeg, at + 2, 2, false)
+        if kind == 0xda || size < 2 || size > jpeg.len() - at - 2 { return 1 }
+        let body = jpeg[at + 4..at + 2 + size]
+        if kind == 0xe1 && body.len() > 6 && std.bytes.eq(body[0..6], b"Exif\0\0") { return tiff_orientation(body[6..body.len()]) }
+        at += 2 + size
+    }
+    1
+}
+
+priv const ORIENTATION: u64 = 0x0112
+priv const SHORT: u64 = 3
+
+priv fn tiff_orientation(tiff: [u8]) -> u8 {
+    if tiff.len() < 8 { return 1 }
+    let little = std.bytes.eq(tiff[0..4], b"II\x2a\0")
+    if !little && !std.bytes.eq(tiff[0..4], b"MM\0\x2a") { return 1 }
+    let first = number(tiff, 4, 4, little)
+    if first + 2 > tiff.len() { return 1 }
+    for i in 0..number(tiff, first, 2, little) {
+        let entry = first + 2 + i * 12
+        if entry + 12 > tiff.len() { return 1 }
+        if number(tiff, entry, 2, little) != ORIENTATION { continue }
+        let how = number(tiff, entry + 8, 2, little)
+        return if number(tiff, entry + 2, 2, little) == SHORT && how >= 1 && how <= 8 { how.to_u8() } else { 1 }
+    }
+    1
+}
+
+/// The number in `size` bytes at `at`, which are there.
+priv fn number(bytes: [u8], at: u64, size: u64, little: bool) -> u64 {
+    let n: u64 = 0
+    for i in 0..size { n = (n << 8) | bytes[if little { at + size - 1 - i } else { at + i }].to_u64() }
+    n
+}

@@ -1,0 +1,254 @@
+/// The blood of the tab list as numbers: how old something is goes in, bodies of liquid come out. Nothing here keeps
+/// anything, so a movement can be asked for at any age. Lengths are points, times seconds.
+namespace skin
+
+/// How much blood there is. Every part is 1 at `BLOOD`, and `more` is what lies above it.
+@derive(Copy)
+struct Dose {
+    /// The size of a drop.
+    pub drop: f32
+    /// How thick the trickle on the steps is.
+    pub thread: f32
+    pub pool: f32
+    /// How solid it all is. Only the last bit above nothing is thin.
+    pub ink: f32
+    /// 0 to 1.
+    pub more: f32
+}
+
+fn dose(blood: u8) -> Dose {
+    let b = std.num.min(blood, 100).to_f32() / 50.0
+    let less = std.num.min(b, 1.0)
+    let more = std.num.max(b - 1.0, 0.0)
+    let size = std.f32.pow(less, 0.6)
+    Dose { drop: size * (1.0 + 0.45 * more), thread: size * (1.0 + 1.3 * more), pool: size * (1.0 + 1.1 * more), ink: smooth(0.0, 0.35, b), more }
+}
+
+/// A body of liquid, and the box that it never leaves.
+struct Blot { pub liquid: ui.canvas.Liquid, pub cut: ui.Rect }
+
+fn smooth(from: f32, to: f32, x: f32) -> f32 {
+    let t = ui.clamp01((x - from) / (to - from))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A number from 0 to 1 that is always the same for `i`, so nothing jumps from one frame to the next.
+fn wave(i: u64) -> f32 {
+    let s = std.f64.sin(i.to_f64() * 127.1 + 11.7) * 43758.5453
+    (s - std.f64.floor(s)).to_f32()
+}
+
+fn stroke(x: f32, y: f32, r: f32, to_x: f32, to_y: f32, to_r: f32, melt: f32 = 1.0) -> ui.canvas.LiquidStroke {
+    ui.canvas.LiquidStroke { a: ui.canvas.Pt.new(x, y), ra: r, b: ui.canvas.Pt.new(to_x, to_y), rb: to_r, melt }
+}
+
+const NO_DROP: ui.canvas.LiquidDrop = ui.canvas.LiquidDrop {}
+
+fn liquid(move strokes: Vec<ui.canvas.LiquidStroke>, drop: ui.canvas.LiquidDrop, melt: f32) -> ui.canvas.Liquid {
+    ui.canvas.Liquid { strokes: move strokes, drop, melt }
+}
+
+/// A drop on its way down: round when slow, drawn out when fast.
+fn falling(x: f32, y: f32, r: f32, speed: f32) -> ui.canvas.LiquidDrop {
+    let len = ui.clamp01(speed.abs() / 340.0) * r * 1.6
+    let ball = if r > 0.0 { r * (1.0 - 0.10 * ui.clamp01(len / r)) } else { 0.0 }
+    ui.canvas.LiquidDrop { at: ui.canvas.Pt.new(x, y - len), len, r: ball, neck: ball * 0.52, foot: ball * 0.26 }
+}
+
+/// Blood hanging from (x, y), its middle `len` below. `hold` is how much still holds it: at 0 it lets go.
+fn hanging(x: f32, y: f32, r: f32, len: f32, hold: f32, foot: f32) -> ui.canvas.LiquidDrop {
+    if !(r > 0.0) { return NO_DROP }
+    let thin = mix(0.8, 0.5, ui.clamp01(len / r - 0.7))
+    ui.canvas.LiquidDrop { at: ui.canvas.Pt.new(x, y), len: std.num.max(len, 0.0), r, neck: r * thin * hold, foot: r * 0.55 * foot }
+}
+
+/// How fast a falling drop gains speed.
+const FALL: f32 = 2300.0
+/// How long the bead gathers before it falls.
+const GATHER: f32 = 0.12
+/// How long a tab is kept before it takes the blood.
+const KEPT: f32 = 0.16
+/// How far into the margin a drop falls. The margin is 12 wide, and a row's icon begins 21 in.
+const MARGIN_X: f32 = 6.6
+const MARGIN_W: f32 = 16.0
+/// The size of a falling drop and of the bead a closed row leaves.
+const BEAD: f32 = 4.1
+
+/// When a drop that gathers at `from` reaches `to`.
+fn lands_after(from: f32, to: f32) -> f32 { GATHER + std.f32.sqrt(2.0 * std.num.max(to - from, 0.0) / FALL) }
+
+/// The drop from the old row's edge at `from` down to the new row's middle at `to`, until it lands.
+fn fall_bodies(age: f32, from: f32, to: f32, d: Dose, cut: ui.Rect) -> Vec<Blot> {
+    let list: Vec<Blot> = []
+    if age >= lands_after(from, to) || age <= 0.0 { return list }
+    let r = BEAD * d.drop
+    if age < GATHER {
+        // It leaves the old row's edge as a bead with a neck.
+        let g = smooth(0.0, GATHER, age)
+        let bead = stroke(12.6, from - 11.0 * (1.0 - g), 1.1 * d.drop * (1.0 - g), mix(12.6, MARGIN_X, g), from, r * mix(0.35, 1.0, g))
+        list.push(Blot { liquid: ui.canvas.Liquid { alpha: d.ink, ..liquid([bead], NO_DROP, 3.0) }, cut })
+        return list
+    }
+    let at = age - GATHER
+    list.push(Blot { liquid: ui.canvas.Liquid { alpha: d.ink, ..liquid([], falling(MARGIN_X, from + FALL * at * at / 2.0, r, FALL * at), 3.0) }, cut })
+    // Above the usual amount one or two small ones come after it.
+    for i in 0u64..2u64 {
+        let small = r * (0.46 - 0.14 * i.to_f32()) * smooth(0.25 + 0.3 * i.to_f32(), 0.8 + 0.2 * i.to_f32(), d.more)
+        let late = at - 0.035 * (i + 1).to_f32()
+        if small < 0.4 || late <= 0.0 { continue }
+        let x = MARGIN_X + (if i == 0 { 1.9 } else { -2.1 })
+        list.push(Blot { liquid: ui.canvas.Liquid { alpha: d.ink, ..liquid([], falling(x, from + FALL * late * late / 2.0, small, FALL * late), 2.0) }, cut })
+    }
+    list
+}
+
+/// How a row takes the blood.
+@derive(Copy)
+struct Film {
+    /// How far along the row it runs, as a part of the width.
+    pub reach: f32
+    /// Where in the row's height it comes in: 0.5 is the middle, 1 the foot.
+    pub from: f32 = 0.5
+}
+
+const OPENED: Film = Film { reach: 1.0 }
+const PICKED: Film = Film { reach: 0.62 }
+const READY: Film = Film { reach: 1.0, from: 1.0 }
+
+fn film_lasts(d: Dose) -> f32 { 1.15 * (1.0 + 0.7 * d.more) }
+
+/// Blood spreading over a row `w` by `h`, under its words, and thinning into the fade that is already there.
+fn film_body(age: f32, film: Film, w: f32, h: f32, d: Dose) -> Option<Blot> {
+    if age < 0.0 || age >= film_lasts(d) { return .None }
+    let slow = 1.0 + 0.7 * d.more
+    let run = 1.0 - std.f32.exp(-age * 4.6)
+    let front = w * mix(film.reach, 1.0, d.more) * run * mix(0.55, 1.0, std.num.min(d.drop, 1.0))
+    let full = smooth(0.0, 0.16, age)
+    let middle = h * mix(film.from, 0.5, full)
+    // One broad swell, and two small ones that wander as it slows.
+    let r = h * mix(0.22, 0.66, full)
+    let strokes: Vec<ui.canvas.LiquidStroke> = [stroke(-r, middle, r, std.num.max(front - r, -r * 0.4), middle, r)]
+    let small = h * 0.17 * smooth(0.55, 1.0, full) * (1.0 + 0.25 * d.more)
+    if small > 1.2 {
+        for (v, ahead, i) in [(0.2f32, -5.0f32, 7u64), (0.79, -2.0, 8)] {
+            let tip = front - small + ahead + (9.0 + 14.0 * d.more) * (wave(i) - 0.4) * smooth(0.05, 0.5, age)
+            strokes.push(stroke(-6.0, h * v, small, std.num.max(tip, 0.0), h * v, small))
+        }
+    }
+    let body = ui.canvas.Liquid {
+        rim: 3.4, alpha: d.ink * std.num.min(d.drop, 1.0) * (1.0 - smooth(0.42 * slow, 1.1 * slow, age)), wet: 1.0 - smooth(0.5 * slow, 1.05 * slow, age)
+        // Behind the front it has sunk in, less so the more there is.
+        ebb: (front - 120.0 * (1.0 + d.more), front - 6.0, mix(0.82, 0.55, d.more) * smooth(0.02, 0.3, age))
+        ..liquid(move strokes, NO_DROP, 9.0)
+    }
+    // The row keeps its crimson edge.
+    .Some(Blot { liquid: move body, cut: ui.Rect.new(2.0, 0.0, w - 2.0, h) })
+}
+
+/// How long the drop stands proud where it met the edge.
+const PROUD: f32 = 0.3
+
+/// The drop as it meets the edge of a row whose left is `x` and whose middle is `y`.
+fn bulge_body(age: f32, x: f32, y: f32, d: Dose, cut: ui.Rect) -> Option<Blot> {
+    if age < 0.0 || age >= PROUD { return .None }
+    let g = 1.0 - smooth(0.0, PROUD, age)
+    let h = 13.0 * (1.0 - g)
+    let out = mix(12.0, 7.6, g)
+    let strokes: Vec<ui.canvas.LiquidStroke> = [
+        stroke(out, y - h, 3.4 * g * d.drop, out, y + h, 3.4 * g * d.drop)
+        stroke(12.6, y - h - 2.0, 0.9 * g * d.drop, 12.6, y + h + 2.0, 0.9 * g * d.drop)
+    ]
+    // A row in a group stands further in, and a tongue reaches over to it.
+    if x > 12.5 { strokes.push(stroke(out, y, 3.0 * g * d.drop, x + 1.0, y, 1.7 * g * d.drop)) }
+    .Some(Blot { liquid: ui.canvas.Liquid { alpha: d.ink, ..liquid(move strokes, NO_DROP, 4.0) }, cut })
+}
+
+/// When the bead of a closed row lets go, and when it is all of it.
+const LETS_GO: f32 = 0.27
+const DRAWN_IN: f32 = 0.30
+
+/// How far the bead has run, and how fast it goes.
+priv fn ran(age: f32) -> (f32, f32) {
+    let t = std.num.max(age - LETS_GO, 0.0)
+    let gains = 230.0 / 900.0
+    if t < gains { (450.0 * t * t, 900.0 * t) } else { (230.0 * (t - gains / 2.0), 230.0) }
+}
+
+/// It leaves itself on the way, until nothing is left.
+fn leaving_lasts(d: Dose) -> f32 { LETS_GO + 230.0 / 900.0 / 2.0 + (std.num.max(BEAD * d.drop - 0.39, 0.0) / 0.021) / 230.0 }
+
+/// What a closed row leaves inside its own box: its blood draws in to the edge. It goes under the words of the rows that move up.
+fn tongue_body(age: f32, at: ui.Rect, d: Dose) -> Option<Blot> {
+    if age <= 0.0 || age >= DRAWN_IN { return .None }
+    let drawn = smooth(0.0, 0.19, age)
+    let m = at.y + at.h / 2.0
+    // The far end lets go first.
+    let w = at.w * (1.0 - drawn)
+    let fat = mix(at.h / 2.0 + 4.0, BEAD * d.drop, smooth(0.0, 0.85, drawn))
+    let thin = mix(at.h / 2.0 + 4.0, 1.1 * d.drop, smooth(0.0, 0.45, drawn))
+    let left = mix(at.x + 12.0, MARGIN_X, smooth(0.5, 1.0, drawn))
+    let from = if drawn > 0.5 { 0.0 } else { at.x }
+    let alpha = d.ink * (1.0 - smooth(0.26, DRAWN_IN, age)) * mix(0.55, 1.0, drawn)
+    let body = ui.canvas.Liquid { rim: mix(3.0, 4.1, drawn), alpha, ..liquid([stroke(left, m, fat, left + w * 0.92, m, thin)], NO_DROP, 4.0) }
+    .Some(Blot { liquid: move body, cut: ui.Rect.new(from, at.y, at.right() - from, at.h) })
+}
+
+/// The bead that is left of a closed row whose middle was `y`, running off down the margin.
+fn bead_body(age: f32, y: f32, d: Dose, cut: ui.Rect) -> Option<Blot> {
+    let (way, speed) = ran(age)
+    let r = BEAD * d.drop - way * 0.021
+    if age <= 0.2 || r <= 0.4 { return .None }
+    let trail = stroke(MARGIN_X, std.num.max(y, y + way - 62.0 * (1.0 + d.more)), 0.12, MARGIN_X, y + way, 0.62 * ui.clamp01(r / 3.0) * std.num.max(d.drop, 0.6))
+    .Some(Blot { liquid: ui.canvas.Liquid { alpha: d.ink * smooth(0.2, 0.28, age), ..liquid([trail], falling(MARGIN_X, y + way, r, speed * 1.3), 2.0) }, cut })
+}
+
+/// Where a row's diamond holds its drop, from the row's top left.
+const TIP_X: f32 = 17.0
+const TIP_Y: f32 = 22.8
+/// How long the drop is on its way out once the page is there.
+const TIP_LASTS: f32 = 0.4
+
+/// The drop under the diamond of a row `h` high, with `p` of the page there. `end` counts from the end of the load.
+fn tip_body(p: f32, state: PullState, end: f32, h: f32, d: Dose) -> Option<Blot> {
+    let g = ui.clamp01(p)
+    let fails = if state == .Failed { 1.0 - smooth(0.0, TIP_LASTS, end) } else { 1.0 }
+    // The row ends 11 below, so above the usual amount the drop grows less than the falling ones do.
+    let size = std.num.min(d.drop, 1.0) * (1.0 + 0.3 * d.more)
+    let r = (1.1 + 2.3 * std.f32.cbrt(g)) * smooth(0.0, 0.12, g) * size * fails
+    if state == .Dry || r < 0.15 || (state != .Running && end >= TIP_LASTS) { return .None }
+    let len = std.num.min(r * 0.5 + 3.2 * g * size, h - TIP_Y - 0.6 - r)
+    let cut = ui.Rect.new(9.0, 9.0, 16.0, h - 9.0)
+    let pull = if state == .Ready { smooth(0.0, 0.07, end) } else { 0.0 }
+    let gone = if state == .Ready { std.num.max(end - 0.07, 0.0) } else { 0.0 }
+    let drop = if gone > 0.0 { falling(TIP_X, TIP_Y + len + 3.0 + 650.0 * gone * gone, r, 1300.0 * gone) }
+        else { hanging(TIP_X, TIP_Y, r, len + 3.0 * pull, 1.0 - 0.9 * pull, 0.62) }
+    .Some(Blot { liquid: ui.canvas.Liquid { alpha: d.ink, wet: fails, ..liquid([], drop, 2.0) }, cut })
+}
+
+/// How long the drop under the new tab line takes to come to rest once the page shows.
+const LINE_LASTS: f32 = 2.2
+/// How long it falls once it is full.
+const LINE_FALLS: f32 = 0.8
+
+/// The drop under the diamond of the new tab page's line, around (x, y). `p` is how full the load makes it, and `full`
+/// counts from when it could take no more.
+fn line_bodies(age: f32, p: f32, full: f32, x: f32, y: f32, d: Dose, cut: ui.Rect) -> Vec<Blot> {
+    let list: Vec<Blot> = []
+    let t = age - 0.42
+    if t <= 0.0 { return list }
+    let r = 3.0 * ui.motion.sample(ui.motion.Spring { duration: 0.5, bounce: 0.35 }, 0.0, 0.0, 1.0, t).x + 4.0 * p
+    let len = 3.3 * ui.motion.sample(ui.motion.Spring { duration: 0.5, bounce: 0.5 }, 0.0, 0.0, 1.0, t).x + 4.4 * p + 2.5 * p * p
+    let pull = ui.clamp01(full / 0.16)
+    let gone = std.num.max(full - 0.16, 0.0)
+    let size = d.drop
+    if gone > 0.0 {
+        let way = 40.0 * gone + 650.0 * gone * gone
+        let alpha = d.ink * (1.0 - smooth(38.0, 113.0, way))
+        if alpha > 0.0 { list.push(Blot { liquid: ui.canvas.Liquid { alpha, ..liquid([], falling(x, y + (len + 5.0) * size + way, r * 0.94 * size, (40.0 + 1300.0 * gone) * 0.5), 2.0) }, cut }) }
+        list.push(Blot { liquid: ui.canvas.Liquid { alpha: d.ink, ..liquid([], hanging(x, y, 1.9 * size, 1.9 * size * smooth(0.0, 0.3, gone), 1.0, 0.6), 3.0) }, cut })
+        return list
+    }
+    let drop = hanging(x, y, r * size, (len + 5.0 * pull * pull) * size, 1.0 - 0.92 * pull, 0.6 - 0.2 * pull)
+    if r > 0.2 { list.push(Blot { liquid: ui.canvas.Liquid { alpha: d.ink, ..liquid([], drop, 3.0) }, cut }) }
+    list
+}

@@ -1,0 +1,297 @@
+namespace app
+
+/// Like `picture`, with `|` between the halves of a pair.
+fn rows_of(m: Model, window: WindowId) -> str {
+    let .Some(list) = m.shown_list(window) else { return "none" }
+    let out = ""
+    let group: Option<GroupId> = .None
+    for t in list.tabs {
+        if t.group != group {
+            out.push(if t.group.is_some() { "(" } else { ")" })
+            group = t.group
+        }
+        if t.is_right() { out.push("|") }
+        let address = t.address()
+        out.push(if address.is_empty() { "_" } else { address[8..9] })
+        if t.pinned { out.push("*") }
+        if list.selected == .Some(t.id) { out.push("!") }
+    }
+    if group.is_some() { out.push(")") }
+    out
+}
+
+fn at_tab(m: Model, letter: str) -> TabId { id_of(m, "https://$letter.test/") }
+
+fn at_page(m: Model, letter: str) -> PageId { page_of(m, "https://$letter.test/") }
+
+/// Four tabs, with b and c side by side and c selected.
+fn split_four() -> (Model, WindowId) {
+    let (m, window) = with_tabs(["https://a.test/", "https://b.test/", "https://c.test/", "https://d.test/"])
+    let _ = m.put_beside(at_tab(m, "c"), at_tab(m, "b"), true, 9)
+    (move m, window)
+}
+
+test "a pair shows both pages, and going to its other pane tells the engine nothing" {
+    let (m, window) = abc()
+    let (a, b, c) = (at_page(m, "a"), at_page(m, "b"), at_page(m, "c"))
+    assert m.put_beside(at_tab(m, "a"), at_tab(m, "b"), false, 9) == [PageOp.Show { window, page: a }, PageOp.Show { window, page: b }, PageOp.Hide { page: c }]
+    assert rows_of(m, window) == "a!|bc"
+    assert m.switch_to(at_tab(m, "b"), 10) == []
+    assert m.windows[0].visible == [b, a]
+    assert m.switch_to(at_tab(m, "c"), 11) == [PageOp.Show { window, page: c }, PageOp.Hide { page: b }, PageOp.Hide { page: a }]
+}
+
+test "an empty pane opens on the right in the tab's group, and an address makes it a page" {
+    let (m, window) = abc()
+    let (_, _) = m.make_group([at_tab(m, "b")], "g")
+    assert m.open_beside(at_tab(m, "b"), "", 9) == [PageOp.Show { window, page: at_page(m, "b") }, PageOp.Hide { page: at_page(m, "c") }]
+    assert rows_of(m, window) == "a(b|_!)c"
+    let ops = m.navigate(m.selected(window) ?? TabId { n: 0 }, "https://x.test/")
+    assert ops[1] == PageOp.Show { window, page: at_page(m, "x") } && ops.len() == 2
+}
+
+test "a pin, a new tab page and a tab that is split already get no pane" {
+    let (m, window) = split_four()
+    let _ = m.pin(at_tab(m, "a"))
+    let _ = m.open(window, NewTab {}, 10)
+    let before = rows_of(m, window)
+    for id in [at_tab(m, "a"), at_tab(m, "b"), m.selected(window) ?? TabId { n: 0 }] { assert m.open_beside(id, "", 11) == [] }
+    assert m.put_beside(at_tab(m, "a"), at_tab(m, "d"), true, 12) == [] && m.put_beside(at_tab(m, "d"), at_tab(m, "c"), true, 12) == []
+    assert m.pin(at_tab(m, "b")) == []
+    let _ = m.drop_tab(at_tab(m, "b"), .Pins { at: 0 })
+    assert rows_of(m, window) == before
+}
+
+test "a pair moves as one, by either half" {
+    let (m, window) = split_four()
+    let _ = m.move_tab(at_tab(m, "c"), .Some(at_tab(m, "a")), .None)
+    assert rows_of(m, window) == "b|c!ad"
+    let _ = m.move_by_one(at_tab(m, "c"), true)
+    assert rows_of(m, window) == "ab|c!d"
+    let _ = m.move_by_one(at_tab(m, "a"), true)
+    assert rows_of(m, window) == "b|c!ad"
+    let _ = m.move_by_one(at_tab(m, "a"), false)
+    let (made, _) = m.make_group([at_tab(m, "d")], "g")
+    let group = made ?? GroupId { n: 0 }
+    let _ = m.add_to_group(at_tab(m, "b"), group)
+    assert rows_of(m, window) == "a(db|c!)"
+    let _ = m.leave_group(at_tab(m, "c"))
+    assert rows_of(m, window) == "a(d)b|c!"
+    let _ = m.drop_tab(at_tab(m, "b"), .List { before: .Some(at_tab(m, "d")), group: .Some(group) })
+    assert rows_of(m, window) == "a(b|c!d)"
+    let _ = m.ungroup(group)
+    let _ = m.make_group([at_tab(m, "c")], "h")
+    assert rows_of(m, window) == "a(b|c!)d"
+}
+
+test "a tab opened from a pane goes below the pair" {
+    let (m, window) = split_four()
+    let _ = m.open(window, NewTab { url: "https://x.test/", opener: .Some(at_tab(m, "b")), background: true }, 10)
+    let _ = m.duplicate(at_tab(m, "b"), 11)
+    assert rows_of(m, window) == "ab|cb!xd"
+}
+
+test "a pair is one stop for keys and numbers, at the half used last" {
+    let (m, window) = split_four()
+    let _ = m.switch_to(at_tab(m, "b"), 10)
+    let _ = m.step(window, true, 11)
+    assert rows_of(m, window) == "ab|cd!"
+    let _ = m.step(window, false, 12)
+    assert rows_of(m, window) == "ab!|cd"
+    let _ = m.step(window, false, 13)
+    let _ = m.select_row(window, .Some(1), 14)
+    assert rows_of(m, window) == "ab!|cd"
+    let _ = m.select_row(window, .Some(2), 15)
+    assert rows_of(m, window) == "ab|cd!"
+    let _ = m.switch_to(at_tab(m, "c"), 16)
+    if m.shown_list(window) is .Some(list) { assert list.recent(false) == .Some(at_tab(m, "d")) }
+}
+
+test "closing a half leaves the other on screen, and reopening puts the pair back" {
+    for letter in ["b", "c"] {
+        let (m, window) = split_four()
+        let other = if letter == "b" { "c" } else { "b" }
+        let _ = m.share_room(at_tab(m, "b"), 7000)
+        let _ = m.switch_to(at_tab(m, letter), 10)
+        let gone = at_page(m, letter)
+        assert m.close(at_tab(m, letter), 11) == [PageOp.Close { page: gone }]
+        assert rows_of(m, window) == "a$other!d"
+        let _ = m.reopen(.Some(window), 12)
+        assert rows_of(m, window) == (if letter == "b" { "ab!|cd" } else { "ab|c!d" })
+        assert m.tab(at_tab(m, "c")) is .Some(t) && t.split is .Some(h) && h.share == 7000
+    }
+}
+
+test "both halves closed one after the other come back as a pair" {
+    let (m, window) = split_four()
+    let _ = m.close(at_tab(m, "b"), 10)
+    let _ = m.close(at_tab(m, "c"), 11)
+    let _ = m.reopen(.Some(window), 12)
+    let _ = m.reopen(.Some(window), 13)
+    assert rows_of(m, window) == "ab!|cd"
+}
+
+test "a half that found another partner, or none, comes back alone" {
+    let (m, window) = split_four()
+    let _ = m.close(at_tab(m, "b"), 10)
+    let _ = m.put_beside(at_tab(m, "d"), at_tab(m, "c"), true, 11)
+    let _ = m.reopen(.Some(window), 12)
+    assert rows_of(m, window) == "ab!c|d"
+}
+
+test "a pair comes back with its group and with its window" {
+    let (m, window) = split_four()
+    let (made, _) = m.make_group([at_tab(m, "b")], "g")
+    let _ = m.delete_group(made ?? GroupId { n: 0 }, 10)
+    let _ = m.reopen(.Some(window), 11)
+    assert rows_of(m, window) == "a(b!|c)d"
+    let _ = m.open_window(DEFAULT_PROFILE, "https://z.test/", 12)
+    let _ = m.close_window(window)
+    let _ = m.reopen(.None, 13)
+    assert rows_of(m, m.windows[1].id) == "a(b!|c)d"
+}
+
+test "panes flip with their widths, move without them, and part in place" {
+    let (m, window) = split_four()
+    let c = at_tab(m, "c")
+    let _ = m.share_room(c, 3000)
+    let _ = m.flip(c)
+    assert rows_of(m, window) == "ac!|bd"
+    assert m.tab(c) is .Some(t) && t.split == .Some(Half { other: at_tab(m, "b"), right: false, share: 7000 })
+    assert m.move_pane(c, false) == []
+    let _ = m.move_pane(c, true)
+    assert rows_of(m, window) == "ab|c!d"
+    assert m.tab(c) is .Some(t) && t.split == .Some(Half { other: at_tab(m, "b"), right: true, share: 7000 })
+    assert m.separate(at_tab(m, "b")) == [PageOp.Hide { page: at_page(m, "b") }]
+    assert rows_of(m, window) == "abc!d"
+}
+
+test "an open tab takes the place of an empty pane, and leaves the pair it was in" {
+    let (m, window) = split_four()
+    let _ = m.open_beside(at_tab(m, "a"), "", 10)
+    let empty = m.selected(window) ?? TabId { n: 0 }
+    assert m.fill_pane(empty, at_tab(m, "a"), 11) == []
+    let _ = m.fill_pane(empty, at_tab(m, "c"), 11)
+    assert rows_of(m, window) == "a|c!bd"
+}
+
+test "a saved pair comes back, and a session from before there were pairs still loads" {
+    let (m, _) = split_four()
+    let _ = m.share_room(at_tab(m, "b"), 6500)
+    let back = Model.from_saved(m.to_saved(), 20)
+    let window = back.windows[0].id
+    assert rows_of(back, window) == "ab|c!d"
+    assert back.tab(at_tab(back, "b")) is .Some(t) && t.split is .Some(h) && h.share == 6500
+    assert opened(back.start(21)) == 2
+    // A half at an address that is not saved leaves the other one alone.
+    m.page_changed(at_page(m, "c"), .Committed { url: "file:///x", failed: false }, 22)
+    assert rows_of(Model.from_saved(m.to_saved(), 23), WindowId { n: 1 }).contains("|") == false
+
+    let old = "{\"address\":\"https://a.test/\",\"title\":\"t\",\"icon\":\"\",\"pinned\":false,\"home\":\"\",\"group\":null,\"muted\":false,\"used\":1}"
+    assert std.json.decode<SavedTab>(old)?.split == .None
+}
+
+test "a session file cannot make a pair of a pin, of three tabs or of two groups" {
+    let tabs = [tab_at("https://${l}.test/") for l in ["a", "b", "c", "d", "e"]]
+    tabs[0].pinned = true
+    for t in mut tabs { t.split = .Some(99999999) }
+    tabs[4].group = .Some(0)
+    let m = Model.from_saved(one_list(move tabs), 5)
+    assert rows_of(m, m.windows[0].id) == "a*!b|cd(e)"
+    assert m.tab(at_tab(m, "b")) is .Some(t) && t.split is .Some(h) && h.share == 9500
+}
+
+/// Three tabs in an 800 by 600 window, with the second and third side by side and the third in front.
+fn browsing_split() -> Browser {
+    let b = browsing(3)
+    b.carry(b.model.put_beside(b.tab_at(2), b.tab_at(1), true, b.tick()))
+    b.arrange()
+    let _ = b.take_ops()
+    b
+}
+
+test "a page gets its place before it is shown beside another, and the whole window back when it is alone" {
+    let b = browsing(3)
+    let (one, two, three) = (b.page_at(0).n, b.page_at(1).n, b.page_at(2).n)
+    b.carry(b.model.put_beside(b.tab_at(2), b.tab_at(1), true, b.tick()))
+    b.arrange()
+    assert brief(b.take_ops()) == "pane $two, show $two, pane $three, cover 5"
+    assert b.send(.Do { command: .SelectTab { index: 0 } }) == "show $one, focus $one, hide $three, hide $two, cover 0"
+    let _ = b.send(.Do { command: .SelectTab { index: 1 } })
+    let back = b.send(.CloseTab { tab: b.tab_at(1) })
+    assert back == "ask $two"
+    assert brief(b.on(.PageClosed { page: PageId { n: two } })) == "whole $three, cover 0"
+}
+
+test "the two pages part the room under their headers, and follow the window's size" {
+    let b = browsing_split()
+    let w = b.window(0)
+    let room = page_frame(900.0, 600.0)
+    let ops = b.on(.WindowResized { window: w, width: 900.0, height: 600.0 })
+    let frames: Vec<PageFrame> = []
+    for op in ops { if op is .PlacePane { frame: .Some(f), .. } { frames.push(f) } }
+    assert frames.len() == 2
+    let (right, left) = (frames[0], frames[1])
+    assert left.x == room.x && left.y == room.y + 40.0 && left.height == room.height - 40.0
+    assert right.x == left.x + left.width + 7.0 && right.x + right.width == room.x + room.width
+    assert (right.width - left.width).abs() <= 1.0
+    assert b.page_under(w, left.x + 5.0, left.y + 5.0) == .Some(b.page_at(1))
+    assert b.page_under(w, right.x + 5.0, right.y + 5.0) == .Some(b.page_at(2))
+    assert b.page_under(w, right.x + 5.0, right.y - 5.0) == .None
+}
+
+test "a press in the other pane takes the keyboard and the selection there, and nothing is shown or hidden" {
+    let b = browsing_split()
+    let w = b.window(0)
+    let two = b.page_at(1)
+    assert brief(b.on(.PagePressed { window: w, page: .Some(two) })) == "focus ${two.n}"
+    assert b.model.selected(w) == .Some(b.tab_at(1))
+    assert brief(b.on(.PagePressed { window: w, page: .Some(two) })) == ""
+    assert b.send(.Do { command: .Reload }) == "reload ${two.n}"
+}
+
+test "a pane whose page is slow holds nothing up, and keys wait for it" {
+    let b = browsing(1)
+    let w = b.window(0)
+    let one = b.page_at(0)
+    b.carry(b.model.open_beside(b.tab_at(0), "https://2.test/", b.tick()))
+    b.arrange()
+    let two = b.page_at(1)
+    assert brief(b.take_ops()) == "open ${two.n}, focus-window, pane ${one.n}, cover 5"
+    assert b.keyboard_pending(w, [one])
+    assert brief(b.on(.PageOpened { page: two })) == "pane ${two.n}, show ${two.n}, focus ${two.n}"
+    assert !b.keyboard_pending(w, [one, two])
+}
+
+test "closing the pane the person is in gives the keyboard to the other" {
+    let b = browsing_split()
+    let (two, three) = (b.page_at(1), b.page_at(2))
+    assert b.send(.Do { command: .CloseTab }) == "ask ${three.n}"
+    assert brief(b.on(.PageClosed { page: three })) == "focus ${two.n}, whole ${two.n}, cover 0"
+}
+
+test "both pages of a restored pair open and show, whichever comes first" {
+    let b = browsing_split()
+    let again = Browser.new(Model.from_saved(b.model.to_saved(), 50))
+    let _ = again.start("")
+    let _ = again.on(.WindowReady { window: again.window(0), width: 800.0, height: 600.0 })
+    let (two, three) = (again.page_at(1), again.page_at(2))
+    assert brief(again.on(.PageOpened { page: two })) == "pane ${two.n}, show ${two.n}"
+    assert brief(again.on(.PageOpened { page: three })) == "pane ${three.n}, show ${three.n}, focus ${three.n}"
+}
+
+test "a page in one half fills the screen alone, and comes back to its half beside the other" {
+    let b = browsing_split()
+    b.frame = .Linux
+    let _ = b.on(.Tick)
+    let w = b.window(0)
+    let (two, three) = (b.page_at(1), b.page_at(2))
+    let filled = brief(b.on(.PageFilled { page: three, on: true }))
+    assert filled.contains("hide ${two.n}") && filled.contains("whole ${three.n}") && !filled.contains("show")
+    assert b.screens[0].chrome.placed is .Some(f) && f.x == 0.0 && f.width == 800.0
+    assert b.page_under(w, 5.0, 5.0) == .Some(three)
+    let _ = b.on(.WindowFilled { window: w, on: true })
+    let back = brief(b.on(.PageFilled { page: three, on: false }))
+    assert back.contains("show ${two.n}") && back.contains("pane ${three.n}")
+    assert b.screens[0].shown == .Some(three) && b.screens[0].beside == .Some(two)
+}

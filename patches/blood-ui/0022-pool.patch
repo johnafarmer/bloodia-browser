@@ -1,0 +1,260 @@
+diff --git a/pkg/ui/gpu/encode.blood b/pkg/ui/gpu/encode.blood
+index 819c221..37f7aa3 100644
+--- a/pkg/ui/gpu/encode.blood
++++ b/pkg/ui/gpu/encode.blood
+@@ -793,6 +793,8 @@ priv fn emit_tris_before(shown: ui.engine.Shown, limit_node: u64, mut bands: Dra
+ @budget(max_heap_allocs: 0)
+ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_node: u64, mut bands: DrawBands, mut fb: FrameBuffers) {
+     let n = shown.presented.len()
++    let pool_node = n
++    let pool_base = 0u64
+     while bands.img_cur < decl.images.len() {
+         let im = decl.images[bands.img_cur]
+         let node = im.node.to_u64()
+@@ -803,9 +805,10 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
+             let box = shown.presented[node]
+             let at = box
+             let alpha = shown.alpha[node]
++            let upload = if im.pool == 0 { im.slots } else if pool_node == node { 0u32 } else { im.pool }
+             if im.slots > 0 {
+                 let end = im.first.to_u64() + im.slots.to_u64()
+-                if end > decl.liquids.len() || im.slots < 3 || fb.clips.len() + im.slots.to_u64() > MAX_CLIPS { continue }
++                if end > decl.liquids.len() || im.slots < 3 || im.pool > im.slots || fb.clips.len() + upload.to_u64() > MAX_CLIPS { continue }
+                 let b = std.simd.f32x4.to_array(decl.liquids[end - 1].rect)
+                 at = clip_to(clip_to(clip, box), ui.Rect.new(box.x + b[0], box.y + b[1], b[2], b[3]))
+                 if at.w <= 0.0 || alpha <= 0.0 { continue }
+@@ -821,9 +824,16 @@ priv fn emit_images_before(decl: ui.engine.Decl, shown: ui.engine.Shown, limit_n
+                     | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT)
+                 let inst = ui.engine.image_inst(at, clip, im.image, flags, alpha)
+                 if im.slots > 0 {
+-                    let uv = std.simd.f32x4.from_array([box.x, box.y, fb.clips.len().to_f32(), (im.slots - 3).to_f32()])
+-                    inst = ImageInst { uv, flags: flags | IMAGE_LIQUID, ..inst }
+-                    for i in 0..im.slots.to_u64() { fb.clips.push(decl.liquids[im.first.to_u64() + i]) }
++                    // The disjoint pieces of a pool share one field, uploaded with the first visible piece.
++                    if im.pool > 0 && upload > 0 {
++                        pool_base = fb.clips.len()
++                        pool_node = node
++                    }
++                    let base = if im.pool > 0 { pool_base } else { fb.clips.len() }
++                    let kind = if im.pool > 0 { IMAGE_POOL } else { IMAGE_LIQUID }
++                    let uv = std.simd.f32x4.from_array([box.x, box.y, base.to_f32(), (im.slots - 3).to_f32()])
++                    inst = ImageInst { uv, flags: flags | kind, ..inst }
++                    for i in 0..upload.to_u64() { fb.clips.push(decl.liquids[im.first.to_u64() + i]) }
+                 }
+                 fb.images.push(apply_image_clip(inst, clip, shown.clip_radii_at(node), mut fb))
+             }
+diff --git a/pkg/ui/pool.blood b/pkg/ui/pool.blood
+new file mode 100644
+index 0000000..4059553
+--- /dev/null
++++ b/pkg/ui/pool.blood
+@@ -0,0 +1,126 @@
++namespace ui.canvas
++
++@derive(Copy)
++pub struct PoolBall { x: f32 = 0.0, y: f32 = 0.0, r: f32 = 0.0 }
++
++/// Box-local points. Heights above the resting level, sampled from edge to edge.
++/// A level at or below the foot leaves the whole picture out.
++pub struct Pool {
++    balls: [PoolBall; 32] = [PoolBall {}; 32]
++    surface: [f32; 96] = [0.0; 96]
++    wet: [f32; 96] = [0.0; 96]
++    level: f32
++    time: f32 = 0.0
++    stir: f32 = 0.0
++    ground: ui.Color
++    light: f32 = 0.0
++}
++
++namespace ui
++
++/// One liquid, including the reflection. Crop with a parent clip, keeping the full size here.
++pub fn View.pool<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, pool: ui.canvas.Pool) {
++    let (node, _) = ui.canvas_begin_styled(mut v, key, size, ui.StyleId.none())
++    if !v.is_probe { v.decl.pool(node, size, pool) }
++}
++
++namespace ui.engine
++
++pub const IMAGE_POOL: u32 = 128u32
++
++/// Intersect the horizontal and vertical masks in the shader. Two halves keep
++/// every mask exact in float storage, even with all 32 balls in a single cell.
++priv fn mark(mut mask: [u32; 96], bit: u32, at: f32, reach: f32, size: f32) {
++    let a = std.num.clamp((at - reach) * 96.0 / size, 0.0, 95.0).to_u64()
++    let b = std.num.clamp((at + reach) * 96.0 / size, 0.0, 95.0).to_u64()
++    for i in a..=b { mask[i] |= bit }
++}
++
++/// Bound the field over a rectangle by summing each ball at its nearest
++/// point. Leave a pixel for coverage and room for the tail of the pool.
++priv fn reaches(balls: [ui.canvas.PoolBall; 32], bits: u32, r: ui.Rect) -> bool {
++    let mask = bits
++    let sum = 0.0f32
++    while mask != 0 {
++        let b = balls[mask.trailing_zeros().to_u64()]
++        mask &= mask - 1
++        let dx = std.num.max(0.0, std.num.max(r.x - b.x, b.x - r.right()) - 1.0)
++        let dy = std.num.max(0.0, std.num.max(r.y - b.y, b.y - r.bottom()) - 1.0)
++        let rr = b.r * b.r
++        let q = rr / (dx * dx + dy * dy + 0.22 * rr)
++        sum += q * q
++        if sum >= 0.70 { return true }
++    }
++    false
++}
++
++priv fn Decl.piece(mut d: Decl, node: u32, first: u64, r: ui.Rect) {
++    d.liquids.push(pair([r.x, r.y, r.w, r.h], [0.0; 4]))
++    d.images.push(ImageAt { node, image: ui.ImageId.none(), first: first.to_u32(),
++        slots: (d.liquids.len() - first).to_u32(), pool: 130 })
++}
++
++/// A slope that never pushes a wave or its wet outline past either sample.
++priv fn tangent(h: [f32; 96], i: u64) -> f32 {
++    if i == 0 || i == 95 { return 0.0 }
++    let a = h[i] - h[i - 1]
++    let b = h[i + 1] - h[i]
++    if a * b <= 0.0 { return 0.0 }
++    2.0 * a * b / (a + b)
++}
++
++fn Decl.pool(mut d: Decl, node: u32, size: ui.Size, p: ui.canvas.Pool) {
++    let c = p.ground
++    if !(size.w > 0.0 && size.h > 0.0 && p.level >= 0.0 && p.level < size.h)
++        || !std.f32.is_finite(size.w + size.h + p.time + p.stir + p.light + c.r + c.g + c.b) { return }
++    let crest = 0.0f32
++    for i in 0..96 {
++        if !std.f32.is_finite(p.surface[i]) || !std.f32.is_finite(p.wet[i]) { return }
++        crest = std.num.max(crest, std.num.max(p.surface[i], p.wet[i]))
++    }
++    // Leave room for the wall meniscus and the tail of the surface field.
++    let top = std.f32.floor(std.num.max(0.0, p.level - crest - 0.021 * size.w - 2.0))
++    let xs = [0u32; 96]
++    let ys = [0u32; 96]
++    let first = d.liquids.len()
++    let room = [p.time, ui.linear_to_srgb_u8(c.r).to_f32() / 255.0,
++        ui.linear_to_srgb_u8(c.g).to_f32() / 255.0, ui.linear_to_srgb_u8(c.b).to_f32() / 255.0]
++    d.liquids.push(pair([size.w, size.h, p.level, std.num.clamp(p.stir, 0.0, 1.0)],
++        [c.r, c.g, c.b, std.num.clamp(p.light, 0.0, 1.0)]))
++    d.liquids.push(pair(room, [0.0; 4]))
++    for i in 0..32 {
++        let b = p.balls[i]
++        if !(b.r > 0.0) || !std.f32.is_finite(b.x + b.y + b.r * b.r) {
++            d.liquids.push(pair([0.0; 4], [0.0; 4]))
++            continue
++        }
++        let bit = 1u32 << i.to_u32()
++        mark(mut xs, bit, b.x, b.r * 5.0 + 2.0, size.w)
++        mark(mut ys, bit, b.y, b.r * 5.0 + 2.0, size.h)
++        d.liquids.push(pair([b.x, b.y, b.r, b.r * b.r], [0.0; 4]))
++    }
++    for i in 0..96 {
++        d.liquids.push(pair([p.surface[i], p.wet[i], tangent(p.surface, i), tangent(p.wet, i)],
++            [(xs[i] & 65535).to_f32(), (xs[i] >> 16).to_f32(), (ys[i] & 65535).to_f32(), (ys[i] >> 16).to_f32()]))
++    }
++    // Disjoint runs above the strip. Integer boundaries survive fractional
++    // display scales, and the shader sees the same field on either side.
++    for j in 0..32 {
++        let y = std.f32.floor(size.h * j.to_f32() / 32.0)
++        if y >= top { break }
++        let row = ys[3*j] | ys[3*j+1] | ys[3*j+2]
++        if row == 0 { continue }
++        let h = std.num.min(top, std.f32.floor(size.h * (j+1).to_f32() / 32.0)) - y
++        let start = -1.0f32
++        for i in 0..=48 {
++            let x = std.f32.floor(size.w * i.to_f32() / 48.0)
++            if i < 48 && reaches(p.balls, row & (xs[2*i] | xs[2*i+1]), ui.Rect.new(x, y, size.w / 48.0 + 1.0, h)) {
++                if start < 0.0 { start = x }
++            } else if start >= 0.0 {
++                d.piece(node, first, ui.Rect.new(start, y, x - start, h))
++                start = -1.0
++            }
++        }
++    }
++    d.piece(node, first, ui.Rect.new(0.0, top, size.w, size.h - top))
++}
+diff --git a/pkg/ui/pool_tests.blood b/pkg/ui/pool_tests.blood
+new file mode 100644
+index 0000000..59a1a9d
+--- /dev/null
++++ b/pkg/ui/pool_tests.blood
+@@ -0,0 +1,64 @@
++namespace ui.pool_tests
++
++priv fn scene(which: u64, mut v: ui.View<u64>) {
++    let size = ui.Size { w: 600.0, h: 400.0 }
++    let p = ui.canvas.Pool { ground: ui.Color.srgb(5, 5, 6, 1.0), level: 366.0 }
++    let bad = std.f32.from_bits(0x7FC00000u32)
++    p.balls[0] = ui.canvas.PoolBall { x: 420.0, y: 80.0, r: 20.0 }
++    p.balls[1] = ui.canvas.PoolBall { x: 450.0, y: 90.0, r: 20.0 }
++    p.balls[31] = ui.canvas.PoolBall { x: 470.0, y: 360.0, r: 4.0 }
++    p.balls[2] = ui.canvas.PoolBall { x: 100.0, y: 75.0, r: bad }
++    if which == 1 { p.level = size.h }
++    if which == 2 { p.surface[95] = bad }
++    if which == 3 { p.stir = bad }
++    let w = if which == 4 { 140.0f32 } else { size.w }
++    let style = v.style(ui.Style { clip_children: true, radius: 8.0, opacity: 0.5 })
++    v.stack("crop", ui.Box { style, w: .Fixed(w), h: .Fixed(size.h) }) { mut v =>
++        if which == 0 { v.text_box("words", "Title", .Fill, .Fill, ui.StyleId.none()) }
++        v.pool("blood", size, p)
++    }
++}
++
++test "one field covers the joined body and pool once each and leaves the middle clear" {
++    let s = ui.Scene.open<u64>(64, 600.0, 400.0)
++    let sh = ui.Window.headless(.Dark)
++    let _ = s.step_with(0u64, mut sh, ui.OutlineText {}, scene)
++    let images = sh.core.fb.images
++    assert images.len() >= 2
++    let strip = std.simd.f32x4.to_array(images[images.len() - 1].rect)
++    assert strip[1] > 330.0 && strip[2] == 600.0
++    let base = std.simd.f32x4.to_array(images[0].uv)[2]
++    let hits = 0u64
++    for im in images {
++        let r = std.simd.f32x4.to_array(im.rect)
++        if r[1] < strip[1] {
++            assert r[0] > 350.0 && r[2] < 150.0 && r[1] + r[3] < 170.0
++            if r[0] <= 435.0 && r[0]+r[2] > 435.0 && r[1] <= 85.0 && r[1]+r[3] > 85.0 { hits += 1 }
++        }
++        assert std.simd.f32x4.to_array(im.uv)[2] == base
++        assert im.flags & ui.engine.IMAGE_POOL != 0
++        assert im.flags & ui.engine.IMAGE_CLIP_INDEX != 0
++        assert std.simd.f16x4.to_array(im.tint)[3].to_f32() == 0.5
++    }
++    assert hits == 1 && images[0].flags & ui.engine.IMAGE_DRAW_BAND_MASK != 0
++    assert s.step_with(0u64, mut sh, ui.OutlineText {}, scene) == ui.engine.FrameKind.Idle
++}
++
++test "a sidebar sees just its slice of the strip, even when it clips the first piece away" {
++    let s = ui.Scene.open<u64>(64, 140.0, 400.0)
++    let sh = ui.Window.headless(.Dark)
++    let _ = s.step_with(4u64, mut sh, ui.OutlineText {}, scene)
++    let images = sh.core.fb.images
++    assert images.len() == 1 && std.simd.f32x4.to_array(images[0].rect)[2] == 140.0
++    let base = std.simd.f32x4.to_array(images[0].uv)[2].to_u64()
++    assert std.simd.f32x4.to_array(sh.core.fb.clips[base].rect)[0] == 600.0
++}
++
++test "a dry or invalid pool asks for no images or field slots" {
++    for which in 1u64..=3u64 {
++        let s = ui.Scene.open<u64>(64, 600.0, 400.0)
++        let sh = ui.Window.headless(.Dark)
++        let _ = s.step_with(which, mut sh, ui.OutlineText {}, scene)
++        assert sh.core.fb.images.is_empty() && sh.core.fb.clips.len() < 2
++    }
++}
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index 1485c94..9359cab 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -908,7 +908,7 @@ pub struct Decl {
+
+ /// Node `node` shows uploaded image `image`, stretched over its rect.
+ @derive(Eq, Copy)
+-pub struct ImageAt { node: u32, image: ui.ImageId, first: u32 = 0, slots: u32 = 0 }
++pub struct ImageAt { node: u32, image: ui.ImageId, first: u32 = 0, slots: u32 = 0, pool: u32 = 0 }
+
+ /// Node `node` carries shared tag `tag`: the node that takes the tag next grows out of its rect.
+ @derive(Eq, Copy)

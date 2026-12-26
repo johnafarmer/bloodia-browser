@@ -1,0 +1,95 @@
+/// What the blood follows: which tab was opened, picked or closed last, and how far each page has come. The app says what
+/// happened and `skin` shows it, after everything a person waits for.
+namespace skin
+
+/// Every `n` is new in its window, so a new event never carries on an old one's movement.
+@derive(Eq)
+pub struct Flow {
+    /// The person asks for less motion: what is loading and what is done show, and nothing moves.
+    pub still: bool = false
+    /// The picked tab. The steps show its load.
+    pub picked: Option<u64> = .None
+    /// The row or pin the blood runs into. There is only ever one.
+    pub spread: Option<Spread> = .None
+    /// The row that was closed last.
+    pub left: Option<Left> = .None
+    /// The loads the window knows of, at most one for a tab.
+    pub pulls: Vec<Pull> = []
+}
+
+@derive(Copy, Eq, Show)
+pub struct Spread { pub n: u64, pub id: u64, pub why: Why }
+
+@derive(Copy, Eq, Show)
+pub enum Why {
+    /// A new tab was opened and picked. The drop falls from the row that was picked before, if it is in sight.
+    Opened { from: Option<u64> }
+    /// Another tab was picked. It takes the blood once it has been kept for a moment.
+    Picked
+    /// The picked tab's page is ready.
+    Ready
+}
+
+/// Where a closed row was: its left edge in the sidebar, and its top from the first row's.
+@derive(Copy, Eq, Show)
+pub struct Left {
+    pub n: u64
+    pub x: f32
+    pub y: f32
+    /// It was the new tab page, in the New tab row.
+    pub blank: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Pull {
+    pub n: u64
+    pub id: u64
+    pub state: PullState = .Running
+    /// What the engine says has come, in percent. 0 when it does not say.
+    pub part: u8 = 0
+    /// The load began on a new tab page.
+    pub fresh: bool = false
+    /// The steps still had the pool of the load before.
+    pub again: bool = false
+    /// It was over too soon for anything to move.
+    pub quick: bool = false
+    /// The tab was the picked one as its load ended.
+    pub seen: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum PullState {
+    Running
+    Ready
+    Failed
+    /// Ready for so long that only the dry pool is left.
+    Dry
+}
+
+/// Where a row is, as `Left` has it.
+@derive(Copy, Eq, Show)
+pub struct RowPlace { pub id: u64, pub x: f32, pub y: f32, pub blank: bool = false }
+
+/// The rows of tabs that are not folded away.
+pub fn row_places(v: SidebarView) -> Vec<RowPlace> {
+    let shape = list_shape(v.rows)
+    let list: Vec<RowPlace> = []
+    let off: f32 = 0.0
+    let folded = false
+    for i in 0..v.rows.len() {
+        match v.rows[i] {
+            .Group(g) => {
+                folded = g.folded
+                if folded { off += shape.folds[i] }
+            }
+            row => {
+                if row.in_group() && folded { continue }
+                // Both halves of a pair bleed at the edge of their row.
+                let ids: Vec<u64> = match row { .Tab(t) => [t.id], .Pair(p) => [p.left.id, p.right.id], .Group(_) => [] }
+                for id in ids { list.push(RowPlace { id, x: if row.in_group() { SIDE + INDENT } else { SIDE }, y: shape.tops[i] - off }) }
+            }
+        }
+    }
+    if v.on_new_tab is .Some(id) { list.push(RowPlace { id, x: SIDE, y: shape.end - off, blank: true }) }
+    list
+}

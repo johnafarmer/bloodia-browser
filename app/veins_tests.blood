@@ -1,0 +1,218 @@
+/// What the blood is told to follow, from what a person and the engine do.
+namespace app
+
+priv fn Browser.flow(b: Browser) -> skin.Flow { b.view(b.window(0)).flow }
+
+priv fn Browser.spread(b: Browser) -> Option<(u64, skin.Why)> {
+    if b.flow().spread is .Some(s) { .Some((s.id, s.why)) } else { .None }
+}
+
+priv fn Browser.told(mut b: Browser, page: PageId, move change: PageChange) { let _ = b.on(.PageChanged { page, change: move change }) }
+
+/// The page loads for `ms`, and is there or has failed.
+priv fn Browser.loads(mut b: Browser, page: PageId, ms: u64, failed: bool) {
+    b.told(page, .Loading { loading: true })
+    b.set_clock(b.clock + ms)
+    b.told(page, .Committed { url: "https://there.test/", failed })
+    b.told(page, .Loading { loading: false })
+}
+
+test "nothing runs in a window that has just come up, or into tabs that were there before" {
+    let b = browsing(1)
+    assert b.spread() == .None && b.flow().left == .None
+    let kept = Browser.new(Model.from_saved(b.model.to_saved(), 5))
+    let _ = kept.start("")
+    let _ = kept.on(.WindowReady { window: kept.window(0), width: 1000.0, height: 700.0 })
+    assert kept.spread() == .None && kept.flow().left == .None && kept.flow().pulls.is_empty()
+}
+
+test "every way of opening a picked tab lets a drop fall from the tab before, and picking one does not" {
+    let b = browsing(3)
+    let from = b.tab_at(2).n
+    let _ = b.send(.Do { command: .NewTab })
+    assert b.spread() == .Some((b.tab_at(3).n, skin.Why.Opened { from: .Some(from) }))
+    let _ = b.send(.SelectTab { tab: b.tab_at(0) })
+    assert b.spread() == .Some((b.tab_at(0).n, skin.Why.Picked))
+    let one = b.tab_at(0).n
+    let _ = b.on(.PageOffered { opener: .Some(b.page_at(0)), adopt: "a", url: "https://x.test/", background: false })
+    assert b.spread() == .Some((b.tab_at(1).n, skin.Why.Opened { from: .Some(one) }))
+    b.carry(b.model.duplicate(b.tab_at(1), b.tick()))
+    b.arrange()
+    assert b.spread() is .Some((_, .Opened { .. }))
+    let n = b.count()
+    let _ = b.on(.PageOffered { opener: .Some(b.page_at(0)), adopt: "b", url: "https://y.test/", background: true })
+    assert b.count() == n + 1 && b.spread() is .Some((_, .Opened { .. }))
+}
+
+test "a closed tab leaves one bead where its row was, and a closed drop never lands" {
+    let b = browsing(3)
+    let last = b.tab_at(2)
+    let _ = b.on(.PageClosed { page: b.page_at(2) })
+    let left = b.flow().left ?? skin.Left { n: 0, x: 0.0, y: 0.0 }
+    assert left.x == 12.0 && left.y == 74.0 && !left.blank
+    assert b.spread() is .Some((_, .Picked))
+    let _ = b.send(.Do { command: .ReopenClosedTab })
+    assert b.spread() is .Some((id, .Opened { .. })) && id != last.n
+    // Opened and closed at once: the fall is off, and the bead is the new row's.
+    let _ = b.send(.Do { command: .NewTab })
+    let opened = b.flow().spread
+    let _ = b.send(.Do { command: .CloseTab })
+    let f = b.flow()
+    assert f.spread != opened && f.spread is .Some(s) && s.why is .Picked
+    assert f.left is .Some(l) && l.blank && l.n > left.n
+}
+
+test "a tab that is closed behind the picked one leaves a bead and nothing else" {
+    let b = browsing(3)
+    let _ = b.on(.PageClosed { page: b.page_at(0) })
+    assert b.flow().left is .Some(l) && l.y == 0.0
+    assert b.spread() == .None
+}
+
+test "another profile's tabs were there all along" {
+    let b = browsing(2)
+    let other = ProfileId { n: 5 }
+    assert b.model.make_profile("Work", other.n)
+    let _ = b.send(.ShowProfile { profile: other })
+    assert b.spread() == .None && b.flow().left == .None
+    let _ = b.send(.ShowProfile { profile: DEFAULT_PROFILE })
+    assert b.spread() == .None && b.flow().left == .None
+}
+
+test "a load is followed to its end, and only one that took a moment ends in the row" {
+    let b = browsing(2)
+    let two = b.page_at(1)
+    b.told(two, .Loading { loading: true })
+    b.told(two, .Progress { percent: 40 })
+    b.told(two, .Progress { percent: 15 })
+    let p = b.flow().pulls[0]
+    assert p.id == b.tab_at(1).n && p.state == .Running && p.part == 40 && !p.fresh && !p.again
+    b.set_clock(b.clock + 900)
+    b.told(two, .Loading { loading: false })
+    assert b.flow().pulls[0].state == .Ready && b.flow().pulls[0].seen && !b.flow().pulls[0].quick
+    assert b.spread() == .Some((b.tab_at(1).n, skin.Why.Ready))
+    let before = b.flow().spread
+    b.loads(two, 100, false)
+    let f = b.flow()
+    assert f.pulls.len() == 1 && f.pulls[0].quick && f.pulls[0].again && f.pulls[0].n > p.n
+    assert f.spread == before
+}
+
+test "a load in the background ends in its own row, and no film runs" {
+    let b = browsing(2)
+    let before = b.flow().spread
+    b.loads(b.page_at(0), 900, false)
+    assert b.flow().pulls[0].state == .Ready && !b.flow().pulls[0].seen
+    assert b.flow().spread == before
+}
+
+test "a page that fails dries up, and one that breaks later has no pool" {
+    let b = browsing(1)
+    b.loads(b.page_at(0), 900, true)
+    assert b.flow().pulls[0].state == .Failed && b.spread() == .None
+    b.loads(b.page_at(0), 900, false)
+    assert b.flow().pulls[0].state == .Ready
+    b.told(b.page_at(0), .Crashed)
+    assert b.flow().pulls.is_empty()
+}
+
+test "what nobody could see does not come once the sidebar is back" {
+    let b = browsing(2)
+    let _ = b.send(.Do { command: .ToggleSidebar })
+    let _ = b.send(.SelectTab { tab: b.tab_at(0) })
+    b.loads(b.page_at(0), 900, false)
+    let _ = b.send(.Do { command: .ToggleSidebar })
+    let f = b.flow()
+    assert f.spread == .None && f.left == .None && f.pulls[0].state == .Dry
+    let _ = b.send(.SelectTab { tab: b.tab_at(1) })
+    let _ = b.send(.Do { command: .ToggleSidebar })
+    assert b.spread() == .None
+}
+
+test "with less motion only what is loading and what is done is told" {
+    let b = browsing(2)
+    let _ = b.on(.SystemLook { light: false, less_motion: true })
+    let _ = b.send(.SelectTab { tab: b.tab_at(0) })
+    let _ = b.on(.PageClosed { page: b.page_at(1) })
+    b.told(b.page_at(0), .Loading { loading: true })
+    let f = b.flow()
+    assert f.still && f.spread == .None && f.left == .None && f.pulls[0].state == .Running
+    b.set_clock(b.clock + 900)
+    b.told(b.page_at(0), .Committed { url: "https://1.test/", failed: false })
+    b.told(b.page_at(0), .Loading { loading: false })
+    assert b.spread() == .None && b.flow().pulls[0].state == .Dry
+}
+
+test "the new tab page stays over a page that has no address yet, and the page has the keyboard as before" {
+    let b = browsing(1)
+    let w = b.window(0)
+    let _ = b.send(.Do { command: .NewTab })
+    let _ = b.send(.Did { act: .Type { text: "2.test" } })
+    let _ = b.send(.Go { address: "https://2.test/" })
+    let two = b.page_at(1)
+    assert b.view(w).body is .NewTab(p) && p.typed == "2.test" && !p.over_page
+    let brings = brief(b.on(.PageOpened { page: two }))
+    assert brings == "cover 1, show ${two.n}, focus ${two.n}"
+    assert b.view(w).body is .NewTab(p) && p.over_page
+    assert skin.covers(b.view(w), 800.0, 600.0) == [skin.page_area(b.frame, 800.0, 600.0, SIDEBAR)]
+    b.told(two, .Loading { loading: true })
+    assert b.flow().pulls[0].fresh && b.view(w).body is .NewTab(_)
+    b.told(two, .Committed { url: "https://2.test/", failed: false })
+    assert b.view(w).body is .Page && skin.covers(b.view(w), 800.0, 600.0).is_empty()
+}
+
+test "a load that ends with no address uncovers the page, and so does another tab" {
+    let b = browsing(1)
+    let w = b.window(0)
+    let _ = b.send(.Do { command: .NewTab })
+    let _ = b.send(.Go { address: "https://2.test/file.zip" })
+    b.open_all()
+    b.told(b.page_at(1), .Loading { loading: true })
+    let _ = b.send(.SelectTab { tab: b.tab_at(0) })
+    assert b.view(w).body is .Page
+    let _ = b.send(.Do { command: .NewTab })
+    let _ = b.send(.Go { address: "https://3.test/file.zip" })
+    b.open_all()
+    b.told(b.page_at(2), .Loading { loading: true })
+    assert b.view(w).body is .NewTab(_)
+    b.told(b.page_at(2), .Loading { loading: false })
+    assert b.view(w).body is .Page
+}
+
+test "with the slider at 0 nothing is followed, and turning it up brings nothing back" {
+    let b = browsing(2)
+    let w = b.window(0)
+    b.settings.put("blood", "0", ALL_PROFILES)
+    let _ = b.send(.SelectTab { tab: b.tab_at(0) })
+    b.loads(b.page_at(0), 900, false)
+    assert b.view(w).blood == 0 && b.spread() == .None
+    b.settings.put("blood", "100", ALL_PROFILES)
+    let _ = b.on(.Tick)
+    assert b.view(w).blood == 100 && b.spread() == .None && b.flow().pulls[0].state == .Dry
+}
+
+test "a file, an answer with nothing in it and a stopped load uncover the page, with or without a word that it began" {
+    for i in 0u64..3u64 {
+        let b = browsing(1)
+        let w = b.window(0)
+        let _ = b.send(.Do { command: .NewTab })
+        let _ = b.send(.Go { address: "https://2.test/file.zip" })
+        b.open_all()
+        let two = b.page_at(1)
+        assert b.view(w).body is .NewTab(_)
+        if i == 0 { let _ = b.on(.Refused { page: .Some(two), wish: .Download }) }
+        if i == 1 { b.told(two, .Loading { loading: false }) }
+        if i == 2 {
+            b.told(two, .Loading { loading: true })
+            assert b.view(w).body is .NewTab(_) && b.send(.Do { command: .Stop }) == "stop ${two.n}"
+            b.set_clock(b.clock + 900)
+            b.told(two, .Loading { loading: false })
+            assert b.flow().pulls[0].state == .Failed && b.spread() is .Some((_, .Opened { .. }))
+        }
+        assert b.view(w).body is .Page
+        // The next new tab page starts afresh.
+        let _ = b.send(.Do { command: .NewTab })
+        let _ = b.send(.Go { address: "https://3.test/" })
+        assert b.view(w).body is .NewTab(_)
+    }
+}

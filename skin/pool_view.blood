@@ -1,0 +1,38 @@
+/// What a drawing of the new tab page's blood needs, and all it needs. `Pool` makes one for a frame; any drawing can
+/// take it. Lengths are points of the window, from its top left.
+namespace skin
+
+/// The balls: 7 in the body, 13 loose ones around it, 12 for spray.
+pub const POOL_BALLS: u64 = 32
+/// The points of the pool's surface. The first lies on the window's left edge and the last on its right.
+pub const POOL_POINTS: u64 = 96
+
+/// Balls near each other are one liquid, and so are a ball and the pool. A ball with no radius is not there.
+@derive(Copy, Eq, Show)
+pub struct PoolBall { pub x: f32 = 0.0, pub y: f32 = 0.0, pub r: f32 = 0.0 }
+
+@derive(Eq)
+pub struct PoolView {
+    pub balls: [PoolBall; 32] = [PoolBall {}; 32]
+    /// How far each point of the surface stands above `level`. Below it is negative.
+    pub surface: [f32; 96] = [0.0; 96]
+    /// How far above `level` the wall behind each point is still wet. Never less than `surface`.
+    pub wet: [f32; 96] = [0.0; 96]
+    /// Where the still surface lies, from the window's top. At the window's foot or below it there is no pool.
+    pub level: f32 = 0.0
+    /// Seconds of movement so far. It stands still while the blood does.
+    pub time: f32 = 0.0
+    /// How stirred the pool is, from 0 for a clean mirror to 1.
+    pub stir: f32 = 0.0
+}
+
+/// The view as `View.pool` takes it, over a window of color `ground`, `k` times its size.
+pub fn PoolView.picture(v: PoolView, ground: ui.Color, light: f32, k: f32 = 1.0) -> ui.canvas.Pool {
+    let p = ui.canvas.Pool { level: v.level * k, time: v.time, stir: v.stir, ground, light }
+    for i in 0..POOL_BALLS { p.balls[i] = ui.canvas.PoolBall { x: v.balls[i].x * k, y: v.balls[i].y * k, r: v.balls[i].r * k } }
+    for i in 0..POOL_POINTS {
+        p.surface[i] = v.surface[i] * k
+        p.wet[i] = v.wet[i] * k
+    }
+    p
+}

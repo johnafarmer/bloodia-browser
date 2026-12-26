@@ -1,0 +1,80 @@
+/// Lets pages ask on sites where Bloodia itself said no.
+///
+/// A build that has no way to ask starts the engine with `--deny-permission-prompts`. The engine then saves each refusal as
+/// the person's own lasting "block" for that site, and the site could never ask again. The person had no way to answer, so
+/// every such block in a profile without the mark is Bloodia's. The first build that asks takes them out, once, and leaves
+/// the mark in the same file: both go in one write, and the engine keeps what it does not know.
+namespace store
+
+priv const MARK: str = "bloodia_asks"
+
+/// The engine's names for what a page has to ask for.
+priv const ASKED: [str; 23] = [
+    "ar", "camera_pan_tilt_zoom", "captured_surface_control", "clipboard", "geolocation", "hand_tracking", "idle_detection"
+    "keyboard_lock", "local_fonts", "local_network", "local_network_access", "loopback_network", "media_stream_camera"
+    "media_stream_mic", "midi", "midi_sysex", "multiple-automatic-downloads", "notifications", "pointer_lock", "storage_access"
+    "vr", "web_app_installation", "window_placement"
+]
+
+priv fn is_asked(kind: str) -> bool {
+    for asked in ASKED { if asked == kind { return true } }
+    false
+}
+
+/// The engine's number for a block.
+priv const BLOCK: i64 = 2
+
+/// In every profile there is, and in the default one before it is made. Call it before the engine starts.
+pub fn let_all_ask(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let_ask(root, "")?
+    for entry in std.sys.Fs.list(engine_folder(root))? {
+        if entry.name.starts_with("Profile ") { let_ask(root, entry.name["Profile ".len()..entry.name.len()])? }
+    }
+}
+
+/// In the profile the engine calls `name`, before the engine opens it for the first time. A new profile gets the mark at
+/// once, so that the person's first answers in it stay.
+pub fn let_ask(root: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } { change_preferences(root, name, { object => without_our_blocks(object) })? }
+
+/// These preferences with the mark and without the blocks, or `None` when the mark is there. Everything else stays.
+fn without_our_blocks(object: str) -> Option<str> {
+    let at = std.json.Cursor.new(object)
+    try {
+        if at.opt_field(MARK)?.is_some() { return .None }
+        .Some(marked(freed(at, ["profile", "content_settings", "exceptions"], 0)?))
+    } catch {
+        // Preferences this function does not understand are left as they are, with the mark.
+        std.json.Bad { .. } | std.Malformed { .. } => .Some(marked(object.trim().clone()))
+    }
+}
+
+priv fn marked(object: str) -> str {
+    let inside = object[1..object.len() - 1]
+    if inside.trim().is_empty() { "{\"$MARK\":1}" } else { "{$inside,\"$MARK\":1}" }
+}
+
+/// The object again, changed only at the end of `path`.
+priv fn freed(object: std.json.Cursor, path: [str], depth: u64) -> str fails { std.json.Bad, std.Malformed } {
+    let left: Vec<str> = []
+    let rest = object
+    if !(object.kind()? is .Object) { return std.text.from_utf8_slice(object.raw()?)? }
+    while rest.next_field()? is .Some(f) {
+        let key = std.text.from_utf8_slice(f.key_raw)?
+        let value = std.text.from_utf8_slice(f.value.raw()?)?
+        if depth < path.len() { if key == path[depth] { value = freed(f.value, path, depth + 1)? } }
+        else if is_asked(key) { value = unblocked(f.value)? }
+        left.push("\"$key\":$value")
+    }
+    "{${std.text.join(left, ",")}}"
+}
+
+/// One kind's sites without the blocked ones.
+priv fn unblocked(sites: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+    let left: Vec<str> = []
+    let rest = sites
+    while rest.next_field()? is .Some(f) {
+        let blocked = try { f.value.opt_i64("setting")? == .Some(BLOCK) } catch { std.json.Bad { .. } => false }
+        if !blocked { left.push("\"${std.text.from_utf8_slice(f.key_raw)?}\":${std.text.from_utf8_slice(f.value.raw()?)?}") }
+    }
+    "{${std.text.join(left, ",")}}"
+}

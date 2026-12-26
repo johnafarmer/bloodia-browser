@@ -75,7 +75,7 @@ test "tabs, profiles and each profile's history survive, on a real disk with pri
             let window = m.windows[0].id
             let _ = m.switch_profile(window, app.ProfileId { n: 77 }, 6)
             let _ = m.open(window, app.NewTab { url: "https://w.test/" }, 7)
-            let page = m.windows[0].visible ?? app.PageId { n: 0 }
+            let page = m.windows[0].visible[0]
             m.page_changed(page, .Committed { url: "https://w.test/", failed: false }, 8)
             assert r.store.save_all(m)
             let _ = m.open(window, app.NewTab { url: "https://x.test/" }, 9)
@@ -126,4 +126,16 @@ test "a session from a newer Bloodia is never written over" {
         assert r.store.save_all(r.model)
         assert std.sys.Fs.read("/r/state/session")? == newer
     }
+}
+
+test "a session written before there were split pairs opens whole" {
+    let tabs = "{\"address\":\"https://a.test/\",\"title\":\"A\",\"icon\":\"\",\"pinned\":true,\"home\":\"https://a.test/\",\"group\":null,\"muted\":false,\"used\":1},{\"address\":\"https://b.test/\",\"title\":\"B\",\"icon\":\"\",\"pinned\":false,\"home\":\"\",\"group\":0,\"muted\":true,\"used\":2}"
+    let list = "{\"profile\":\"0000000000000000\",\"selected\":1,\"groups\":[{\"name\":\"Trip\",\"folded\":false}],\"tabs\":[$tabs]}"
+    let window = "{\"shows\":\"0000000000000000\",\"x\":0,\"y\":0,\"width\":1100,\"height\":760,\"maximized\":false,\"lists\":[$list]}"
+    let body = "{\"profiles\":[{\"id\":\"0000000000000000\",\"name\":\"Personal\",\"parked\":[]}],\"windows\":[$window]}"
+    let .Some(saved) = decode_session(body) else { assert false; return }
+    let m = app.Model.from_saved(saved, 9)
+    let l = m.windows[0].lists[0].clone()
+    assert [t.title.clone() for t in l.tabs] == ["A", "B"]
+    assert l.tabs[0].pinned && l.tabs[1].muted && l.groups[0].name == "Trip" && l.selected == .Some(l.tabs[1].id)
 }

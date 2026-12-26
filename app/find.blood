@@ -1,0 +1,115 @@
+/// Finding words in a page, as Ardia 0.2.53 does it. Each open page has a search of its own. Closing it keeps the text, so
+/// the next one starts from there.
+namespace app
+
+struct Find {
+    open: bool = false
+    field: ui.TextField = ui.TextField {}
+    /// How many places the engine found, and which of them it stands on, from 1. `None` until it says.
+    found: Option<(u64, u64)> = .None
+    /// The engine has not finished what it was last asked.
+    seeking: bool = false
+    /// The marks go once it has. Asked to stop before, it would still make those it is on.
+    stops: bool = false
+}
+
+fn Browser.open_find(mut b: Browser, s: u64) {
+    let .Some(p) = b.findable(s) else { return }
+    b.pages[p].find.open = true
+    b.pages[p].find.field.select_all()
+    b.screens[s].chrome.finding = true
+    b.seek(p, true)
+}
+
+fn Browser.edit_find(mut b: Browser, s: u64, change: ui.FieldChange) {
+    let .Some(p) = b.findable(s) else { return }
+    if !b.pages[p].find.open { return }
+    let clean = change.clone()
+    if change.operation is .Paste { clean.text = skin.pasted_line(change.text) }
+    let was = b.pages[p].find.field.value.clone()
+    let _ = b.pages[p].find.field.apply_change(clean)
+    if b.pages[p].find.field.value == was { return }
+    b.pages[p].find.found = .None
+    if b.pages[p].find.field.value.is_empty() { b.stop_seeking(p) } else { b.seek(p, true) }
+}
+
+/// The next place, or the one before. Without a text there is nothing to go to yet, so the search opens.
+fn Browser.step_find(mut b: Browser, s: u64, forward: bool) {
+    let .Some(p) = b.findable(s) else { return }
+    if b.pages[p].find.field.value.is_empty() { return b.open_find(s) }
+    b.pages[p].find.open = true
+    b.seek(p, forward)
+}
+
+fn Browser.close_find(mut b: Browser, s: u64) {
+    b.screens[s].chrome.finding = false
+    let .Some(p) = b.findable(s) else { return }
+    if !b.pages[p].find.open { return }
+    b.pages[p].find.open = false
+    b.pages[p].find.found = .None
+    b.stop_seeking(p)
+}
+
+/// The page to search in window `s`. One that is still under the new tab page cannot be seen yet.
+priv fn Browser.findable(b: Browser, s: u64) -> Option<u64> {
+    if b.leaves_home(s) { return .None }
+    b.live(b.shown_page(b.screens[s].id)?)
+}
+
+/// The first time the engine goes to the first place in sight, then on from there.
+priv fn Browser.seek(mut b: Browser, p: u64, forward: bool) {
+    let text = b.pages[p].find.field.value.clone()
+    if text.is_empty() { return }
+    b.pages[p].find.seeking = true
+    b.pages[p].find.stops = false
+    b.out.push(.Find { page: b.pages[p].page, text, forward })
+}
+
+priv fn Browser.stop_seeking(mut b: Browser, p: u64) {
+    if b.pages[p].find.seeking { b.pages[p].find.stops = true } else { b.out.push(.StopFinding { page: b.pages[p].page }) }
+}
+
+priv fn Browser.sought(mut b: Browser, p: u64) {
+    b.pages[p].find.seeking = false
+    if std.mem.replace(mut b.pages[p].find.stops, false) { b.out.push(.StopFinding { page: b.pages[p].page }) }
+}
+
+fn Browser.found(mut b: Browser, page: PageId, count: u64, active: u64, done: bool) {
+    let .Some(p) = b.live(page) else { return }
+    if done { b.sought(p) }
+    if b.pages[p].find.open && !b.pages[p].find.field.value.is_empty() { b.pages[p].find.found = .Some((count, std.num.min(active, count))) }
+}
+
+/// The page loads something else, so what was counted is no longer there.
+fn Browser.lose_count(mut b: Browser, page: PageId) {
+    let .Some(p) = b.live(page) else { return }
+    b.pages[p].find.found = .None
+    b.sought(p)
+}
+
+fn Command.finds(c: Command) -> bool { match c { .FindInPage | .FindNext | .FindPrevious => true, _ => false } }
+
+/// The page this window shows, while it is being searched. One that fills the screen is not, until it is back.
+fn Browser.searched(b: Browser, window: WindowId) -> Option<u64> {
+    if b.screens[b.screen(window)?].is_filled() { return .None }
+    let p = b.live(b.shown_page(window)?)?
+    if b.pages[p].find.open { .Some(p) } else { .None }
+}
+
+fn Browser.is_searched(b: Browser, window: WindowId) -> bool { b.searched(window).is_some() }
+
+fn Browser.find_view(b: Browser, window: WindowId) -> Option<skin.FindView> {
+    let p = b.searched(window)?
+    let s = b.screen(window)?
+    let c: view Chrome = b.screens[s].chrome
+    let f: view Find = b.pages[p].find
+    .Some(skin.FindView { field: f.field.clone(), found: f.found, typing: c.finding && !c.has_panel() })
+}
+
+/// Escape ends the search, wherever the keyboard is, once no other panel is open. False when there is none to end.
+fn Browser.escape_find(mut b: Browser, window: WindowId) -> bool {
+    let .Some(s) = b.screen(window) else { return false }
+    if b.screens[s].chrome.has_panel() || !b.is_searched(window) { return false }
+    b.receive(window, .Did { act: .CloseFind })
+    true
+}

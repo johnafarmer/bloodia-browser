@@ -1,0 +1,44 @@
+#!/bin/sh
+# Builds the finished build/Bloodia.app on a Mac and prints its path: tools/mac-app [--release] [--sign IDENTITY]
+# IDENTITY is a code signing identity in the keychain. Without one the app is not signed, which is enough to run it here.
+set -eu
+cd "$(dirname "$0")/.."
+
+kind=--dev identity=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --release) kind=--release ;;
+    --sign) identity="${2:?--sign needs an identity}"; shift ;;
+    *) echo "usage: tools/mac-app [--release] [--sign IDENTITY]" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+blood="$(tools/get-blood)"
+engine="$(tools/get-engine)"
+app="$PWD/build/Bloodia.app"
+contents="$app/Contents"
+rm -rf "$app"
+mkdir -p "$contents/MacOS" "$contents/Resources/look"
+
+# The helpers live inside the signed framework, relative to the app executable.
+ditto "$engine" "$contents/Frameworks"
+cp -R look/fonts look/assets "$contents/Resources/look/"
+cp icons/mac/Bloodia.icns "$contents/Resources/"
+cp mac/Info.plist "$contents/Info.plist"
+count="$(git rev-list --count HEAD)"
+plutil -replace CFBundleVersion -string "$count" "$contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "0.0.$count" "$contents/Info.plist"
+plutil -replace BloodiaCommit -string "$(git rev-parse HEAD)" "$contents/Info.plist"
+storage="$contents/Frameworks/BloodiaStorage.dylib"
+clang -dynamiclib -fobjc-arc -std=c17 -mmacosx-version-min=15 -framework AppKit -framework Security -lsqlite3 \
+  mac/storage.m mac/move-key.m -install_name @executable_path/../Frameworks/BloodiaStorage.dylib -o "$storage" >&2
+BLOOD_CC="$PWD/tools/clang" "$blood/blood" build mac.main "$kind" -o "$contents/MacOS/Bloodia" >&2
+
+if [ -n "$identity" ]; then
+  # The framework keeps its maker's signature. The hardened runtime would refuse to load it, so it stays off.
+  codesign --force --timestamp=none --sign "$identity" "$storage" >&2
+  codesign --force --timestamp=none --sign "$identity" "$app" >&2
+  codesign --verify --deep --strict "$app" >&2
+fi
+echo "$app"

@@ -8,6 +8,17 @@ pub extern service Desktop {
     /// See `desktop.c` for the bits.
     fn read_look() -> i32 = "bloodia_look_read"
     fn close_look() = "bloodia_look_close"
+    /// Asks for a picture file, or a folder, over the X11 window `parent`, or 0. The descriptor to watch, or -1 when it cannot be asked.
+    fn open_picker(parent: u64, folder: bool) -> i32 = "bloodia_picker_open"
+    /// See `picker.c` for the numbers.
+    fn read_picker() -> u32 = "bloodia_picker_read"
+    fn picked_address() -> std.ffi.CStr = "bloodia_picker_address"
+    /// Takes the picker off the screen, if it is still there.
+    fn close_picker() = "bloodia_picker_close"
+    /// Has `how(work)` run on a thread of its own. The descriptor to watch for its end, or -1.
+    fn start_work(how: std.ffi.CFn<fn(u64) -> ()>, work: u64) -> i32 = "bloodia_work_start"
+    /// Waits for that end.
+    fn finish_work() = "bloodia_work_finish"
 }
 
 /// `look/` and `icon.png` lie beside the library; see `tools/run`.
@@ -54,29 +65,27 @@ fn stop_look(handle: u64) needs { engine.Calls, Desktop } {
     Desktop.close_look()
 }
 
-fn keep_theme(handle: u64, theme: skin.Theme) needs { Live } {
+fn keep_settings(handle: u64, body: str) needs { Live } {
     let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return }
-    store.keep_theme(root, theme) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodia: could not keep the theme") }
-}
-
-fn keep_blood(handle: u64, blood: u8) needs { Live } {
-    let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return }
-    store.keep_blood(root, blood) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodia: could not keep the amount of blood") }
+    store.keep_settings(root, body) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodia: could not keep the settings") }
 }
 
 /// What the desktop last said of the window.
 @derive(Copy, Eq)
-struct FrameState { framed: bool = false, active: bool = true, maximized: bool = false }
+struct FrameState { framed: bool = false, active: bool = true, maximized: bool = false, filled: bool = false }
 
 /// Passes on what the desktop did with the window since the last look.
 fn check_frame(handle: u64, window: app.WindowId) needs { Live } {
     let .Some(info) = window_of(handle, window) else { return }
     if !info.announced { return }
     let bits = ui.NativeWindowHost.frame_state(info.host)
-    let now = FrameState { framed: bits & 1 != 0, active: bits & 2 != 0, maximized: bits & 4 != 0 }
+    let filled = bits & 8 != 0
+    let now = FrameState { framed: bits & 1 != 0, active: bits & 2 != 0, maximized: bits & 4 != 0, filled }
     let was = std.hot.with_box_mut<App, FrameState>(handle) { mut a =>
         let .Some(w) = a.window_index(window) else { return now }
         let was = a.windows[w].state
+        // A window that fills the screen has no title bar of the desktop, and gets it back after.
+        if filled { now.framed = was.framed }
         a.windows[w].state = now
         // Two title bars would be one too many. Some desktops change their mind once the window is there.
         if was.framed != now.framed { a.browser.frame = if now.framed { .LinuxFramed } else { .Linux } }
@@ -84,6 +93,7 @@ fn check_frame(handle: u64, window: app.WindowId) needs { Live } {
     }
     if was == now { return }
     if was.framed != now.framed { handle_events(handle, [app.Event.Tick]) }
-    if was.maximized != now.maximized && !is_x11(handle) { cover_wayland(handle, window) }
+    if was.filled != now.filled { handle_events(handle, [app.Event.WindowFilled { window, on: now.filled }]) }
+    if (was.maximized != now.maximized || was.filled != now.filled) && !is_x11(handle) { cover_wayland(handle, window) }
     if was.active != now.active { handle_events(handle, [if now.active { app.Event.WindowFocused { window } } else { app.Event.WindowBlurred { window } }]) }
 }

@@ -2,5 +2,5 @@
 Package {
     name: "store"
     caps: [.Env, .Fs]
-    deps: [Dep { name: "app", allow_ffi: true }, Dep { name: "skin", allow_ffi: true }]
+    deps: [Dep { name: "app", allow_ffi: true }, Dep { name: "image" }, Dep { name: "skin", allow_ffi: true }]
 }

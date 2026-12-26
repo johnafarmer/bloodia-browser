@@ -1,0 +1,269 @@
+/// What the blood does when something happens, and that it stops.
+namespace skin
+
+/// How much blood is drawn at a point. From 1 up it is inside: balls that lie together are drawn bigger than each alone.
+fn drawn_at(v: PoolView, x: f32, y: f32) -> f32 {
+    let sum: f32 = 0.0
+    for b in v.balls {
+        let size = b.r * b.r
+        if size == 0.0 { continue }
+        let near = size / ((x - b.x) * (x - b.x) + (y - b.y) * (y - b.y) + 0.22 * size)
+        sum += near * near
+    }
+    sum
+}
+
+fn text_is_clear(p: Pool) -> bool {
+    let text = p.place.text
+    let v = p.view()
+    for i in 0..=40 {
+        let x = text.x + text.w * i.to_f32() / 40.0
+        let y = text.y + text.h * i.to_f32() / 40.0
+        if drawn_at(v, x, text.y) >= 1.0 || drawn_at(v, text.x, y) >= 1.0 || drawn_at(v, text.right(), y) >= 1.0 { return false }
+    }
+    for b in v.balls {
+        if b.r <= 0.0 { continue }
+        let x = std.num.max(std.num.max(text.x - b.x, b.x - text.right()), 0.0)
+        let y = std.num.max(std.num.max(text.y - b.y, b.y - text.bottom()), 0.0)
+        if std.f32.hypot(x, y) < b.r { return false }
+    }
+    let top: f32 = 0.0
+    for h in v.surface { top = std.num.max(top, h) }
+    p.level() - top > text.bottom()
+}
+
+/// Seconds until the pool stops moving, or 60.
+fn Bench.until_rest(mut b: Bench) -> f32 {
+    let from = b.now
+    while b.pool.moving() && b.now < from + 60 * SEC { let _ = b.tick() }
+    (b.now - from).to_f32() / 1_000_000_000.0
+}
+
+fn mass(w: Water) -> f32 {
+    let sum: f32 = 0.0
+    for h in w.h { sum += h }
+    sum
+}
+
+test "the same seconds give the same blood at 30, 60 and 120 frames" {
+    let ends: Vec<PoolView> = []
+    for frames in [30u64, 60u64, 120u64] {
+        let pool = Pool.new(place_of(1440.0, 960.0), 50, 7)
+        pool.step(0)
+        for i in 1..=frames * 6 {
+            if i == frames { pool.press(360.0, 920.0) }
+            if i == frames * 2 { pool.press(860.0, 240.0) }
+            if i == frames * 3 { pool.release() }
+            if i == frames * 4 { pool.window_moved(-200.0, 40.0) }
+            pool.step(i * SEC / frames)
+        }
+        ends.push(pool.view())
+    }
+    for other in 1u64..3u64 {
+        for i in 0..POINTS { assert (ends[0].surface[i] - ends[other].surface[i]).abs() < 0.5 }
+        for i in 0..SPRAY { assert (ends[0].balls[i].x - ends[other].balls[i].x).abs() < 2.0 }
+    }
+}
+
+test "left to itself the pool only loses, and none of it is lost" {
+    for depth in [30.0f32, 85.0f32, 140.0f32] {
+        for gap in [4.0f32, 15.0f32, 40.0f32] {
+            let w = Water { gap }
+            w.deepen(depth)
+            w.jolt(-900.0, 400.0)
+            w.hit(gap * 20.0, 900.0, 58.0)
+            w.step(STEP, 0.0)
+            let first = w.energy()
+            let before = first
+            assert first > 0.0
+            for _ in 0..480 {
+                w.step(STEP, 0.0)
+                assert w.energy() < before
+                before = w.energy()
+                for h in w.h { assert h > -depth }
+                assert mass(w).abs() < 0.01
+            }
+            assert before < first * 0.05
+        }
+    }
+}
+
+test "the slider sets the depth, and at 0 there is nothing at all" {
+    let at = place_of(1440.0, 960.0)
+    assert (Pool.new(at, 1, 1).water.depth - 31.0).abs() < 1.0
+    assert (Pool.new(at, 50, 1).water.depth - 85.0).abs() < 1.0
+    assert (Pool.new(at, 100, 1).water.depth - 140.0).abs() < 1.0
+    let none = Pool.new(at, 0, 1)
+    assert !none.moving() && none.view().level == 960.0
+    none.press(700.0, 950.0)
+    none.window_moved(200.0, 0.0)
+    assert !none.moving()
+    for b in none.view().balls { assert b.r == 0.0 }
+}
+
+test "slid to 0 the blood drains away and stops, and comes back" {
+    let b = Bench.new(80, 1)
+    let _ = b.leave_alone(2)
+    b.pool.amount(0)
+    assert b.until_rest() < 4.0
+    assert b.pool.view().level == 960.0
+    for ball in b.pool.view().balls { assert ball.r == 0.0 }
+    b.pool.amount(50)
+    let _ = b.leave_alone(3)
+    assert (b.pool.water.depth - 85.0).abs() < 0.5 && b.pool.view().balls[0].r > 40.0
+}
+
+test "it rests ten seconds after the last pointer or key, whatever happened, and an event wakes it" {
+    for what in 0u64..6u64 {
+        let b = Bench.new(60, what % 4)
+        let _ = b.leave_alone(3)
+        match what {
+            0 => b.pool.press(500.0, 930.0)
+            1 => b.pool.press(860.0, 200.0)
+            2 => { let _ = b.shake(2.0, 2.0, 200.0) }
+            3 => b.pool.pointer(900.0, 300.0)
+            4 => b.pool.resized(place_of(1100.0, 700.0))
+            _ => b.pool.let_go()
+        }
+        let took = b.until_rest()
+        assert took > 9.9 && took < 11.0
+        let still = b.pool.view()
+        assert still.stir == 0.0
+        for h in still.surface { assert h == 0.0 }
+        for _ in 0..50 { let _ = b.tick() }
+        assert b.pool.view() == still
+        b.pool.key()
+        assert b.pool.moving()
+        let _ = b.leave_alone(2)
+        assert b.pool.view() != still
+    }
+}
+
+test "waking after hours goes on from where it was" {
+    let b = Bench.new(50, 1)
+    let _ = b.until_rest()
+    let before = b.pool.view()
+    b.now += 7200 * SEC
+    b.pool.pointer(300.0, 200.0)
+    let _ = b.tick()
+    let _ = b.tick()
+    let after = b.pool.view()
+    for i in 0..SPRAY { assert (before.balls[i].x - after.balls[i].x).abs() < 2.0 }
+}
+
+test "beside a web page only the pool is there, still until the window moves" {
+    let b = Bench.new(50, 1)
+    let _ = b.leave_alone(1)
+    b.pool.show(.Foot)
+    assert b.until_rest() < 5.0
+    b.pool.pointer(100.0, 930.0)
+    b.pool.press(100.0, 930.0)
+    b.pool.key()
+    assert !b.pool.moving()
+    for i in 0..SPRAY { assert b.pool.view().balls[i].r == 0.0 }
+    let top = b.shake(1.0, 1.0, 200.0)
+    assert top > 5.0
+    assert b.until_rest() < 6.0
+    b.pool.show(.Page)
+    assert b.pool.moving() && b.pool.view().balls[0].r > 40.0
+}
+
+test "behind another window it does not go on by itself" {
+    let b = Bench.new(50, 1)
+    b.pool.in_front(false)
+    assert b.until_rest() < 6.0
+}
+
+test "less motion is one picture and no steps" {
+    let b = Bench.new(50, 1)
+    let _ = b.shake(1.0, 2.0, 200.0)
+    b.pool.hold_still(true)
+    let picture = b.pool.view()
+    assert !b.pool.moving() && picture.stir == 0.0 && text_is_clear(b.pool)
+    b.pool.press(400.0, 930.0)
+    b.pool.window_moved(300.0, 0.0)
+    b.pool.pointer(860.0, 200.0)
+    for _ in 0..100 { let _ = b.tick() }
+    assert b.pool.view() == picture && !b.pool.moving()
+    let fresh = Pool.new(place_of(1440.0, 960.0), 50, 57)
+    fresh.hold_still(true)
+    assert fresh.view() == picture
+    b.pool.amount(100)
+    assert b.pool.view().level < picture.level && !b.pool.moving()
+    b.pool.hold_still(false)
+    assert b.pool.moving()
+}
+
+/// Every seed is another window, amount, frame rate and run: 48 of them take each of the first three together.
+test "no blood touches the text, whatever is done to it" (seed: u64) {
+    let dies = seed * 7919 + 13
+    let (w, h) = [(1440.0f32, 960.0f32), (1000.0f32, 700.0f32), (2560.0f32, 1300.0f32), (820.0f32, 620.0f32)][seed % 4]
+    let amount = [100u8, 50u8, 1u8][seed / 4 % 3]
+    let b = Bench.new(amount, (seed / 12 + seed) % 4)
+    b.pool.resized(place_of(w, h))
+    for i in 0u64..300u64 {
+        let x = dice(mut dies) * w
+        let y = dice(mut dies) * h
+        match (dice(mut dies) * 90.0).to_u64() {
+            0 => b.pool.press(x, y)
+            1 => b.pool.press(x, h - 10.0)
+            2 => b.pool.release()
+            3 => b.pool.window_moved((x - w / 2.0) * 0.4, (y - h / 2.0) * 0.4)
+            4 => b.pool.grabbed()
+            5 | 6 => b.pool.pointer(x, y)
+            7 => b.pool.resized(place_of(w - x * 0.1, h - y * 0.1))
+            8 => b.pool.resized(place_of(w, h))
+            _ => {}
+        }
+        let _ = b.tick()
+        assert text_is_clear(b.pool)
+    }
+}
+
+test "drops fall past the text into the pool, and the body grows them again" {
+    let b = Bench.new(50, 1)
+    let fell: u64 = 0
+    let before: [bool; 32] = [false; 32]
+    for _ in 0u64..3600u64 {
+        b.pool.key()
+        let _ = b.tick()
+        for i in CORE..SPRAY {
+            let falls = b.pool.balls[i].fate is .Falling
+            if falls && !before[i] { fell += 1 }
+            before[i] = falls
+        }
+    }
+    assert fell >= 8 && fell <= 20
+    for i in 0..SPRAY { assert !(b.pool.balls[i].fate is .Gone) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn busy(mut p: Pool) -> PoolView {
+    for i in 1u64..600u64 {
+        if i % 50 == 0 { p.press((i * 2).to_f32(), if i % 100 == 0 { 930.0 } else { 220.0 }) }
+        if i % 70 == 0 { p.window_moved(180.0, -40.0) }
+        p.step(i * SEC / 60)
+        let _ = p.view()
+    }
+    p.view()
+}
+
+test "a step and a view ask for no memory" {
+    let p = Pool.new(place_of(1440.0, 960.0), 100, 3)
+    assert busy(mut p).level < 960.0
+}
+
+/// One frame at 60 a second, two steps and a view, with the pool stirred and a finger in it.
+pub fn bench_pool_frame(mut b: std.perf.Bencher) -> u64 {
+    let p = Pool.new(place_of(1440.0, 960.0), 50, 3)
+    let sum: u64 = 0
+    let i: u64 = 0
+    while b.step() {
+        if i % 90 == 0 { p.press(300.0 + (i % 700).to_f32(), 930.0) }
+        p.pointer(300.0 + (i % 700).to_f32(), 930.0)
+        i += 1
+        p.step(i * SEC / 60)
+        if p.view().stir > 0.5 { sum += 1 }
+    }
+    sum
+}

@@ -1,0 +1,48 @@
+/// Every setting Bloodia has. A person finds them on the settings page in this order.
+namespace app
+
+pub const START: Choice<Launch> = Choice {
+    about: About { id: "start", section: .General, name: "When Bloodia starts", words: "startup launch restore session reopen last time" }
+    usual: .Last
+}
+impl Picks for Launch {
+    fn picks() -> Vec<Pick<Launch>> {
+        [
+            Pick { is: .Last, id: "last", name: "Open the windows and tabs from last time", note: "Each window's page loads again" }
+            Pick { is: .Asleep, id: "asleep", name: "Open them, but load no pages", note: "A page loads when you pick its tab" }
+            Pick { is: .Fresh, id: "fresh", name: "Start fresh", note: "One window with a new tab" }
+        ]
+    }
+}
+
+pub const THEME: Choice<Theme> = Choice {
+    about: About { id: "theme", section: .Appearance, name: "Theme", words: "color dark mode light mode night day" }
+    usual: .System
+}
+impl Picks for Theme {
+    fn picks() -> Vec<Pick<Theme>> {
+        [
+            Pick { is: .Dark, id: "dark", name: "Blood dark", note: "Near-black stone", still: .Some(.WindowDark) }
+            Pick { is: .Light, id: "light", name: "Blood light", note: "Ink on bone paper", still: .Some(.WindowLight) }
+            Pick { is: .System, id: "system", name: "Match system", note: "Follows day and night", still: .Some(.WindowBoth) }
+        ]
+    }
+}
+
+pub const BLOOD: Amount = Amount {
+    about: About { id: "blood", section: .Appearance, title: "Blood", name: "How much blood the window shows", note: "The mark is the usual amount", words: "drops red" }
+    most: 100, usual: skin.BLOOD.to_u32(), catch: .Some(skin.BLOOD.to_u32())
+}
+
+pub const SEARCH_ENGINE: Choice<SearchSite> = Choice {
+    about: About { id: "engine", section: .Search, name: "Search engine", note: "Gets what you type when it is not an address.", words: "default search" }
+    usual: .Google, low: true
+}
+impl Picks for SearchSite {
+    fn picks() -> Vec<Pick<SearchSite>> {
+        [Pick { is: std.arena.Ordinal.of<SearchSite>(i), id: ENGINES[i].id, name: ENGINES[i].name, note: ENGINES[i].host } for i in 0..ENGINES.len]
+    }
+}
+
+/// All of them, in the order of the page.
+pub fn all_settings() -> Vec<Setting> { [START.plain(), THEME.plain(), BLOOD.plain(), SEARCH_ENGINE.plain()] }

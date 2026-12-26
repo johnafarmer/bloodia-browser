@@ -9,7 +9,8 @@ pub const MAX_CLOSED_WINDOWS: u64 = 10
 pub enum Closed {
     /// `group` is the group the tab was in, and `at` its place in the list. A pin that was closed is still in its list.
     Tab { tab: Tab, group: Option<Group>, window: WindowId, profile: ProfileId, at: u64 }
-    Group { group: Group, tabs: Vec<Tab>, window: WindowId, profile: ProfileId, at: u64 }
+    /// `all` is the order the group had, with the tabs that stayed.
+    Group { group: Group, tabs: Vec<Tab>, all: Vec<TabId>, window: WindowId, profile: ProfileId, at: u64 }
     Window { window: Window }
 }
 
@@ -28,6 +29,7 @@ fn Model.remember(mut m: Model, move entry: Closed) {
 
 /// Closes a tab.
 ///
+/// - After one half of a split pair, the other one is selected and has the window to itself.
 /// - A pin stays in the strip without its page, back at the address it was pinned with.
 /// - After the selected tab, the tab used last before it is selected. After a pin, that is an unpinned one if there is any,
 ///   else a pin with its page open, else a new tab.
@@ -44,7 +46,7 @@ pub fn Model.page_closed(mut m: Model, page: PageId, now: u64) -> Vec<PageOp> {
     let .Some(s) = m.spot_of_page(page) else { return [] }
     m.close_at(s, now)
     m.closing.retain { p => p != page }
-    if m.windows.find_index({ w => w.visible == .Some(page) }) is .Some(w) { m.windows[w].visible = .None }
+    for w in mut m.windows { w.visible.retain { p => p != page } }
     m.finish()
 }
 
@@ -66,12 +68,15 @@ fn Model.close_tab(mut m: Model, s: Spot, now: u64) {
     let tab = m.windows[s.w].lists[s.l].tabs[s.t].clone()
     let group = m.windows[s.w].lists[s.l].group_of(tab)
     if !tab.address().is_empty() { m.remember(.Tab { tab: move tab, group, window, profile, at: s.t }) }
+    let beside = m.windows[s.w].lists[s.l].other_half(.Some(m.at(s).id))
     let _ = m.windows[s.w].lists[s.l].tabs.try_remove(s.t)
     m.windows[s.w].lists[s.l].tidy()
     m.forget_missing_openers(s.w, s.l)
     if selected {
         m.windows[s.w].lists[s.l].selected = .None
-        if m.windows[s.w].lists[s.l].most_recent(s.t) is .Some(t) {
+        let next = m.windows[s.w].lists[s.l].index_of(beside)
+        if next.is_none() { next = m.windows[s.w].lists[s.l].most_recent(s.t) }
+        if next is .Some(t) {
             // With another profile taking over, the closed pins left here only need one of them noted as selected.
             if next_profile == .None { m.select_after_close(s.w, s.l, t, now) }
             else { m.windows[s.w].lists[s.l].selected = .Some(m.windows[s.w].lists[s.l].tabs[t].id) }
@@ -238,7 +243,7 @@ fn Model.close_window_at(mut m: Model, w: u64) {
         if !pins.is_empty() { m.hand_over(list.profile, move pins) }
     }
     m.ops.push(.CloseWindow { window: window.id })
-    window.visible = .None
+    window.visible.clear()
     if any { m.remember(.Window { window: move window }) }
 }
 

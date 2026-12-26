@@ -1,26 +1,26 @@
-/// The gear's blood slider, by pointer and by keyboard.
+/// The blood slider on the settings page, by pointer and by keyboard.
 namespace app
 
-/// A desk with the gear's menu open.
-priv fn geared() -> Desk {
+/// A desk with the settings page open at Appearance.
+priv fn at_appearance() -> Desk {
     let d = linux_desk(2)
-    let _ = d.press(.Char { ch: ',' }, COMMAND)
+    d.browser.screens[0].chrome.section = .Appearance
+    let _ = d.click(256.0, 101.0)
     d
 }
 
-priv fn Desk.active(d: Desk) -> Option<u64> { if d.browser.screens[0].chrome.menu is .Some(m) { m.active } else { .None } }
-
-/// Where the slider has `value`, in the window. The menu is 200 wide and its slider's grip ends 9 from its right.
+/// Where the slider has `value`, in the window. It ends 17 from the right of its box.
 priv fn Desk.slider_at(d: Desk, value: f32) -> (f32, f32) {
-    let m = d.browser.menu()
-    let at = skin.menu_box(m, 1000.0, 700.0)
-    (at.x + 36.5 + 146.0 * value / 100.0, at.bottom() - 21.0)
+    let at = d.browser.settings_shape(0)
+    let row = at.groups[1].at
+    let w = row.w * 0.3
+    (at.area.x + row.right() - 17.0 - w + 0.5 + (w - 1.0) * value / 100.0, at.area.y + row.y + 33.0)
 }
 
-priv const NONE: ui.Mods = ui.Mods {}
+const NONE: ui.Mods = ui.Mods {}
 
 test "dragging changes the blood at every move, is caught at the usual amount, and is written down once at the end" {
-    let d = geared()
+    let d = at_appearance()
     let (x, y) = d.slider_at(20.0)
     assert d.input(.Down { x, y }) == ""
     assert d.browser.view(d.at).blood == 20
@@ -28,34 +28,23 @@ test "dragging changes the blood at every move, is caught at the usual amount, a
         let (x, y) = d.slider_at(to)
         assert d.input(.Move { x, y }) == ""
         assert d.browser.view(d.at).blood == blood
-        assert d.browser.menu().items.contains(skin.MenuItem.Slider { id: skin.BLOOD_SLIDER, label: "Blood", value: blood })
     }
     let (x, y) = d.slider_at(90.0)
-    assert d.input(.Up { x, y }) == "blood 90, focus-window"
-    assert d.browser.screens[0].chrome.menu is .Some(_)
+    assert d.input(.Up { x, y }).starts_with("keep blood=90")
     // The keys go on from here.
-    assert d.press(.Left, NONE) == "blood 85"
+    assert d.press(.Left, NONE) == "keep blood=85"
 }
 
-test "Up and Down reach the slider, and Left, Right, Home and End move only it" {
-    let d = geared()
-    for key in [ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Home, ui.KeyIn.End] { assert d.press(key, NONE) == "" }
-    let _ = d.press(.Up, NONE)
-    assert d.active() == .Some(skin.BLOOD_SLIDER)
-    let steps = [(ui.KeyIn.Right, "blood 55"), (ui.KeyIn.Left, "blood 50"), (ui.KeyIn.Home, "blood 0"), (ui.KeyIn.Left, ""), (ui.KeyIn.Right, "blood 5"), (ui.KeyIn.End, "blood 100"), (ui.KeyIn.Right, ""), (ui.KeyIn.Enter, "")]
-    for (key, ops) in steps {
-        assert d.press(key, NONE) == ops
-        assert d.active() == .Some(skin.BLOOD_SLIDER)
-    }
-    let _ = d.press(.Down, NONE)
-    assert d.active() == .Some(1)
-    assert d.press(.Left, NONE) == ""
-    assert d.press(.Enter, NONE).contains("theme Theme.Dark")
-    assert d.active() == .None && d.browser.blood == 100
+test "Left, Right, Home and End move the slider that has the keyboard, and stop at the ends" {
+    let d = at_appearance()
+    // Past the rest of the list and the three themes.
+    for _stop in 0..5 { let _ = d.press(.Tab, NONE) }
+    let steps = [(ui.KeyIn.Right, "keep blood=55"), (ui.KeyIn.Left, "keep blood=50"), (ui.KeyIn.Home, "keep blood=0"), (ui.KeyIn.Left, ""), (ui.KeyIn.Right, "keep blood=5"), (ui.KeyIn.End, "keep blood=100"), (ui.KeyIn.Right, "")]
+    for (key, ops) in steps { assert d.press(key, NONE) == ops }
 }
 
 test "Bloodia leaves the slider's keys to its window, so none is taken as a shortcut on the way" {
-    let d = geared()
+    let d = at_appearance()
     for name in ["Left", "Right", "Home", "End"] {
         let chord = Chord { key: name.clone() }
         assert shortcut_for(.Linux, chord) is .None && shortcut_for(.Mac, chord) is .None
@@ -63,35 +52,18 @@ test "Bloodia leaves the slider's keys to its window, so none is taken as a shor
     }
 }
 
-test "the slider's own keys work when the scene's keyboard is on it" {
-    let d = geared()
-    // The menu's ground, the three themes, then the slider.
-    for _stop in 0..5 { let _ = d.press(.Tab, NONE) }
-    assert d.press(.Right, NONE) == "blood 55"
-    assert d.press(.End, NONE) == "blood 100"
-    assert d.press(.Home, NONE) == "blood 0"
-}
-
-test "Escape during a drag closes the menu and still writes the amount down" {
-    let d = geared()
+test "a shortcut that leaves the page during a drag still writes the amount down" {
+    let d = at_appearance()
     let (x, y) = d.slider_at(10.0)
     let _ = d.input(.Down { x, y })
-    assert d.press(.Escape, NONE).starts_with("blood 10")
-    assert d.browser.screens[0].chrome.menu is .None
+    assert d.press(.Char { ch: '1' }, COMMAND).contains("keep blood=10")
     let _ = d.input(.Up { x, y })
-    assert d.browser.blood == 10
+    assert d.browser.settings.amount(BLOOD) == 10
 }
 
 test "every window shows the same blood" {
     let b = browsing(1)
     let _ = b.do(.NewWindow)
-    let _ = b.do(.OpenSettings)
-    let _ = b.act_on(.SlideBlood { to: 80 })
+    let _ = b.act_on(.SlideSetting { id: "blood", to: 80 })
     assert b.view(b.window(0)).blood == 80 && b.view(b.window(1)).blood == 80
-}
-
-test "other menus take no more keys than they did" {
-    let b = browsing(1)
-    let _ = b.act_on(.AskTabMenu { id: b.tab_at(0).n, x: 50.0, y: 200.0 })
-    assert b.menu_keys(0) == [ui.KeyIn.Up, ui.KeyIn.Down, ui.KeyIn.Enter]
 }

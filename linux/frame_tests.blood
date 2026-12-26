@@ -1,0 +1,23 @@
+/// The turns that movement asks for.
+namespace linux
+
+priv fn waits(handle: u64) -> bool { std.hot.with_box<App, bool>(handle) { a => a.framing } }
+
+test "movement looks for input until its next frame is due" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c""), "https://a.test/")?
+        for _ in 0..5 { let _ = engine.fake.Fake.turn() }
+        let hour: u64 = 3600000000000
+        let now = ui.WindowHost.now_ns()
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.framing = true; a.frame_at = now + hour }
+        frame(handle)
+        for _ in 0..3 {
+            let _ = engine.fake.Fake.turn()
+            assert waits(handle)
+        }
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.frame_at = 0 }
+        let _ = engine.fake.Fake.turn()
+        assert !waits(handle)
+        close_app(handle)
+    } }
+}

@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>Bloodia</string>
+    <key>CFBundleIconFile</key><string>Bloodia</string>
     <key>CFBundleIdentifier</key><string>bloodia.browser</string>
     <key>CFBundleName</key><string>Bloodia</string>
     <key>CFBundlePackageType</key><string>APPL</string>

@@ -1,9 +1,6 @@
 /// Keep the next key off the departing page until the window has settled on its next page or field.
 namespace linux
 
-@derive(Copy)
-enum Stroke { Text { code: u32 }, SelectAll }
-
 struct KeyWait {
     closing: Option<app.PageId> = .None
     until: u64
@@ -19,8 +16,8 @@ fn begin_switch(handle: u64, window: app.WindowId) needs { Live } {
 fn begin_close(handle: u64, page: app.PageId) needs { Live } {
     let window = std.hot.with_box<App, Option<app.WindowId>>(handle) { a =>
         for w in a.windows {
-            if w.shown != .Some(page) { continue }
-            if a.display == 0 && a.browser.keyboard_page(w.id) != .Some(page) { return .None }
+            if !w.shown.contains(page) { continue }
+            if a.browser.keyboard_page(w.id) != .Some(page) { return .None }
             if a.display != 0 && w.wayland.keyboard != .Page { return .None }
             return .Some(w.id)
         }
@@ -69,64 +66,35 @@ fn finish_wait(handle: u64, window: app.WindowId, prompt: bool) needs { Live } {
         let .Some(i) = a.window_index(window) else { return .None }
         let .Some(c) = a.windows[i].waiting else { return .None }
         if !prompt && now < c.until {
-            let shown = a.windows[i].shown
-            if c.closing.is_some() && shown == c.closing { return .None }
-            if a.browser.keyboard_pending(window, shown) { return .None }
-            if shown is .Some(page) && a.page_index(page) is .Some(p) && now < (a.pages[p].ready_at ?? c.until) { return .None }
+            if a.still_shows(i, c.closing) { return .None }
+            if a.browser.keyboard_pending(window, a.windows[i].shown) { return .None }
+            if a.front(window) is .Some(page) && a.page_index(page) is .Some(p) && now < (a.pages[p].ready_at ?? c.until) { return .None }
         }
-        a.browser.prepare(window, mut a.windows[i].scene)
+        a.browser.prepare(window, mut a.windows[i].scene, ui.WindowHost.now_ns())
         std.mem.take(mut a.windows[i].waiting)
     }
     let .Some(c) = waiting else { return }
     let .Some(w) = window_of(handle, window) else { return }
+    let stays = std.hot.with_box<App, bool>(handle) { a => if a.window_index(window) is .Some(i) { a.still_shows(i, c.closing) } else { false } }
     if is_x11(handle) {
         if key_waits(handle, window) { with_window(handle, window, { mut w => w.x11.until = .Some(c.until) }) }
-        if c.closing is .Some(page) && w.shown == c.closing { focus_page_x11(handle, window, page) }
+        if c.closing is .Some(page) && stays { focus_page_x11(handle, window, page) }
         if c.letters.is_empty() { return }
     }
     // Dialogs receive their own keys natively. Never type through one into its document.
-    if c.closing.is_some() && w.shown == c.closing { return }
-    let to_page = std.hot.with_box<App, bool>(handle) { a =>
-        let .Some(i) = a.window_index(window) else { return false }
+    if stays { return }
+    let to = std.hot.with_box<App, Option<app.PageId>>(handle) { a =>
+        let .Some(i) = a.window_index(window) else { return .None }
         let page = if a.display == 0 { !a.windows[i].x11.controls } else { a.windows[i].wayland.keyboard == .Page }
-        page && a.browser.keyboard_page(window) == w.shown
+        if page { a.front(window) } else { .None }
     }
     for stroke in c.letters {
-        if to_page && w.shown is .Some(page) {
-            match stroke {
-                .Text { code } => {
-                    let text = quoted(std.text.from_scalar(code))
-                    page_input(handle, page, "{\"type\":\"keyDown\",\"key\":$text,\"text\":$text}")
-                    page_input(handle, page, "{\"type\":\"keyUp\",\"key\":$text}")
-                }
-                .SelectAll => {
-                    page_input(handle, page, "{\"type\":\"rawKeyDown\",\"key\":\"a\",\"modifiers\":2,\"windowsVirtualKeyCode\":65,\"commands\":[\"SelectAll\"]}")
-                    page_input(handle, page, "{\"type\":\"keyUp\",\"key\":\"a\",\"modifiers\":2,\"windowsVirtualKeyCode\":65}")
-                }
-            }
-        } else if stroke is .Text { code } {
-            let _ = ui.WindowHost.post_event(w.host, ui.engine.EV_TEXT.to_u64(), 0, 0, code.to_i64())
-        }
+        if to is .Some(page) { stroke_to_page(handle, page, stroke) } else { stroke_to_window(w.host, stroke) }
     }
 }
 
-/// Chromium binds a native Wayland event to its original page. Send the held press only to the new page.
-priv fn page_input(handle: u64, page: app.PageId, params: str) needs { Live } {
-    let args = "{\"key\":\"${page_key(page)}\",\"op\":\"devToolsCall\",\"method\":\"Input.dispatchKeyEvent\",\"params\":$params,\"timeoutSeconds\":0.4}"
-    request(handle, "tab.op", args, parent_of(handle, page), .Nothing)
-}
-
-fn hold_wayland(mut w: Win, key: u32, mods: u32, name: str) -> bool needs { ui.NativeWindowHost } {
-    if w.waiting.is_none() { return false }
-    let stroke = if mods == 1 && name == "a" { Stroke.SelectAll } else {
-        if mods & 13 != 0 { return false }
-        let code = ui.NativeWindowHost.wayland_scalar(w.window.host_handle(), key)
-        if code < 32 || code == 127 { return false }
-        Stroke.Text { code }
-    }
-    w.hold(move stroke)
-    true
-}
+/// Whether the page that is to close is still on the screen.
+priv fn App.still_shows(a: App, w: u64, closing: Option<app.PageId>) -> bool { if closing is .Some(page) { a.windows[w].shown.contains(page) } else { false } }
 
 fn Win.hold(mut w: Win, move stroke: Stroke) {
     let .Some(c) = std.mem.take(mut w.waiting) else { return }
@@ -141,7 +109,7 @@ fn first_document(handle: u64, page: app.PageId) needs { Live } {
         let .Some(p) = a.page_index(page) else { return false }
         if a.pages[p].ready_at.is_some() || a.pages[p].waiting_layout { return false }
         let .Some(w) = a.window_index(a.pages[p].window) else { return false }
-        if a.windows[w].waiting.is_none() || a.windows[w].shown != .Some(page) { a.pages[p].ready_at = .Some(0); return false }
+        if a.windows[w].waiting.is_none() || !a.windows[w].shown.contains(page) { a.pages[p].ready_at = .Some(0); return false }
         a.pages[p].waiting_layout = true
         true
     }

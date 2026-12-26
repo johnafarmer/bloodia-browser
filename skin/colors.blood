@@ -5,6 +5,9 @@ pub struct Palette {
     pub chrome: ui.Color
     /// Where a web page goes, while there is none.
     pub page: ui.Color
+    /// Behind settings, and their cards. Also the header of a pane, and of the one the person is in.
+    pub surface: ui.Color
+    pub raised: ui.Color
     pub overlay: ui.Color
     /// Under the pointer, and while pressed.
     pub hover: ui.Color
@@ -40,6 +43,8 @@ pub fn palette(light: f32) -> Palette {
     Palette {
         chrome: tone(0x050506, 0xe3dcd4, light)
         page: tone(page_rgb(false), page_rgb(true), light)
+        surface: tone(0x0c0a0c, 0xeee8e1, light)
+        raised: tone(0x141013, 0xf1ece6, light)
         overlay: tone(0x0f0c0e, 0xf1ece6, light)
         hover: tone(0x141013, 0xdad1c9, light)
         pressed: tone(0x20181c, 0xd5cbc2, light)

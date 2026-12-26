@@ -1,0 +1,58 @@
+/// The settings page's cards: a choice shown as pictures of what each option looks like.
+namespace skin
+
+fn cards(mut v: ui.View<Act>, id: str, of: Vec<Card>, chosen: u64, at: GroupShape, top: bool, win: WindowView, look: Look) {
+    for i in 0..of.len() { card(mut v, id, of[i], i == chosen, at.card(i), at, top && i == 0, win, look) }
+}
+
+priv fn card(mut v: ui.View<Act>, id: str, c: Card, on: bool, at: ui.Rect, shape: GroupShape, top: bool, win: WindowView, look: Look) {
+    let p = look.p
+    let key = "card-$id-${c.value}"
+    if on {
+        let halo = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.mix_srgb(p.surface, p.crimson, 0.25)) })
+        place(mut v, "halo-$id", ui.Rect.new(at.x - 1.0, at.y - 1.0, at.w + 2.0, at.h + 2.0), halo) { mut _v => }
+    }
+    let over = v.hover_within(v.scope_id().child(key).child("in"))
+    let edge = if on { p.crimson } else if over { p.frame } else { p.edge }
+    place(mut v, key, at, v.style(ui.Style { bg: .Some(p.raised), border_w: 1.0, border: .Some(edge) })) { mut v =>
+        press(mut v, if on { "${c.name}, chosen" } else { c.name }, at.w, at.h, look, false, .PickSetting { id: id.clone(), value: c.value.clone() })
+        stays_in_sight(mut v, at)
+        if top { goes_up(mut v) }
+        ring(mut v, at.w, at.h)
+        let thumb = ui.Rect.new(7.0, 7.0, at.w - 14.0, THUMB_H * shape.thumb)
+        place(mut v, "thumb", thumb, v.style(ui.Style { bg: .Some(p.edge) })) { mut v =>
+            still(mut v, c.still, ui.Rect.new(1.0, 1.0, thumb.w - 2.0, thumb.h - 2.0), shape.thumb, win, look)
+        }
+        let y = thumb.bottom() + 12.0
+        say(mut v, "name", c.name, ui.Rect.new(15.0, y, at.w - 30.0, 23.0), if shape.note_lines > 1.0 { 15.5 } else { 16.5 }, p.bright)
+        if on { icon(mut v, "check", icons.CHECK, ui.Rect.new(at.w - 30.0, y + 4.0, 15.0, 15.0), p.bright) }
+        paragraph(mut v, "note", c.note, ui.Rect.new(15.0, y + 25.0, at.w - 28.0, 20.0 * shape.note_lines), 14.0, p.second)
+    }
+}
+
+/// Draws `which` into `at`, the box inside a card's edge line. `k` is how much smaller than full size it is, which is 229
+/// by 148 in the widest column. A drawing that shows how things are now takes that from `win`, which has every value the
+/// window itself is drawn from, and dark or light from `look`.
+fn still(mut v: ui.View<Act>, which: Still, at: ui.Rect, k: f32, _win: WindowView, look: Look) {
+    match which {
+        .WindowDark => small_window(mut v, false, look.art.small_dark, at, k)
+        .WindowLight => small_window(mut v, true, look.art.small_light, at, k)
+        .WindowBoth => small_window(mut v, false, look.art.small_both, at, k)
+    }
+}
+
+/// The window in dark or light: the engraving at the right, a few tabs at the left.
+priv fn small_window(mut v: ui.View<Act>, light: bool, image: ui.ImageId, at: ui.Rect, k: f32) {
+    let own = palette(if light { 1.0 } else { 0.0 })
+    place(mut v, "window", at, v.style(ui.Style { clip_children: true, bg: .Some(own.chrome) })) { mut v =>
+        let (w, h) = (SMALL_W * k, SMALL_W * PLATE_H / PLATE_W * k)
+        picture(mut v, "plate", ui.Rect.new(at.w - w, at.h - h, w, h), image, 1.0)
+        let bar = ui.Color.mix_srgb(own.chrome, if light { own.second } else { own.quiet }, 0.55)
+        for y in [13.0f32, 23.0, 44.0, 54.0] { fill(mut v, "tab-${y.to_u64()}", ui.Rect.new(8.0 * k, y * k, 42.0 * k, 4.0 * k), bar) }
+        let (from, to) = if light { (0xd3aaa5u32, 0xe0d2cau32) } else { (0x5a161cu32, 0x230c10u32) }
+        sketch(mut v, "chosen", ui.Rect.new(5.0 * k, 31.0 * k, 48.0 * k, 9.0 * k)) { mut c =>
+            ramp(mut c, ui.Rect.new(0.0, 0.0, 48.0 * k, 9.0 * k), .Right) { t => ui.Color.mix_srgb(ui.Color.from_rgb(from, 1.0), ui.Color.from_rgb(to, 1.0), t) }
+        }
+        fill(mut v, "chosen-edge", ui.Rect.new(5.0 * k, 31.0 * k, 2.0 * k, 9.0 * k), palette(0.0).crimson)
+    }
+}

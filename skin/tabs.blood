@@ -15,7 +15,7 @@ fn shade(mut v: ui.View<Act>, s: SidebarView, top: f32, look: Look) {
     veil(mut v, "dusk", ui.Rect.new(0.0, to.solid, look.side, to.clear - to.solid), .Up, look.p.chrome, look.p.stone)
 }
 
-fn tabs(mut v: ui.View<Act>, frame: Frame, s: SidebarView, top: f32, look: Look) {
+fn tabs(mut v: ui.View<Act>, frame: Frame, s: SidebarView, b: Bleeding, top: f32, look: Look) {
     let p = look.p
     let shape = list_shape(s.rows)
     let end = top + LIST_TOP + shape.height(s.rows)
@@ -47,11 +47,11 @@ fn tabs(mut v: ui.View<Act>, frame: Frame, s: SidebarView, top: f32, look: Look)
                 turns.push(if shape.folds[i] > 0.0 { hidden / shape.folds[i] } else if g.folded { 1.0 } else { 0.0 })
                 if shown > ROW_GAP * 3.0 { brackets.push(ui.Rect.new(SIDE + 6.0, y + ROW_H + ROW_GAP * 2.0, 5.0, shown - ROW_GAP * 3.0)) }
             }
-            .Tab(t) => {
-                let id = t.id
+            row => {
+                let id = match row { .Tab(t) => t.id, .Pair(p) => p.left.id, .Group(g) => g.id }
                 let y = v.spring("tab-$id", shape.tops[i], slide)
                 turns.push(0.0)
-                if t.in_group {
+                if row.in_group() {
                     // A folding group rolls up over its tabs, which stay where they are.
                     let own = y - above
                     spots.push(RowSpot { at: ui.Rect.new(SIDE + INDENT, own, inner - INDENT, ROW_H), opacity: ui.clamp01((open_to - own) / ROW_H) })
@@ -64,14 +64,16 @@ fn tabs(mut v: ui.View<Act>, frame: Frame, s: SidebarView, top: f32, look: Look)
     let new_y = v.spring("new-tab", shape.end, slide) - folded
 
     let list = ListSpots { spots, turns, brackets, new_y, h: foot - top, shift: LIST_TOP - scroll, scrolls }
+    let m = margin(mut v, s, b, list, top, look)
+    pour(mut v, "drawn-in", m.under, look)
     let clip = v.style(ui.Style { clip_children: true })
     place(mut v, "list", ui.Rect.new(0.0, top, look.side, foot - top), clip) { mut v =>
-        list_box(mut v, s, list, top, look)
+        list_box(mut v, s, list, m, b, top, look)
     }
 
     if scrolls {
         fill(mut v, "stay-line", ui.Rect.new(SIDE, foot, inner, 1.0), p.edge)
-        new_tab_row(mut v, s.on_new_tab, foot + 7.0, look)
+        new_tab_row(mut v, s.on_new_tab, foot + STAY_TOP, m, b, look)
         let view = foot - top - 12.0
         let room = scroll_room(frame, look.h, look.side, s)
         let bar = std.num.max(view * (foot - top) / (foot - top + room), 24.0)
@@ -79,10 +81,11 @@ fn tabs(mut v: ui.View<Act>, frame: Frame, s: SidebarView, top: f32, look: Look)
         let st = v.style(ui.Style { bg: .Some(p.edge), radius: 2.0 })
         place(mut v, "bar", ui.Rect.new(look.side - 8.0, y, 5.0, bar), st) { mut _v => }
     }
+    pour(mut v, "margin", m.over, look)
 }
 
 /// Where the list's parts stand in this frame, from the first row's top. `shift` puts them in the list's box.
-priv struct ListSpots {
+struct ListSpots {
     pub spots: Vec<RowSpot>
     /// How far each group's arrow has turned.
     pub turns: Vec<f32>
@@ -93,8 +96,8 @@ priv struct ListSpots {
     pub scrolls: bool
 }
 
-priv fn list_box(mut v: ui.View<Act>, s: SidebarView, l: ListSpots, top: f32, look: Look) {
-    v.stack("rows", fixed(look.side, l.h, ui.StyleId.none())) { mut v => list_rows(mut v, s, l, top, look) }
+priv fn list_box(mut v: ui.View<Act>, s: SidebarView, l: ListSpots, m: Margin, b: Bleeding, top: f32, look: Look) {
+    v.stack("rows", fixed(look.side, l.h, ui.StyleId.none())) { mut v => list_rows(mut v, s, l, m, b, top, look) }
     v.on_input() { move e => scrolled(e) }
 }
 
@@ -103,11 +106,10 @@ priv fn scrolled(e: ui.InputEvent) -> ui.Reply<Act> {
     if e.kind is .Wheel { dy, .. } && dy != 0.0 { .Send(.Scroll { by: dy }) } else { .Pass }
 }
 
-priv fn list_rows(mut v: ui.View<Act>, s: SidebarView, l: ListSpots, top: f32, look: Look) {
+priv fn list_rows(mut v: ui.View<Act>, s: SidebarView, l: ListSpots, m: Margin, b: Bleeding, top: f32, look: Look) {
     let p = look.p
     for i in 0..l.brackets.len() {
-        let b = l.brackets[i]
-        let at = b.offset(0.0, l.shift)
+        let at = l.brackets[i].offset(0.0, l.shift)
         fill(mut v, "bracket-$i", ui.Rect.new(at.x, at.y, 1.0, at.h), p.edge)
         fill(mut v, "bracket-top-$i", ui.Rect.new(at.x, at.y, 5.0, 1.0), p.edge)
         fill(mut v, "bracket-foot-$i", ui.Rect.new(at.x, at.bottom() - 1.0, 5.0, 1.0), p.edge)
@@ -120,23 +122,24 @@ priv fn list_rows(mut v: ui.View<Act>, s: SidebarView, l: ListSpots, top: f32, l
         }
         let at = l.spots[i].at.offset(0.0, l.shift)
         if at.bottom() <= 0.0 || at.y >= l.h || l.spots[i].opacity <= 0.0 { continue }
-        row(mut v, s.rows[i], at, l.spots[i].opacity, l.turns[i], false, look)
+        row(mut v, s.rows[i], at, l.spots[i].opacity, l.turns[i], false, m, b, look)
     }
-    if !l.scrolls { new_tab_row(mut v, s.on_new_tab, l.new_y + l.shift, look) }
+    if !l.scrolls { new_tab_row(mut v, s.on_new_tab, l.new_y + l.shift, m, b, look) }
     if held is .Some(i) && s.held is .Some(h) {
         // A control that is wholly out of sight loses the drag, so half of it stays when the pointer leaves the list.
         let y = std.num.clamp(h.y - top, -ROW_H / 2.0, std.num.max(l.h - ROW_H, 0.0))
-        row(mut v, s.rows[i], ui.Rect.new(l.spots[i].at.x, y, l.spots[i].at.w, ROW_H), 1.0, 0.0, true, look)
+        row(mut v, s.rows[i], ui.Rect.new(l.spots[i].at.x, y, l.spots[i].at.w, ROW_H), 1.0, 0.0, true, m, b, look)
     }
     if l.scrolls { veil(mut v, "list-foot", ui.Rect.new(0.0, l.h - 26.0, look.side, 26.0), .Down, p.chrome, p.text) }
 }
 
-priv fn is_held(r: Row, held: Option<Held>) -> bool { r is .Tab(t) && held is .Some(h) && h.id == t.id }
+priv fn is_held(r: Row, held: Option<Held>) -> bool { held is .Some(h) && r.holds(h.id) }
 
-priv fn row(mut v: ui.View<Act>, r: Row, at: ui.Rect, opacity: f32, turn: f32, held: bool, look: Look) {
+priv fn row(mut v: ui.View<Act>, r: Row, at: ui.Rect, opacity: f32, turn: f32, held: bool, m: Margin, b: Bleeding, look: Look) {
     match r {
         .Group(g) => group_row(mut v, g, at, turn, look)
-        .Tab(t) => tab_row(mut v, t, at, opacity, held, look)
+        .Tab(t) => tab_row(mut v, t, at, opacity, held, m, b, look)
+        .Pair(p) => pair_row(mut v, p, at, opacity, held, m, b, look)
     }
 }
 
@@ -162,16 +165,21 @@ priv fn group_row(mut v: ui.View<Act>, g: GroupRow, at: ui.Rect, turn: f32, look
     }
 }
 
-priv fn tab_row(mut v: ui.View<Act>, t: TabRow, at: ui.Rect, opacity: f32, held: bool, look: Look) {
+priv fn tab_row(mut v: ui.View<Act>, t: TabRow, at: ui.Rect, opacity: f32, held: bool, m: Margin, b: Bleeding, look: Look) {
     let p = look.p
     let id = t.id
     let key = "tab-$id"
     let over = v.hover_within(v.scope_id().child(key).child("in"))
     let plain = if held { p.pressed } else if over { p.hover } else { p.chrome }
     let closes = t.selected || over
-    let style = v.style(ui.Style { radius: 3.0, clip_children: true, opacity, bg: .Some(plain) })
+    // The blood of a closed row draws in under the rows that take its place.
+    let clear = m.draws_in && !held && !over
+    let style = v.style(ui.Style { radius: 3.0, clip_children: true, opacity, bg: if clear { .None } else { .Some(plain) } })
     place(mut v, key, at, style) { mut v =>
         if t.selected { glow(mut v, at.w, at.h, look) }
+        if m.film is .Some(f) && f.id == id { film(mut v, f, at.w, at.h, b.dose, look) }
+        let tip = b.tip(id, at.h)
+        if t.state != .Loading { pour(mut v, "tip", tip, look) }
         // A failed tab says so, a loading one too: the look is all a sighted person gets, the words are for the rest.
         let state = match t.state { .Failed => "Didn't load: ", .Loading => "Loading: ", .Ready => "" }
         press(mut v, "$state${t.title}", at.w, at.h, look, false, .PickTab { id })
@@ -180,8 +188,12 @@ priv fn tab_row(mut v: ui.View<Act>, t: TabRow, at: ui.Rect, opacity: f32, held:
         ring(mut v, at.w, at.h)
 
         match t.state {
+            .Ready if t.settings => icon(mut v, "icon", icons.SETTINGS, ui.Rect.new(9.0, 9.0, 16.0, 16.0), if t.selected { p.bright } else { p.icon })
             .Ready => site_icon(mut v, "icon", t.icon, 9.0, 9.0, look)
-            .Loading => diamond(mut v, "loading", 17.0, 17.0, 9.0, p.trim, plain)
+            .Loading => {
+                diamond(mut v, "loading", 17.0, 17.0, 9.0, p.trim, plain)
+                pour(mut v, "tip", tip, look)
+            }
             .Failed => icon(mut v, "failed", icons.WARNING, ui.Rect.new(9.5, 9.5, 15.0, 15.0), p.amber)
         }
 
@@ -207,17 +219,17 @@ priv fn tab_row(mut v: ui.View<Act>, t: TabRow, at: ui.Rect, opacity: f32, held:
         let ink = if t.selected { if look.focused { p.bright } else { p.text } } else if t.state == .Loading || !look.focused { p.second } else { p.text }
         let under = if t.selected { glow_at(p, 34.0 / at.w, look.focused) } else { plain }
         let under_end = if t.selected { glow_at(p, right / at.w, look.focused) } else { plain }
-        words(mut v, "title", t.title, ui.Rect.new(34.0, 0.0, right - 34.0, at.h), Ink { color: ink, under, under_end })
+        words(mut v, "title", t.title, ui.Rect.new(34.0, 0.0, right - 34.0, at.h), Ink { color: ink, under, under_end, bare: clear || m.wets(id) })
     }
 }
 
 /// A 14 point icon in a row, with room around it to click.
-priv fn row_button(mut v: ui.View<Act>, key: str, label: str, path: str, x: f32, look: Look, act: Act) {
+fn row_button(mut v: ui.View<Act>, key: str, label: str, path: str, x: f32, look: Look, act: Act) {
     icon_button(mut v, key, label, path, ui.Rect.new(x - 4.0, 6.0, 22.0, 22.0), 14.0, true, look, act)
 }
 
 /// What the other mouse buttons do to the control just drawn.
-priv fn tab_menu(mut v: ui.View<Act>, id: u64) {
+fn tab_menu(mut v: ui.View<Act>, id: u64) {
     v.on_input() { move e =>
         if asks_menu(e) { .Send(.AskTabMenu { id, x: e.rect.x + e.x, y: e.rect.y + e.y }) }
         else if asks_close(e) { .Send(.CloseTab { id }) }
@@ -247,7 +259,7 @@ fn drag_act(e: ui.DragEvent, id: u64) -> Option<Act> {
 }
 
 /// The last row: a way to a new tab, or the new tab page itself.
-priv fn new_tab_row(mut v: ui.View<Act>, on: Option<u64>, y: f32, look: Look) {
+priv fn new_tab_row(mut v: ui.View<Act>, on: Option<u64>, y: f32, m: Margin, b: Bleeding, look: Look) {
     let p = look.p
     let at = ui.Rect.new(SIDE, y, look.side - SIDE * 2.0, ROW_H)
     let style = v.style(ui.Style { radius: 3.0, clip_children: true })
@@ -255,16 +267,17 @@ priv fn new_tab_row(mut v: ui.View<Act>, on: Option<u64>, y: f32, look: Look) {
     place(mut v, "new-tab", at, style) { mut v =>
         if on is .Some(id) {
             glow(mut v, at.w, at.h, look)
+            if m.film is .Some(f) && f.id == id { film(mut v, f, at.w, at.h, b.dose, look) }
             hit(mut v, "New tab", at.w, at.h, look, false, .PickTab { id })
             icon(mut v, "icon", icons.SQUARE, ui.Rect.new(10.5, 10.5, 13.0, 13.0), p.bright)
             row_button(mut v, "close", "Close tab", icons.CLOSE, at.w - 23.0, look, .CloseTab { id })
             words(mut v, "title", "New tab", ui.Rect.new(34.0, 0.0, at.w - 66.0, at.h),
-                Ink { color: p.bright, under: glow_at(p, 34.0 / at.w, look.focused), under_end: glow_at(p, 1.0 - 32.0 / at.w, look.focused) })
+                Ink { color: p.bright, under: glow_at(p, 34.0 / at.w, look.focused), under_end: glow_at(p, 1.0 - 32.0 / at.w, look.focused), bare: m.wets(id) })
         } else {
             hit(mut v, "New tab", at.w, at.h, look, true, .NewTab)
             let under = if over { p.hover } else { p.chrome }
             icon(mut v, "icon", icons.PLUS, ui.Rect.new(9.5, 9.5, 15.0, 15.0), p.second)
-            words(mut v, "title", "New tab", ui.Rect.new(34.0, 0.0, at.w - 43.0, at.h), Ink { color: p.second, under, under_end: under })
+            words(mut v, "title", "New tab", ui.Rect.new(34.0, 0.0, at.w - 43.0, at.h), Ink { color: p.second, under, under_end: under, bare: m.draws_in && !over })
         }
     }
 }

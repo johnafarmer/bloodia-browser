@@ -10,27 +10,69 @@ pub fn load(mut sh: ui.Window, dir: str) -> skin.Art needs { ui.WindowHost, std.
         let path = "$dir/fonts/LibertinusSans-$name.ttf"
         if !sh.font(face, path, weight) { fail Missing { path } }
     }
+    let dark = "$dir/assets/engraving-dark.jpg"
+    let light = "$dir/assets/engraving-light.webp"
+    let night = read(dark)?
+    let day = read(light)?
+    let small_night = small(night) catch { _ => fail Missing { path: dark } }
+    let small_day = small(day) catch { _ => fail Missing { path: light } }
     skin.Art {
-        dark: picture(mut sh, "$dir/assets/engraving-dark.jpg")?
-        light: picture(mut sh, "$dir/assets/engraving-light.webp")?
+        dark: hand_over(mut sh, night, dark)?
+        light: hand_over(mut sh, day, light)?
         abbey_dark: picture(mut sh, "$dir/assets/abbey-window.jpg")?
-        abbey_light: abbey(mut sh, "$dir/assets/engraving-light.webp")?
+        abbey_light: abbey(mut sh, day, light)?
         moon: picture(mut sh, "$dir/assets/moon.png")?
+        small_dark: hand_over(mut sh, small_night, dark)?
+        small_light: hand_over(mut sh, small_day, light)?
+        small_both: hand_over(mut sh, slanted(small_night, small_day), dark)?
     }
 }
 
-priv fn picture(mut sh: ui.Window, path: str) -> ui.ImageId needs { ui.WindowHost, std.sys.Fs } fails { Missing } {
+priv fn picture(mut sh: ui.Window, path: str) -> ui.ImageId needs { ui.WindowHost, std.sys.Fs } fails { Missing } { hand_over(mut sh, read(path)?, path)? }
+
+priv fn read(path: str) -> image.Image needs { std.sys.Fs } fails { Missing } {
     let bytes = std.sys.Fs.read(path) catch { _ => fail Missing { path: path.clone() } }
-    let id = upload(mut sh, bytes, 2048)
+    decode(bytes, 2048) catch { _ => fail Missing { path: path.clone() } }
+}
+
+/// Uploads what was read from `path`.
+priv fn hand_over(mut sh: ui.Window, img: image.Image, path: str) -> ui.ImageId needs { ui.WindowHost } fails { Missing } {
+    let id = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
     if id.is_none() { fail Missing { path: path.clone() } }
     id
 }
 
+/// An engraving for a theme card, sharp on a screen of double density.
+priv fn small(img: image.Image) -> image.Image fails { image.Error } {
+    let w = (skin.SMALL_W * 2.0).to_u32()
+    image.resize(img, w, w * img.h / img.w)?
+}
+
+/// Where the slant between night and day meets the picture's top and foot, across its width.
+const SLANT_TOP: f32 = 0.595
+const SLANT_FOOT: f32 = 0.441
+
+/// `night` with `day` at the right of the slant. Both are the same size.
+fn slanted(night: image.Image, day: image.Image) -> image.Image {
+    let (w, h) = (night.w.to_u64(), night.h.to_u64())
+    let out = image.Image { w: night.w, h: night.h, pixels: night.pixels.clone() }
+    for y in 0..h {
+        let edge = (SLANT_TOP + (SLANT_FOOT - SLANT_TOP) * (y.to_f32() + 0.5) / h.to_f32()) * w.to_f32()
+        for x in 0..w {
+            // How much of this pixel lies past the slant.
+            let part = ui.clamp01(x.to_f32() + 1.0 - edge)
+            for k in 0u64..3u64 {
+                let i = (y * w + x) * 4 + k
+                out.pixels[i] = (night.pixels[i].to_f32() * (1.0 - part) + day.pixels[i].to_f32() * part).round().to_u8()
+            }
+        }
+    }
+    out
+}
+
 /// The abbey's window for the light command bar: the same part of the light engraving that `abbey-window.jpg` is of the
 /// dark one, as ink with nothing behind it. The bar is paler than the engraving's paper, which would show as a box.
-priv fn abbey(mut sh: ui.Window, path: str) -> ui.ImageId needs { ui.WindowHost, std.sys.Fs } fails { Missing } {
-    let bytes = std.sys.Fs.read(path) catch { _ => fail Missing { path: path.clone() } }
-    let .Ok(img) = try decode(bytes, 2048) else { fail Missing { path: path.clone() } }
+priv fn abbey(mut sh: ui.Window, img: image.Image, path: str) -> ui.ImageId needs { ui.WindowHost } fails { Missing } {
     let cut = ink_of(img.pixels, img.w.to_u64(), ABBEY)
     let id = sh.upload_image(cut.view_of(), ABBEY.w, ABBEY.h)
     if id.is_none() { fail Missing { path: path.clone() } }
@@ -77,19 +119,48 @@ const ICON_PIXELS: u64 = 1024 * 1024
 /// A site's icon, the PNG that the engine keeps of it. Anything that is no picture gives none.
 pub fn site_icon(mut sh: ui.Window, bytes: [u8]) -> ui.ImageId needs { ui.WindowHost } {
     let .Ok(img) = try decode_icon(bytes) else { return ui.ImageId.none() }
-    sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+    icon_image(mut sh, img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+}
+
+/// `site_icon` from its RGBA pixels.
+pub fn icon_image(mut sh: ui.Window, pixels: [u8], w: u64, h: u64) -> ui.ImageId needs { ui.WindowHost } {
+    if is_dim(pixels) { sh.upload_image(backed(pixels).view_of(), w, h) } else { sh.upload_image(pixels, w, h) }
+}
+
+/// Whether less than a sixteenth of an icon stands out from the dark window, 3 to 1 or better.
+fn is_dim(pixels: [u8]) -> bool {
+    let least = 3.0 * (luminance(skin.palette(0.0).chrome) + 0.05) - 0.05
+    let (seen, all) = (0u64, 0u64)
+    for i in 0..pixels.len() / 4 {
+        let a = pixels[i * 4 + 3].to_u64()
+        all += a
+        if luminance(ui.Color.srgb(pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], 1.0)) >= least { seen += a }
+    }
+    seen * 16 < all
+}
+
+priv fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+/// The icon with bone behind it, which shows where the icon is clear. It is the color of the light window, so only the dark
+/// one is changed by it.
+fn backed(pixels: [u8]) -> Vec<u8> {
+    let bone = skin.palette(1.0).chrome
+    let out: Vec<u8> = []
+    for i in 0..pixels.len() / 4 {
+        let a = pixels[i * 4 + 3].to_f32() / 255.0
+        let ink = ui.Color.srgb(pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], 1.0)
+        // The window blends light, not color numbers.
+        for (back, front) in [(bone.r, ink.r), (bone.g, ink.g), (bone.b, ink.b)] { out.push(ui.linear_to_srgb_u8(back + (front - back) * a)) }
+        out.push(255)
+    }
+    out
 }
 
 priv fn decode_icon(bytes: [u8]) -> image.Image fails { image.Error } {
     fit(image.decode(bytes, image.Caps { max_pixels: ICON_PIXELS })?, ICON_SIDE)?
 }
 
-/// Decodes and uploads a picture, made smaller when a side is over `most`.
-priv fn upload(mut sh: ui.Window, bytes: [u8], most: u32) -> ui.ImageId needs { ui.WindowHost } {
-    let .Ok(img) = try decode(bytes, most) else { return ui.ImageId.none() }
-    sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
-}
-
+/// Decodes a picture, made smaller when a side is over `most`.
 priv fn decode(bytes: [u8], most: u32) -> image.Image fails { image.Error } {
     fit(image.decode(bytes, image.Caps.default())?, most)?
 }

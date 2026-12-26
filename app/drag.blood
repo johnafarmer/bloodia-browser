@@ -15,21 +15,26 @@ struct Drag { tab: TabId, x: f32, y: f32 }
 
 fn TabList.land(mut l: TabList, tab: TabId, to: Landing) {
     let .Some(from) = l.index_of(.Some(tab)) else { return }
-    if to is .Pins { .. } && l.tabs[from].is_new_tab_page() { return }
-    let moved = l.tabs.remove(from) ?? return
+    if to is .Pins { .. } && l.tabs[from].is_own() { return }
+    if to is .Pins { .. } && l.tabs[from].split.is_some() { return }
+    let row = l.lift(from)
     match to {
         .Pins { at } => {
-            if !moved.pinned {
-                moved.pinned = true
-                moved.home = moved.address()
+            for moved in mut row {
+                if !moved.pinned {
+                    moved.pinned = true
+                    moved.home = moved.address()
+                }
+                moved.group = .None
             }
-            moved.group = .None
-            l.put(std.num.min(at, l.first_unpinned()), [move moved])
+            l.put(std.num.min(at, l.first_unpinned()), move row)
         }
         .List { before, group } => {
-            if moved.pinned { moved.unpin() }
-            moved.group = group
-            l.put(l.index_of(before) ?? l.tabs.len(), [move moved])
+            for moved in mut row {
+                if moved.pinned { moved.unpin() }
+                moved.group = group
+            }
+            l.put(l.index_of(before) ?? l.tabs.len(), move row)
         }
     }
     l.tidy()
@@ -55,8 +60,8 @@ fn landing(frame: skin.Frame, width: f32, side: skin.SidebarView, drag: Drag) ->
     let group: Option<GroupId> = .None
     // Up from here to the header of the group this place is in, if it is in one.
     if at > 0 {
-        let below = at < side.rows.len() && side.rows[at] is .Tab(t) && t.in_group
-        let last = side.rows[at - 1] is .Tab(t) && t.in_group && !below
+        let below = at < side.rows.len() && side.rows[at].in_group()
+        let last = side.rows[at - 1].in_group() && !below
         let inside = below || side.rows[at - 1] is .Group(_) || (last && !skin.is_past_group(frame, width, side, at - 1, drag.y))
         if inside {
             let k = at
@@ -76,6 +81,7 @@ fn landing(frame: skin.Frame, width: f32, side: skin.SidebarView, drag: Drag) ->
 priv fn skin.Row.first_tab(r: skin.Row, rows: Vec<skin.Row>, i: u64) -> Option<TabId> {
     match r {
         .Tab(t) => .Some(TabId { n: t.id })
-        .Group(_) => if i + 1 < rows.len() && rows[i + 1] is .Tab(t) { .Some(TabId { n: t.id }) } else { .None }
+        .Pair(p) => .Some(TabId { n: p.left.id })
+        .Group(_) => if i + 1 < rows.len() && !(rows[i + 1] is .Group(_)) { rows[i + 1].first_tab(rows, i + 1) } else { .None }
     }
 }

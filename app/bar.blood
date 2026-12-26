@@ -21,6 +21,10 @@ enum Naming { NewProfile, Profile { id: ProfileId }, Group { id: GroupId } }
 struct Home {
     /// The tab it was last greeted for.
     tab: Option<TabId> = .None
+    /// Where the tab went turned out to be a file or nothing at all, so the engine's empty page is all there is.
+    gave_up: bool = false
+    /// The person clicked the address line while the page they asked for was on its way.
+    editing: bool = false
     typed: str = ""
     rows: Vec<Suggestion> = []
 }
@@ -73,11 +77,13 @@ priv fn Browser.find(b: Browser, window: WindowId, typed: str, no_completion: bo
     let none = Suggestions { rows: [], completion: "" }
     let .Some(list) = b.model.shown_list(window) else { return none }
     let .Some(p) = b.model.profile(list.profile) else { return none }
-    let order = [(list.tabs[i].last_used, i) for i in 0..list.tabs.len() if !list.tabs[i].is_closed_pin()]
+    // An empty pane has nothing to gain from the page beside it.
+    let beside: Option<TabId> = if list.index_of(list.selected) is .Some(i) && list.tabs[i].is_empty_pane() { list.other_half(list.selected) } else { .None }
+    let order = [(list.tabs[i].last_used, i) for i in 0..list.tabs.len() if !list.tabs[i].is_closed_pin() && beside != .Some(list.tabs[i].id)]
     order.sort_by() { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
     let tabs = [list.tabs[o.1].offered() for o in order]
     let current: Option<u64> = if list.selected is .Some(id) { .Some(id.n) } else { .None }
-    suggest(Asked { typed: typed.clone(), no_completion, current, now: b.clock }, tabs, p.history.pages)
+    suggest(Asked { typed: typed.clone(), no_completion, current, now: b.clock, engine: b.settings.choice(SEARCH_ENGINE) }, tabs, p.history.pages)
 }
 
 priv fn Tab.offered(t: Tab) -> OpenTab { OpenTab { id: t.id.n, title: t.title.clone(), url: t.address() } }
@@ -113,6 +119,12 @@ priv fn Browser.list_for(mut b: Browser, s: u64, typed: str, no_completion: bool
     b.screens[s].chrome.bar.selected = 0
 }
 
+/// Lists again what is typed in the window, after something it depends on has changed.
+fn Browser.find_again(mut b: Browser, s: u64) {
+    if b.screens[s].chrome.bar.open && b.screens[s].chrome.bar.asks.is_none() { b.list_for(s, b.screens[s].chrome.bar.typed.clone(), true) }
+    if !b.screens[s].chrome.home.typed.is_empty() { b.type_home(s, b.screens[s].chrome.home.typed.clone()) }
+}
+
 fn Browser.press_bar_key(mut b: Browser, s: u64, chord: Chord) {
     if !b.screens[s].chrome.bar.open { return }
     if b.screens[s].chrome.bar.asks is .Some(what) {
@@ -121,7 +133,7 @@ fn Browser.press_bar_key(mut b: Browser, s: u64, chord: Chord) {
     }
     let step = {
         let bar: view Bar = b.screens[s].chrome.bar
-        bar_key(System.current(), chord, bar.typed, bar.listed, bar.selected)
+        bar_key(System.current(), chord, bar.typed, bar.listed, bar.selected, b.settings.choice(SEARCH_ENGINE))
     }
     if step is .Some(x) { b.take_step(s, x) }
 }
@@ -143,7 +155,7 @@ priv fn Browser.take_step(mut b: Browser, s: u64, step: BarStep) {
         }
         .SwitchTo { tab } => {
             b.close_bar(s)
-            b.carry(b.model.switch_to(TabId { n: tab }, b.tick()))
+            b.bring_tab(b.screens[s].id, TabId { n: tab })
         }
         .Open { url, place } => {
             b.close_bar(s)
@@ -152,11 +164,12 @@ priv fn Browser.take_step(mut b: Browser, s: u64, step: BarStep) {
     }
 }
 
-priv fn Browser.open_at(mut b: Browser, window: WindowId, url: str, place: Place) {
+fn Browser.open_at(mut b: Browser, window: WindowId, url: str, place: Place) {
     let now = b.tick()
     match place {
         .Here => if b.model.selected(window) is .Some(tab) { b.carry(b.model.navigate(tab, url)) }
         .NewTab => b.carry(b.model.open(window, NewTab { url: url.clone() }, now))
+        .Beside => b.open_right(window, url)
         .NewWindow => {
             let profile = if b.model.window(window) is .Some(w) { w.shows } else { DEFAULT_PROFILE }
             b.carry(b.model.open_window(profile, url, now))
@@ -181,12 +194,40 @@ priv fn Browser.name_it(mut b: Browser, s: u64, what: Naming) {
 
 /// Clears the address line for a new tab page that has just come up, and lists the latest pages below it.
 fn Browser.greet(mut b: Browser, s: u64) {
+    if b.leaves_home(s) { return }
     let window = b.screens[s].id
     let selected = b.model.selected(window)
-    if selected is .Some(id) { if b.model.tab(id) is .Some(t) { if !t.is_new_tab_page() { selected = .None } } }
+    if selected is .Some(id) { if b.model.tab(id) is .Some(t) { if !t.is_new_tab_page() || t.split.is_some() { selected = .None } } }
     if b.screens[s].chrome.home.tab == selected { return }
     let rows = if selected.is_some() { b.latest(window) } else { [] }
     b.screens[s].chrome.home = Home { tab: selected, rows: move rows }
+}
+
+/// Whether the picked tab goes from its new tab page to a page that has no address yet. The engine shows that page and
+/// gives it the keyboard as always, but it is still empty, so the new tab page stays over it until it is there.
+fn Browser.leaves_home(b: Browser, s: u64) -> bool {
+    let c: view Chrome = b.screens[s].chrome
+    let .Some(id) = c.home.tab else { return false }
+    if b.model.selected(b.screens[s].id) != .Some(id) { return false }
+    let .Some(t) = b.model.tab(id) else { return false }
+    !t.is_new_tab_page() && t.url.is_empty() && !t.failed && !c.home.gave_up
+}
+
+/// Ends the editing of an address line that the page took the place of. Returns the windows whose keyboard that frees.
+fn Browser.end_editing(mut b: Browser) -> Vec<WindowId> {
+    let freed: Vec<WindowId> = []
+    for s in 0..b.screens.len() {
+        if !b.screens[s].chrome.home.editing || b.leaves_home(s) { continue }
+        b.screens[s].chrome.home.editing = false
+        freed.push(b.screens[s].id)
+    }
+    freed
+}
+
+/// The engine is done with this page. One without an address by then never gets one.
+fn Browser.page_settled(mut b: Browser, page: PageId) {
+    let .Some(tab) = b.model.tab_of_page(page) else { return }
+    for s in mut b.screens { if s.chrome.home.tab == .Some(tab) { s.chrome.home.gave_up = true } }
 }
 
 priv fn Browser.latest(b: Browser, window: WindowId) -> Vec<Suggestion> {
@@ -219,7 +260,8 @@ fn Browser.pick_home(mut b: Browser, s: u64, row: Option<u64>, mods: ui.Mods) {
     let step = {
         let home: view Home = b.screens[s].chrome.home
         let listed = Suggestions { rows: home.rows.clone(), completion: "" }
-        bar_key(System.current(), Chord.from_hot(skin.Hot { key: .Enter, mods }), home.typed, listed, at)
+        bar_key(System.current(), Chord.from_hot(skin.Hot { key: .Enter, mods }), home.typed, listed, at, b.settings.choice(SEARCH_ENGINE))
     }
+    b.screens[s].chrome.home.editing = false
     if step is .Some(x) { b.take_step(s, x) }
 }

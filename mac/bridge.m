@@ -1,13 +1,18 @@
 #include "bridge.h"
 #include <crt_externs.h>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
 
+typedef bool (*Prepare)(void);
 typedef uint64_t (*Step)(uint64_t state, bool stopping);
 typedef bool (*Key)(uint64_t state, uint64_t window, uint32_t character, uint32_t mods, uint32_t stage);
 typedef bool (*Header)(uint64_t state, uint64_t window);
 
 static void *library;
 static Class engine;
+static Prepare prepare;
 static Step step;
 static Key key;
 static Header header;
@@ -88,13 +93,53 @@ static const char **withSettings(NSString *root, int *argc, const char **argv) {
     return all;
 }
 
+// Only for first starts. Another launch must not move the download rule while this one is still reading it.
+// An interrupted launch releases the lock even if the engine never finished opening the profile.
+static int starting = -1;
+
+bool bloodia_hold_first(const uint8_t *folder, size_t length) {
+    starting = open(text(folder, length).fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_EXLOCK | O_NONBLOCK);
+    return starting >= 0;
+}
+
+// A killed first start leaves the engine's lock links dangling. Its new-profile check runs before it
+// cleans them up and treats any dangling link as possible old data. Only remove links from a dead
+// local process, with the folder held and the profile known to be empty. Never follow their targets.
+static bool clearFirstLock(void) {
+    char lock[PATH_MAX], host[MAXHOSTNAMELEN];
+    ssize_t length = readlinkat(starting, "SingletonLock", lock, sizeof lock);
+    if (length < 0) return errno == ENOENT;
+    if (length == sizeof lock || gethostname(host, sizeof host)) return false;
+    lock[length] = 0;
+    char *pid = strrchr(lock, '-');
+    if (!pid) return false;
+    *pid++ = 0;
+    if (strcmp(lock, host)) return false;
+    char *end;
+    long owner = strtol(pid, &end, 10);
+    if (*end || owner <= 0 || owner > INT_MAX || kill((pid_t)owner, 0) == 0 || errno != ESRCH) return false;
+
+    const char *names[] = {"SingletonSocket", "SingletonCookie", "SingletonLock"};
+    for (size_t i = 0; i < 3; i++) {
+        if (readlinkat(starting, names[i], lock, sizeof lock) < 0) {
+            if (errno == ENOENT) continue;
+            return false;
+        }
+        if (unlinkat(starting, names[i], 0)) return false;
+    }
+    return true;
+}
+
 @interface BloodiaDelegate : NSObject
 @end
 
 @implementation BloodiaDelegate
-- (int)engineDidAcquireProfileAtPath:(NSString *)path { return 0; }
+// The engine has checked for a new profile and taken its lock. It has yet to read any preferences.
+// A nonzero answer ends startup and releases the lock.
+- (int)engineDidAcquireProfileAtPath:(NSString *)path { return prepare && !prepare() ? 1 : 0; }
 
 - (void)engineDidStart {
+    if (starting >= 0) close(starting);
     dispatch_async(dispatch_get_main_queue(), ^{
         blood_mac_attach(drain);
         state = step(0, false);
@@ -110,6 +155,7 @@ static const char **withSettings(NSString *root, int *argc, const char **argv) {
 - (void)engineWillShutDown {
     removeInput();
     forgetLook();
+    closePicker(nil);
     blood_mac_attach(NULL);
     uint64_t closing = state;
     state = 0;
@@ -158,8 +204,13 @@ static const char **withSettings(NSString *root, int *argc, const char **argv) {
 - (BOOL)engine:(id)sender extensionActionShortcut:(NSDictionary *)shortcut tab:(id)tab { return NO; }
 @end
 
-int bloodia_run(Step onStep, Key onKey, Header onHeader, Write onWrite, const uint8_t *root, size_t length) {
+int bloodia_run(Step onStep, Key onKey, Header onHeader, Write onWrite, Prepare onPrepare,
+                const uint8_t *root, size_t length) {
     @autoreleasepool {
+        if (onPrepare && !clearFirstLock()) {
+            fprintf(stderr, "bloodia: cannot take the new profile's lock\n");
+            return 1;
+        }
         NSString *path = [NSBundle.mainBundle.privateFrameworksPath
             stringByAppendingPathComponent:@"Chromium Framework.framework/Chromium Framework"];
         library = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
@@ -169,6 +220,12 @@ int bloodia_run(Step onStep, Key onKey, Header onHeader, Write onWrite, const ui
         }
         engine = NSClassFromString(@"ArdiaCoreEngine");
         if (!engine) return 1;
+        bool (*storage)(Class, NSString *, bool) = dlsym(RTLD_DEFAULT, "bloodiaStorage");
+        if (!storage || !storage(engine, text(root, length), onPrepare != NULL)) {
+            fprintf(stderr, "Bloodia: cannot set up Safe Storage, so Bloodia does not start\n");
+            return 1;
+        }
+        prepare = onPrepare;
         step = onStep;
         key = onKey;
         header = onHeader;

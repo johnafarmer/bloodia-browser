@@ -1,0 +1,129 @@
+/// Every way in and out of the full screen, with no engine: each test plays the platform's part.
+namespace app
+
+/// The window's full screen, as the system answers it.
+fn Browser.answer(mut b: Browser, on: bool) -> str { brief(b.on(.WindowFilled { window: b.window(0), on })) }
+
+fn Browser.fill(mut b: Browser, page: PageId, on: bool) -> str { brief(b.on(.PageFilled { page, on })) }
+
+/// One page that has all of a window which fills the screen for it.
+fn filled(count: u64) -> Browser {
+    let b = browsing(count)
+    let _ = b.fill(b.page_at(count - 1), true)
+    let _ = b.answer(true)
+    b
+}
+
+fn Browser.place(b: Browser) -> PageFrame { b.screens[0].chrome.placed ?? page_frame(0.0, 0.0) }
+
+test "a page that asks gets the whole window and the window the screen, and all comes back" {
+    let b = browsing(1)
+    b.frame = .Linux
+    let page = b.page_at(0)
+    let _ = b.on(.Tick)
+    let before = b.place()
+    assert b.fill(page, true) == "fill, place"
+    assert b.place() == PageFrame { x: 0.0, y: 0.0, width: 800.0, height: 600.0 }
+    assert b.view(b.window(0)).filled
+    assert b.answer(true) == ""
+    let _ = b.on(.WindowResized { window: b.window(0), width: 1920.0, height: 1080.0 })
+    assert b.place() == PageFrame { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 }
+    // The next start does not open a window as large as the screen.
+    assert b.model.windows[0].place.width != 1920
+    assert b.fill(page, false) == "unfill, place"
+    let _ = b.on(.WindowResized { window: b.window(0), width: 800.0, height: 600.0 })
+    let _ = b.answer(false)
+    assert !b.view(b.window(0)).filled
+    assert b.place() == before
+}
+
+test "the shortcut fills the screen with the window, and a page in it gives back only its own part" {
+    let b = browsing(1)
+    b.frame = .Linux
+    let page = b.page_at(0)
+    let _ = b.on(.Tick)
+    assert b.do(.ToggleFullScreen) == "fill"
+    assert b.answer(true) == "place"
+    // Our own title bar goes, the sidebar stays.
+    assert b.view(b.window(0)).frame == .LinuxFramed
+    assert b.place().y == 0.0 && b.place().x > 0.0
+    assert b.fill(page, true) == "place"
+    assert b.fill(page, false) == "place"
+    assert b.do(.ToggleFullScreen) == "unfill"
+    let _ = b.answer(false)
+    assert b.view(b.window(0)).frame == .Linux
+}
+
+test "the shortcut ends a page's full screen too" {
+    let b = filled(1)
+    assert b.do(.ToggleFullScreen) == "leave ${b.page_at(0).n}, unfill, place"
+}
+
+test "a change of tab, a new tab and the command bar have the page leave" {
+    for command in [Command.NewTab, .SelectTab { index: 0 }, .OpenCommandBar, .ToggleSidebar] {
+        let b = filled(2)
+        let page = b.page_at(1)
+        assert b.do(command).starts_with("leave ${page.n}, unfill, place")
+        assert !b.view(b.window(0)).filled
+        // The engine says so later, or not at all.
+        assert b.fill(page, false) == ""
+    }
+    let b = filled(1)
+    assert b.do(.Reload) == "reload ${b.page_at(0).n}"
+}
+
+test "a page that closes, crashes or gives way does not keep the screen" {
+    let b = filled(2)
+    assert brief(b.on(.PageClosed { page: b.page_at(1) })).contains("unfill")
+    let c = filled(1)
+    assert brief(c.on(.PageChanged { page: c.page_at(0), change: .Crashed })) == "unfill, place"
+    let d = filled(2)
+    let gone = brief(d.on(.PageWanted { page: d.page_at(0) }))
+    assert gone.contains("leave ${d.page_at(1).n}, unfill")
+}
+
+test "a page that is not shown never gets the screen" {
+    let b = browsing(2)
+    assert b.fill(b.page_at(0), true) == "leave ${b.page_at(0).n}"
+    assert b.fill(PageId { n: 999 }, true) == ""
+}
+
+test "a page gets the window from a panel that lies over it" {
+    let b = browsing(1)
+    let _ = b.do(.OpenCommandBar)
+    let ops = b.fill(b.page_at(0), true)
+    assert ops.contains("focus ${b.page_at(0).n}")
+    assert !b.screens[0].chrome.bar.open
+}
+
+test "the person takes the window out of the full screen with the desktop's own means" {
+    let b = filled(1)
+    assert b.answer(false) == "leave ${b.page_at(0).n}, place"
+    let c = browsing(1)
+    let _ = c.answer(true)
+    assert c.do(.ToggleFullScreen) == "unfill"
+}
+
+test "what the system says of an older wish changes nothing" {
+    let b = browsing(1)
+    let page = b.page_at(0)
+    let _ = b.fill(page, true)
+    assert b.fill(page, false) == "unfill, place"
+    // It goes in first and comes back out after.
+    assert !b.answer(true).contains("fill")
+    let _ = b.answer(false)
+    assert !b.screens[0].chrome.full.want
+}
+
+test "a page that fills the screen sees every key first but the one that leaves" {
+    let b = browsing(1)
+    let w = b.window(0)
+    let out = if System.current() == .Mac { Chord { key: "f", ctrl: true, cmd: true } } else { Chord { key: "F11" } }
+    assert b.takes_key(w, Chord.command("t"))
+    let _ = b.fill(b.page_at(0), true)
+    assert !b.takes_key(w, Chord.command("t"))
+    assert b.takes_leftover_key(w, Chord.command("t"))
+    assert b.takes_key(w, out)
+    assert !b.takes_leftover_key(w, out)
+    assert !b.takes_key(w, Chord { key: "Escape" })
+}

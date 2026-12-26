@@ -1,10 +1,13 @@
-/// Bloodia on macOS. Chromium drives the main run loop, and everything here runs on the main thread except `on_write`.
+/// Bloodia on macOS. Chromium drives the main run loop, and everything here runs on the main thread except `on_write` and
+/// `on_work`.
 ///
-/// The bridge calls in through the four functions below. It never does so inside one of the engine's calls, except to ask
-/// about a key: what the engine reports waits in the bridge until the next turn.
+/// The bridge calls in to prepare a new profile or ask about a key. What the engine reports waits in the bridge until
+/// the next turn.
 namespace mac
 
 extern service Mac {
+    fn hold_first(folder: [u8]) -> bool = "bloodia_hold_first"
+    @c_symbol("bloodia_prepare") fn prepare() -> std.ffi.CFn<fn() -> bool>
     @c_symbol("bloodia_step") fn step() -> std.ffi.CFn<fn(u64, bool) -> u64>
     @c_symbol("bloodia_key") fn key() -> std.ffi.CFn<fn(u64, u64, u32, u32, u32) -> bool>
     @c_symbol("bloodia_header") fn header() -> std.ffi.CFn<fn(u64, u64) -> bool>
@@ -12,7 +15,7 @@ extern service Mac {
     fn run(
         step: std.ffi.CFn<fn(u64, bool) -> u64>, key: std.ffi.CFn<fn(u64, u64, u32, u32, u32) -> bool>
         header: std.ffi.CFn<fn(u64, u64) -> bool>, write: std.ffi.CFn<fn(u64) -> u64>
-        root: [u8]
+        prepare: Option<std.ffi.CFn<fn() -> bool>>, root: [u8]
     ) -> i32 = "bloodia_run"
     fn next(mut into: Notice) -> bool = "bloodia_next"
     fn take(mut into: [u8]) = "bloodia_take"
@@ -26,11 +29,18 @@ extern service Mac {
     fn save(writes: u64) = "bloodia_save"
     /// A box of writes that failed, or 0. With `wait` it lets the ones under way finish first.
     fn unsaved(wait: bool) -> u64 = "bloodia_unsaved"
+    @c_symbol("bloodia_on_work") fn work() -> std.ffi.CFn<fn(u64) -> ()>
+    /// Has `how(box)` run on another thread. A notice with the box's number follows.
+    fn start_work(how: std.ffi.CFn<fn(u64) -> ()>, box: u64) = "bloodia_work"
+    /// Waits for the end of it.
+    fn finish_work() = "bloodia_finish_work"
     fn open_window(host: u64, window: u64) -> bool = "bloodia_open_window"
     fn window_shown(window: u64) = "bloodia_window_shown"
     fn exposed(window: u64) -> bool = "bloodia_exposed"
     fn close_window(window: u64) = "bloodia_close_window"
     fn place(window: u64, x: f32, y: f32, width: f32, height: f32) = "bloodia_place"
+    /// An empty box gives the page the window's place.
+    fn place_pane(page: u64, x: f32, y: f32, width: f32, height: f32) = "bloodia_place_pane"
     /// Where the three window buttons go. An empty box hides them.
     fn buttons(window: u64, x: f32, y: f32, width: f32, height: f32) = "bloodia_buttons"
     fn cover(window: u64, boxes: [f32]) = "bloodia_cover"
@@ -47,11 +57,18 @@ extern service Mac {
     fn refuse(offer: u64) = "bloodia_refuse"
     /// The answer is a notice with the same `number`.
     fn stored_icon(number: u64, profile: [u8], url: [u8]) = "bloodia_stored_icon"
+    /// Has the window fill the whole screen, or puts it back.
+    fn fill_screen(window: u64, on: bool) = "bloodia_fill_screen"
+    fn leave_full_screen(page: u64) = "bloodia_leave_full_screen"
+    /// Has the person pick a picture, or a folder, in a sheet on the window. The answer is a notice.
+    fn ask_file(window: u64, folder: bool) = "bloodia_ask_file"
     fn focus(page: u64) = "bloodia_focus"
     fn back(page: u64) = "bloodia_back"
     fn forward(page: u64) = "bloodia_forward"
     fn reload(page: u64, fresh: bool) = "bloodia_reload"
     fn stop(page: u64) = "bloodia_stop"
+    fn find(page: u64, text: [u8], forward: bool) = "bloodia_find"
+    fn stop_finding(page: u64) = "bloodia_stop_finding"
 }
 
 pub fn main() -> u8 {
@@ -61,13 +78,42 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("bloodia: the system does not say where home is")
             return 1
         }
-        // The engine reads this when it opens a profile, and it opens the default one by itself.
-        let refused = try { store.refuse_all_downloads(root)?; true } catch { std.sys.IoError { .. } => false }
-        if !refused {
-            std.sys.Stdio.eprintln("bloodia: cannot refuse downloads in $root, so Bloodia does not start")
-            return 1
+        let ready = try {
+            store.make_private_folder(root)?
+            let folder = store.engine_folder(root)
+            store.make_private_folder(folder)?
+            if !std.sys.Fs.exists("$folder/Local State")? && !Mac.hold_first(std.bytes.of_str(folder).view_of()) {
+                std.sys.Stdio.eprintln("bloodia: cannot take the new profile in $folder")
+                return 1
+            }
+            prepare_existing(root)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("bloodia: cannot refuse downloads in $root, so Bloodia does not start")
+                return 1
+            }
         }
-        if Mac.run(Mac.step(), Mac.key(), Mac.header(), Mac.write(), std.bytes.of_str(root).view_of()) == 0 { 0 } else { 1 }
+        let prepare: Option<std.ffi.CFn<fn() -> bool>> = if ready { .None } else { .Some(Mac.prepare()) }
+        let code = Mac.run(Mac.step(), Mac.key(), Mac.header(), Mac.write(), prepare, std.bytes.of_str(root).view_of())
+        if code == 0 { 0 } else { 1 }
+    }
+}
+
+/// Writing Preferences makes a new profile look like one that has lost its key. Leave it empty until the engine
+/// has checked. Existing profiles still refuse downloads before the engine starts.
+fn prepare_existing(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if store.wait_to_refuse_downloads(root)? { return false }
+    store.refuse_all_downloads(root)?
+    true
+}
+
+@c_fn("bloodia_prepare")
+priv fn on_prepare() -> bool {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let .Some(root) = std.sys.Env.var("ARDIA_DATA_DIR") else { return false }
+        let refused = try { store.refuse_all_downloads(root)?; true } catch { std.sys.IoError { .. } => false }
+        if !refused { std.sys.Stdio.eprintln("bloodia: cannot refuse downloads in $root, so Bloodia does not start") }
+        refused
     }
 }
 
@@ -114,3 +160,6 @@ priv fn on_header(handle: u64, window: u64) -> bool {
 priv fn on_write(writes: u64) -> u64 {
     provide { std.sys.SystemFs } { write_all(writes) }
 }
+
+@c_fn("bloodia_on_work")
+priv fn on_work(work: u64) { provide { std.sys.SystemFs } { work_on(work) } }

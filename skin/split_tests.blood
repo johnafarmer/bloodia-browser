@@ -1,0 +1,97 @@
+namespace skin
+
+fn pair_body(share: f32, on_right: bool) -> Body {
+    .Pair(PairView { left: PaneView { id: 1, host: "nga.gov" }, right: PaneView { id: 2, host: "gutenberg.org" }, share, on_right })
+}
+
+test "the panes stand where the mockup has them" {
+    let s = split_shape(page_area(.Mac, 1440.0, 960.0, 280.0), 0.5)
+    assert s.left_head == ui.Rect.new(281.0, 0.0, 576.0, 40.0)
+    assert s.left == ui.Rect.new(281.0, 40.0, 576.0, 920.0)
+    assert s.gap == ui.Rect.new(857.0, 0.0, 7.0, 960.0)
+    assert s.right_head == ui.Rect.new(864.0, 0.0, 576.0, 40.0)
+    assert s.right == ui.Rect.new(864.0, 40.0, 576.0, 920.0)
+}
+
+test "the parts fill any room without overlap, and even an absurd one gives no negative sizes" {
+    for w in [0.0f32, 5.0, 300.0, 719.0, 2000.0] {
+        for share in [0.05f32, 0.37, 0.95] {
+            let s = split_shape(ui.Rect.new(10.0, 36.0, w, if w < 6.0 { 20.0 } else { 700.0 }), share)
+            for r in [s.left_head, s.left, s.right_head, s.right] { assert r.w >= 0.0 && r.h >= 0.0 }
+            assert s.left.right() == s.gap.x && s.gap.right() == s.right.x
+        }
+    }
+}
+
+test "a pane's header goes there, opens its menu under the button, and closes it" {
+    let d = desk(.Mac, pair_body(0.5, false))
+    let w = open(d)
+    // At 1000 wide the room is 719: left pane 281 to 637, gap to 644, right pane to 1000.
+    click(mut w, mut d, 800.0, 20.0)
+    click(mut w, mut d, 1000.0 - 59.0, 20.0)
+    click(mut w, mut d, 1000.0 - 21.0, 20.0)
+    assert d.did == [Act.EnterPane { id: 2 }, Act.AskPaneMenu { id: 2, x: 926.0, y: 37.0 }, Act.CloseTab { id: 2 }]
+}
+
+test "the gap drags all the way down, and a double click evens the panes" {
+    let d = desk(.Mac, pair_body(0.5, false))
+    let w = open(d)
+    w.input_with(mut d, .Move { x: 640.0, y: 600.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Down { x: 640.0, y: 600.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Move { x: 642.0, y: 600.0 }, paint_desk, on_desk)
+    assert d.did == [Act.TakeSplit]
+    w.input_with(mut d, .Move { x: 700.0, y: 600.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Up { x: 700.0, y: 600.0 }, paint_desk, on_desk)
+    assert d.did == [Act.TakeSplit, Act.DragSplit { x: 700.0 }, Act.LetSplitGo]
+}
+
+test "no pane is dragged below its least width, unless the window has no room for two" {
+    let room = ui.Rect.new(281.0, 0.0, 1159.0, 960.0)
+    assert (split_shape(room, share_at(room, 0.0)).left.w - PANE_LEAST).abs() <= 1.0
+    assert (split_shape(room, share_at(room, 9999.0)).right.w - PANE_LEAST).abs() <= 1.0
+    assert share_at(ui.Rect.new(0.0, 0.0, 307.0, 500.0), 9999.0) == 0.5
+}
+
+test "only a pair's handle lies over its pages, and the command bar covers both" {
+    let d = desk(.Linux, pair_body(0.5, true))
+    let s = split_shape(page_area(.Linux, 1000.0, 700.0, 280.0), 0.5)
+    let list = covers(d.win, 1000.0, 700.0)
+    assert list.len() == 5
+    for r in list { assert r.x < s.left.right() && r.right() > s.right.x && r.w <= 13.0 }
+    d.win.command = .Some(CommandView { field: ui.TextField {}, rows: [] })
+    assert covers(d.win, 1000.0, 700.0).contains(page_area(.Linux, 1000.0, 700.0, 280.0))
+    d.win.command = .None
+    d.win.filled = true
+    assert covers(d.win, 1000.0, 700.0).is_empty()
+}
+
+test "either half of a shared row is picked, closed and dragged by itself" {
+    let d = desk(.Mac, pair_body(0.5, false))
+    d.win.sidebar.rows = [.Pair(PairRow { left: TabRow { id: 1, title: "One", selected: true }, right: TabRow { id: 2, title: "Two" } })]
+    let w = open(d)
+    click(mut w, mut d, 70.0, 196.0)
+    click(mut w, mut d, 200.0, 196.0)
+    click(mut w, mut d, 254.0, 196.0)
+    assert d.did == [
+        Act.TakeTab { id: 1 }, Act.DropTab { id: 1, kept: false }, Act.TakeTab { id: 2 }, Act.DropTab { id: 2, kept: false }, Act.CloseTab { id: 2 }
+    ]
+}
+
+test "the search lies in the half in use, below its header, and in a narrow half its text keeps its room" {
+    let page = page_area(.Linux, 1000.0, 700.0, 280.0)
+    for (share, on_right) in [(0.5f32, false), (0.5, true), (0.32, false), (0.68, true)] {
+        let d = desk(.Linux, pair_body(share, on_right))
+        let field = ui.TextField {}
+        field.set("moonlight")
+        d.win.find = .Some(FindView { field: move field, found: .Some((1204, 1187)), typing: true })
+        let s = split_shape(page, share)
+        let half = if on_right { s.right } else { s.left }
+        let at = find_box(half)
+        assert covers(d.win, 1000.0, 700.0).contains(at)
+        assert at.x >= half.x && at.right() <= half.right() && at.y == half.y + 16.0
+        let w = open(d)
+        assert w.rect_of(find_field()) is .Some(r) && r.w >= 30.0 && r.x > at.x && r.right() < at.right()
+        click(mut w, mut d, at.right() - 24.0, at.y + 24.0)
+        assert d.did == [Act.CloseFind]
+    }
+}

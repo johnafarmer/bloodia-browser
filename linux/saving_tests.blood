@@ -93,25 +93,27 @@ test "a profile made in this run refuses downloads before the engine hears its n
         std.hot.box_put<App>(handle, move a)
         tell(handle, .ShowProfile { profile: app.ProfileId { n: 255 } })
         tell(handle, .Go { address: "https://2.test/" })
-        assert std.sys.Fs.read_text("${dir.path()}/Chromium/Profile p00000000000000ff/Preferences")? == "{\"download_restrictions\":3}"
+        assert std.sys.Fs.read_text("${dir.path()}/Chromium/Profile p00000000000000ff/Preferences")? == "{\"download_restrictions\":3,\"bloodia_asks\":1}"
         // The engine has the default profile open already.
         assert !std.sys.Fs.exists("${dir.path()}/Chromium/Default")?
         close_app(handle)
     } }
 }
 
-test "the amount of blood is on disk once the slider is let go, and not before" {
+test "a dragged setting is on disk once the slider is let go, and not before" {
     provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } {
         let dir = std.r#test.TempDir.with_prefix("bloodia")?
         defer dir.close_quiet()
         let root = "${dir.path()}/root"
         let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
         std.hot.with_box_mut<App, ()>(handle) { mut a => a.root = .Some(root.clone()) }
-        tell(handle, .Do { command: .OpenSettings })
-        tell(handle, .Did { act: .SlideBlood { to: 80 } })
-        assert store.load_blood(root) == skin.BLOOD
-        tell(handle, .Did { act: .LetBloodGo })
-        assert store.load_blood(root) == 80
+        tell(handle, .Did { act: .OpenSettings })
+        tell(handle, .Did { act: .SlideSetting { id: "blood", to: 80 } })
+        assert store.load_settings(root) == ""
+        tell(handle, .Did { act: .LetSettingGo })
+        let s = app.Settings.new()
+        s.restore(store.load_settings(root))
+        assert s.amount(app.BLOOD) == 80
         close_app(handle)
     } }
 }

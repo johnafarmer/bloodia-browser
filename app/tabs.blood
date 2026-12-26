@@ -52,7 +52,7 @@ fn TabList.index_of(l: TabList, tab: Option<TabId>) -> Option<u64> {
 
 fn TabList.below_opener(l: TabList, opener: u64, background: bool) -> u64 {
     let pinned = l.tabs[opener].pinned
-    let at = if pinned { l.first_unpinned() } else { opener + 1 }
+    let at = if pinned { l.first_unpinned() } else { l.past_row(opener) }
     if !background && !pinned { return at }
     let group = l.tabs[opener].group
     let family: Vec<TabId> = [l.tabs[opener].id]
@@ -94,14 +94,15 @@ fn TabList.are_related(l: TabList, a: Option<TabId>, b: TabId) -> bool {
     l.tabs[i].opener == l.tabs[j].opener || l.tabs[j].opener == a || l.tabs[i].opener == .Some(b)
 }
 
-/// The tabs a person can reach by number. A folded group counts as the last used of its hidden tabs, and its selected tab
-/// is a row of its own.
+/// The tabs a person can reach by number. A split pair counts once. A folded group counts as the last used of its hidden
+/// tabs, and its selected tab is a row of its own.
 pub fn TabList.rows(l: TabList) -> Vec<TabId> {
     let rows: Vec<TabId> = []
     let seen: Vec<GroupId> = []
     for tab in l.tabs {
+        if tab.is_right() { continue }
         let .Some(group) = l.folded_group(tab) else {
-            rows.push(tab.id)
+            rows.push(l.front_half(tab))
             continue
         }
         if seen.contains(group) { continue }
@@ -119,11 +120,11 @@ fn TabList.folded_group(l: TabList, tab: Tab) -> Option<GroupId> {
     if (l.groups.find_index { g => g.id == group && g.folded }).is_some() { .Some(group) } else { .None }
 }
 
-/// The last used tab of the group, leaving one out.
+/// The last used tab of the group, leaving one row out.
 fn TabList.latest_in(l: TabList, group: GroupId, except: Option<TabId>) -> Option<TabId> {
     let best: Option<u64> = .None
     for i in 0..l.tabs.len() {
-        if l.tabs[i].group != .Some(group) || except == .Some(l.tabs[i].id) { continue }
+        if l.tabs[i].group != .Some(group) || except == .Some(l.tabs[i].id) || (except.is_some() && l.other_half(except) == .Some(l.tabs[i].id)) { continue }
         if best is .Some(b) { if l.tabs[i].last_used <= l.tabs[b].last_used { continue } }
         best = .Some(i)
     }
@@ -138,8 +139,9 @@ pub fn Model.step(mut m: Model, window: WindowId, down: bool, now: u64) -> Vec<P
     let stops: Vec<TabId> = []
     let seen: Vec<GroupId> = []
     for tab in list.tabs {
+        if tab.is_right() { continue }
         let .Some(group) = list.folded_group(tab) else {
-            stops.push(tab.id)
+            stops.push(list.front_half(tab))
             continue
         }
         if seen.contains(group) { continue }
@@ -172,20 +174,21 @@ pub fn Model.select_row(mut m: Model, window: WindowId, index: Option<u64>, now:
 /// put between a group's tabs without joining it lands below the group.
 pub fn Model.move_tab(mut m: Model, tab: TabId, before: Option<TabId>, group: Option<GroupId>) -> Vec<PageOp> {
     let .Some(s) = m.spot(tab) else { return [] }
-    if before == .Some(tab) { return [] }
+    if before == .Some(tab) || (before.is_some() && before == m.windows[s.w].lists[s.l].other_half(.Some(tab))) { return [] }
     if group is .Some(g) { if (m.windows[s.w].lists[s.l].groups.find_index { x => x.id == g }).is_none() { return [] } }
-    let moved = m.windows[s.w].lists[s.l].tabs.remove(s.t) ?? Tab { id: tab }
-    moved.group = if moved.pinned { .None } else { group }
+    let row = m.windows[s.w].lists[s.l].lift(s.t)
+    for t in mut row { t.group = if t.pinned { .None } else { group } }
     let at = m.windows[s.w].lists[s.l].index_of(before) ?? m.windows[s.w].lists[s.l].tabs.len()
-    m.windows[s.w].lists[s.l].put(at, [move moved])
+    m.windows[s.w].lists[s.l].put(at, move row)
     m.windows[s.w].lists[s.l].tidy()
     m.finish()
 }
 
-/// Pins the tab after the other pins. It leaves its group, and its address now is the one it goes back to.
+/// Pins the tab after the other pins. It leaves its group, and its address now is the one it goes back to. A split tab is
+/// not pinned.
 pub fn Model.pin(mut m: Model, tab: TabId) -> Vec<PageOp> {
     let .Some(s) = m.spot(tab) else { return [] }
-    if m.at(s).pinned { return [] }
+    if m.at(s).pinned || m.at(s).split.is_some() { return [] }
     let moved = m.windows[s.w].lists[s.l].tabs.remove(s.t) ?? Tab { id: tab }
     moved.pinned = true
     moved.home = moved.address()
@@ -212,14 +215,14 @@ fn Tab.unpin(mut t: Tab) {
     t.home = ""
 }
 
-/// Opens a copy right below the tab, in its group, and selects it. A pin's copy is an ordinary tab.
+/// Opens a copy right below the tab's row, in its group, and selects it. A pin's copy is an ordinary tab.
 pub fn Model.duplicate(mut m: Model, tab: TabId, now: u64) -> Vec<PageOp> {
     let .Some(s) = m.spot(tab) else { return [] }
     let source = m.at(s).to_owned()
     let id = TabId { n: m.mint() }
     let copy = Tab { id, title: source.title.clone(), icon: source.icon.clone(), group: source.group, muted: source.muted }
     copy.aim(source.address())
-    m.windows[s.w].lists[s.l].put(s.t + 1, [move copy])
+    m.windows[s.w].lists[s.l].put(m.windows[s.w].lists[s.l].past_row(s.t), [move copy])
     m.windows[s.w].lists[s.l].tidy()
     if m.spot(id) is .Some(c) {
         if !m.at(c).asked.is_empty() { m.open_page(c, source.page, "") }
@@ -233,11 +236,12 @@ pub fn Model.navigate(mut m: Model, tab: TabId, address: str) -> Vec<PageOp> {
     let .Some(s) = m.spot(tab) else { return [] }
     if is_own_page(address) || m.at(s).page == .None {
         m.close_page(s)
-        m.windows[s.w].lists[s.l].tabs[s.t].aim(address)
         if is_own_page(address) {
             m.windows[s.w].lists[s.l].tabs[s.t].title = ""
             m.windows[s.w].lists[s.l].tabs[s.t].icon = ""
-        } else { m.open_page(s, .None, "") }
+        }
+        m.windows[s.w].lists[s.l].tabs[s.t].aim(address)
+        if !is_own_page(address) { m.open_page(s, .None, "") }
     } else if m.at(s).page is .Some(page) {
         m.windows[s.w].lists[s.l].tabs[s.t].asked = address.clone()
         m.ops.push(.Load { page, url: address.clone() })
@@ -261,7 +265,11 @@ pub enum PageChange {
     Titled { title: str }
     Icon { address: str }
     Loading { loading: bool }
+    /// How much of the page has come, in percent.
+    Progress { percent: u8 }
     CanGo { back: bool, forward: bool }
+    /// How the page at `url` came. Said again whenever it changes, and also of a page that is still on its way.
+    Linked { link: Link, url: str }
     Sound { playing: bool }
     /// What ran the page is gone. The engine shows its own notice in the page's place until the page is loaded again.
     Crashed
@@ -292,7 +300,13 @@ pub fn Model.page_changed(mut m: Model, page: PageId, change: PageChange, now: u
             m.windows[s.w].lists[s.l].tabs[s.t].icon = address.clone()
             m.revision += 1
         }
-        .Loading { loading } => m.windows[s.w].lists[s.l].tabs[s.t].loading = loading
+        .Loading { loading } => {
+            if m.at(s).loading != loading { m.windows[s.w].lists[s.l].tabs[s.t].progress = 0 }
+            m.windows[s.w].lists[s.l].tabs[s.t].loading = loading
+        }
+        // The session does not keep this: `Live` does, while the page is open.
+        .Linked { .. } => {}
+        .Progress { percent } => if m.at(s).loading { m.windows[s.w].lists[s.l].tabs[s.t].progress = std.num.min(percent, 100) }
         .CanGo { back, forward } => {
             m.windows[s.w].lists[s.l].tabs[s.t].can_go_back = back
             m.windows[s.w].lists[s.l].tabs[s.t].can_go_forward = forward
@@ -300,13 +314,14 @@ pub fn Model.page_changed(mut m: Model, page: PageId, change: PageChange, now: u
         .Sound { playing } => m.windows[s.w].lists[s.l].tabs[s.t].sounding = playing
         .Crashed => {
             m.windows[s.w].lists[s.l].tabs[s.t].loading = false
+            m.windows[s.w].lists[s.l].tabs[s.t].progress = 0
             m.windows[s.w].lists[s.l].tabs[s.t].sounding = false
             m.windows[s.w].lists[s.l].tabs[s.t].failed = true
         }
         .NotOpened => {
             m.windows[s.w].lists[s.l].tabs[s.t].lose_page()
             m.windows[s.w].lists[s.l].tabs[s.t].failed = true
-            if m.windows[s.w].visible == .Some(page) { m.windows[s.w].visible = .None }
+            m.windows[s.w].visible.retain { p => p != page }
         }
     }
 }
@@ -315,7 +330,7 @@ pub fn Model.page_changed(mut m: Model, page: PageId, change: PageChange, now: u
 fn Model.page_slept(mut m: Model, page: PageId) {
     let .Some(s) = m.spot_of_page(page) else { return }
     m.windows[s.w].lists[s.l].tabs[s.t].lose_page()
-    if m.windows[s.w].visible == .Some(page) { m.windows[s.w].visible = .None }
+    m.windows[s.w].visible.retain { p => p != page }
 }
 
 fn Model.commit(mut m: Model, s: Spot, url: str, failed: bool, now: u64) {

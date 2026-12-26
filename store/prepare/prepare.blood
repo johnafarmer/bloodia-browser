@@ -6,10 +6,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if args.len() != 1 { return 2 }
     try {
         store.refuse_all_downloads(args[0])?
+        store.let_all_ask(args[0])?
         0
     } catch {
         std.sys.IoError { path, .. } => {
-            std.sys.Stdio.eprintln("bloodia: can not write $path, so downloads could not be refused")
+            std.sys.Stdio.eprintln("bloodia: can not write $path, so the profiles there are not ready")
             1
         }
     }

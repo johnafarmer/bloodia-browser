@@ -1,20 +1,16 @@
 /// What a page may ask for that Bloodia does not offer. Each gets the engine's own "no", so that no page and no window
-/// waits for an answer that never comes. The person is told once for each. Camera, location, notifications and the like are refused by the engine itself:
-/// `tools/run` starts it with `--deny-permission-prompts`.
+/// waits for an answer that never comes. The person is told once for each.
+///
+/// Camera, location, notifications and the like are not refused. The engine asks the person in a box of its own over the
+/// page, and keeps the answers. It tells an app on Linux of no such question, so Bloodia can neither draw nor answer it.
 namespace linux
-
-/// The page stays in its window. The engine has no way to refuse before the page is told it is in full screen.
-fn leave_full_screen(handle: u64, page: app.PageId) needs { Live } {
-    request(handle, "tab.op", "{\"key\":\"${page_key(page)}\",\"op\":\"exitFullscreen\"}", parent_of(handle, page), .Nothing)
-    handle_events(handle, [app.Event.Refused { page: .Some(page), wish: .FullScreen }])
-}
 
 fn refuse_extension(handle: u64, id: str) needs { Live } {
     request(handle, "engine.op", "{\"op\":\"resolveExtensionInstall\",\"requestId\":${quoted(id)},\"accepted\":false}", 0, .Nothing)
     handle_events(handle, [app.Event.Refused { page: .None, wish: .Extension }])
 }
 
-/// Called before a page names the profile. Its downloads are refused before the engine opens it; `tools/run` has done so
+/// Called before a page names the profile. It may ask, and its downloads are refused, before the engine opens it; `tools/run` has done so
 /// for the profiles that were there. The engine reports a profile's downloads only after it was asked for them once.
 fn watch_downloads(handle: u64, profile: str) needs { Live } {
     let known = std.hot.with_box_mut<App, bool>(handle) { mut a =>
@@ -26,9 +22,9 @@ fn watch_downloads(handle: u64, profile: str) needs { Live } {
     let kept = std.hot.with_box<App, bool>(handle) { a =>
         let .Some(s) = a.store else { return true }
         if profile.is_empty() { return true }
-        try { s.refuse_downloads(profile)?; true } catch { std.sys.IoError { .. } => false }
+        try { s.refuse_downloads(profile)?; s.let_ask(profile)?; true } catch { std.sys.IoError { .. } => false }
     }
-    if !kept { std.sys.Stdio.eprintln("bloodia: could not have the engine refuse the downloads of $profile") }
+    if !kept { std.sys.Stdio.eprintln("bloodia: could not get the profile $profile ready") }
     service(handle, "ac_downloads_list", profile, "{}", .Nothing)
 }
 

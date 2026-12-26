@@ -3,7 +3,7 @@
 namespace app
 
 @derive(Copy, Eq, Show)
-pub enum Place { Here, NewTab, NewWindow }
+pub enum Place { Here, NewTab, NewWindow, Beside }
 
 @derive(Eq, Show)
 pub enum BarStep {
@@ -17,14 +17,14 @@ pub enum BarStep {
 }
 
 /// `.None` for a key that is not the bar's: the text field gets it. `selected` is a row of `listed`, the first one until
-/// the person moves.
-pub fn bar_key(system: System, chord: Chord, typed: str, listed: Suggestions, selected: u64) -> Option<BarStep> {
+/// the person moves. `engine` is where a search goes.
+pub fn bar_key(system: System, chord: Chord, typed: str, listed: Suggestions, selected: u64, engine: SearchSite) -> Option<BarStep> {
     let bare = !chord.ctrl && !chord.alt && !chord.cmd
     match chord.key {
         "Up" if bare && !chord.shift => .Some(listed.move_from(selected, false))
         "Down" if bare && !chord.shift => .Some(listed.move_from(selected, true))
         "Tab" if bare => .Some(if chord.shift { listed.move_from(selected, false) } else { listed.tab(typed, selected) })
-        "Enter" => listed.enter(system, chord, typed, selected)
+        "Enter" => listed.enter(system, chord, typed, selected, engine)
         _ => .None
     }
 }
@@ -48,11 +48,11 @@ priv fn Suggestions.tab(s: Suggestions, typed: str, selected: u64) -> BarStep {
     s.move_from(selected, true)
 }
 
-priv fn Suggestions.enter(s: Suggestions, system: System, chord: Chord, typed: str, selected: u64) -> Option<BarStep> {
+priv fn Suggestions.enter(s: Suggestions, system: System, chord: Chord, typed: str, selected: u64, engine: SearchSite) -> Option<BarStep> {
     // The command key with Shift searches for just what is typed.
     if chord.cmd && chord.shift && !chord.ctrl && !chord.alt {
         let text = trimmed(typed)
-        return .Some(if text.is_empty() { .Stay } else { .Open { url: search_url(text), place: .Here } })
+        return .Some(if text.is_empty() { .Stay } else { .Open { url: search_url(text, engine), place: .Here } })
     }
     let in_window: Place = if chord.shift { .NewWindow } else { .Here }
     if chord.ctrl && !chord.alt && !chord.cmd {
@@ -61,6 +61,9 @@ priv fn Suggestions.enter(s: Suggestions, system: System, chord: Chord, typed: s
         if is_label(word) { return .Some(.Open { url: "https://www.$word.com", place: in_window }) }
         return .Some(s.open(selected, in_window))
     }
+    // On the Mac Option alone, and on Linux Shift with the key for a new tab.
+    let beside = chord.alt && !chord.cmd && !chord.ctrl && chord.shift == (system == .Linux)
+    if beside { return .Some(s.open(selected, .Beside)) }
     let new_tab = match system { .Linux => chord.alt && !chord.cmd, .Mac => chord.cmd && !chord.alt }
     if new_tab && !chord.shift && !chord.ctrl { return .Some(s.open(selected, .NewTab)) }
     if chord.ctrl || chord.alt || chord.cmd { return .None }

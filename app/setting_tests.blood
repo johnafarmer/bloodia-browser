@@ -1,0 +1,167 @@
+/// The declarations hold together, a value is only ever one its setting can have, and a change is asked for, heard and
+/// written down once.
+namespace app
+
+test "every setting has an id of its own, a usual value it can have, and leans only on what there is" {
+    let all = all_settings()
+    for i in 0..all.len() {
+        let a: view About = all[i].about
+        assert !a.id.is_empty() && !a.name.is_empty()
+        for k in 0..a.id.len() { assert a.id.byte(k) == '-' || (a.id.byte(k) >= 'a' && a.id.byte(k) <= 'z') }
+        for k in 0..i { assert all[k].about.id != a.id }
+        match all[i].kind {
+            .Amount { least, most, usual, catch } => assert least < most && usual >= least && usual <= most && (catch ?? least) >= least && (catch ?? least) <= most
+            .Choice { of, .. } => {
+                assert of.len() > 1
+                for k in 0..of.len() {
+                    assert !of[k].id.is_empty() && of[k].still.is_some() == of[0].still.is_some()
+                    for j in 0..k { assert of[j].id != of[k].id && of[j].is != of[k].is }
+                }
+            }
+            _ => {}
+        }
+        if a.only is .Some(o) { assert all.any({ s => s.about.id == o.id && s.about.section == a.section && s.number(o.is).is_some() }) }
+    }
+}
+
+priv fn kept_as(id: str, value: str) -> str { "[{\"id\":\"$id\",\"profile\":\"\",\"of\":\"\",\"value\":[\"$value\"]}]" }
+
+priv fn restored(body: str) -> Settings {
+    let s = Settings.new()
+    s.restore(body)
+    s
+}
+
+test "a value nobody chose, one that is broken and one out of range all give the usual one" {
+    assert Settings.new().choice(THEME) == .System && Settings.new().amount(BLOOD) == 50
+    for body in ["", "nonsense", "{}", "[{\"id\":\"blood\"}]"] { assert restored(body).amount(BLOOD) == 50 }
+    for value in ["", "101", "-1", "050", "much", "4294967297"] { assert restored(kept_as("blood", value)).amount(BLOOD) == 50 }
+    for value in ["", "Light", "0"] { assert restored(kept_as("theme", value)).choice(THEME) == .System }
+    assert restored(kept_as("theme", "light")).choice(THEME) == .Light && restored(kept_as("blood", "0")).amount(BLOOD) == 0
+}
+
+test "what this build does not know is kept for the one that does, whatever else changes" {
+    let s = restored("[{\"id\":\"later\",\"profile\":\"\",\"of\":\"\",\"value\":[\"x\"]},{\"id\":\"blood\",\"profile\":\"\",\"of\":\"\",\"value\":[\"900\"]}]")
+    s.put("theme", "dark", ALL_PROFILES)
+    let again = restored(s.to_saved())
+    assert again.to_saved() == s.to_saved() && again.to_saved().contains("\"later\"") && again.to_saved().contains("900")
+}
+
+test "a text, a list and a value for one site come through this build whole" {
+    let body = "[{\"id\":\"new-tab-url\",\"profile\":\"\",\"of\":\"\",\"value\":[\"a \\\"b\\\" \u{e9}\"]},{\"id\":\"muted\",\"profile\":\"0000000000000007\",\"of\":\"a.test\",\"value\":[\"on\"]},{\"id\":\"muted\",\"profile\":\"0000000000000007\",\"of\":\"b.test\",\"value\":[\"off\"]},{\"id\":\"searches\",\"profile\":\"\",\"of\":\"\",\"value\":[\"one\",\"two\"]},{\"id\":\"none\",\"profile\":\"\",\"of\":\"\",\"value\":[]}]"
+    assert restored(body).to_saved() == body
+    // Nor is one for a single site taken for the setting itself.
+    assert restored("[{\"id\":\"theme\",\"profile\":\"\",\"of\":\"a.test\",\"value\":[\"dark\"]}]").choice(THEME) == .System
+}
+
+test "every value of every setting is read back as it was written" {
+    for what in all_settings() {
+        let values: Vec<str> = match what.kind {
+            .Switch { .. } => ["on", "off"]
+            .Amount { least, most, .. } => ["$least", "$most"]
+            .Choice { of, .. } => [p.id.clone() for p in of]
+            .Action { .. } => []
+        }
+        for value in values { assert restored(kept_as(what.about.id, value)).now(what, DEFAULT_PROFILE) == (what.number(value) ?? 9999) }
+    }
+}
+
+/// Settings of each kind that no list has.
+priv const OFFERS: Switch = Switch { about: About { id: "offers", section: .Appearance, name: "Offers", whose: .Profile, by_engine: true }, usual: true }
+priv const DIM: Amount = Amount { about: About { id: "dim", section: .Appearance, name: "Dim", only: .Some(Only { id: "theme", is: "light" }) }, least: 10, most: 1000, usual: 30 }
+priv const SHARP: Amount = Amount { about: About { id: "sharp", section: .Appearance, name: "Sharp", only: .Some(Only { id: "offers", is: "off" }) }, most: 10, usual: 1 }
+priv const PRESS: Action = Action { about: About { id: "press", section: .Appearance, name: "Picture" }, does: .ChoosePicture }
+
+priv fn with_more(tabs: u64) -> Browser {
+    let b = browsing(tabs)
+    b.settings = Settings.with([THEME.plain(), DIM.plain(), OFFERS.plain(), SHARP.plain(), PRESS.plain()])
+    b.screens[0].chrome.section = .Appearance
+    b
+}
+
+test "a profile's own setting is read and changed for that profile alone" {
+    let b = with_more(1)
+    let work = ProfileId { n: 7 }
+    b.change(OFFERS.plain(), "off", work)
+    assert !b.settings.on(OFFERS, work) && b.settings.on(OFFERS, DEFAULT_PROFILE) && b.settings.on(OFFERS)
+    let again = Settings.with([OFFERS.plain()])
+    again.restore(b.settings.to_saved())
+    assert !again.on(OFFERS, work) && again.on(OFFERS, DEFAULT_PROFILE)
+}
+
+test "a setting that leans on another shows only while that one has its value, and keeps its own" {
+    let b = with_more(1)
+    assert !b.settings.shows(DIM.plain(), DEFAULT_PROFILE)
+    let _ = b.act_on(.PickSetting { id: "theme", value: "light" })
+    let _ = b.act_on(.StepSetting { id: "dim", key: .End })
+    assert b.settings.shows(DIM.plain(), DEFAULT_PROFILE) && b.settings.amount(DIM) == 1000
+    let _ = b.act_on(.PickSetting { id: "theme", value: "dark" })
+    assert !b.settings.shows(DIM.plain(), DEFAULT_PROFILE) && b.settings.amount(DIM) == 1000
+    // On a switch too, and for each profile by itself.
+    b.change(OFFERS.plain(), "off", DEFAULT_PROFILE)
+    assert b.settings.shows(SHARP.plain(), DEFAULT_PROFILE) && !b.settings.shows(SHARP.plain(), ProfileId { n: 7 })
+}
+
+test "a setting of the other system is on no page and not in the way" {
+    let other: System = if System.current() == .Mac { .Linux } else { .Mac }
+    let theirs = Switch { about: About { id: "theirs", section: .Search, name: "Theirs", system: .Some(other) }, usual: true }
+    let s = Settings.with([THEME.plain(), theirs.plain()])
+    assert s.list.len() == 1
+    s.restore(kept_as("theirs", "off"))
+    assert s.to_saved().contains("theirs")
+}
+
+test "a value is written down once for each change, and not at all for none" {
+    let b = browsing(1)
+    assert b.act_on(.PickSetting { id: "theme", value: "light" }).contains("keep theme=light")
+    assert !b.act_on(.PickSetting { id: "theme", value: "light" }).contains("keep")
+    for (id, value) in [("theme", "pink"), ("nothing", "on"), ("blood", "101")] { assert !b.act_on(.PickSetting { id: id.clone(), value: value.clone() }).contains("keep") }
+    b.change(THEME.plain(), "dark")
+    assert brief(b.take_ops()) == "keep theme=dark"
+    // The usual value is a choice too, once a person picks it over another.
+    assert b.act_on(.PickSetting { id: "theme", value: "system" }).contains("keep theme=system")
+}
+
+test "a change that is held shows and keeps nothing, and is made later without asking again" {
+    let b = browsing(1)
+    let at = b.window(0)
+    let asked: u64 = 0
+    b.pick_if(at, "theme", "light") { mut _b => asked += 1; false }
+    assert asked == 1 && b.settings.choice(THEME) == .System && b.take_ops().is_empty()
+    // Granted: what it waited for has come.
+    b.change(THEME.plain(), "light")
+    assert asked == 1 && b.settings.choice(THEME) == .Light && brief(b.take_ops()) == "keep theme=light"
+    // Given up: nobody calls `change`, and the choice before stands.
+    b.pick_if(at, "theme", "dark") { mut _b => asked += 1; false }
+    assert asked == 2 && b.settings.choice(THEME) == .Light && b.take_ops().is_empty()
+    // Nobody is asked about a value it has already, or cannot have.
+    for value in ["light", "pink"] { b.pick_if(at, "theme", value) { mut _b => asked += 1; true } }
+    assert asked == 2 && b.take_ops().is_empty()
+}
+
+test "the button asks for a picture in the window it is in" {
+    let b = with_more(1)
+    assert b.act_on(.PressSetting { id: "press" }).contains("pick a picture")
+    assert !b.act_on(.PressSetting { id: "dim" }).contains("pick")
+}
+
+test "a profile that opens learns once what the engine carries out" {
+    let b = with_more(1)
+    assert b.told == [DEFAULT_PROFILE]
+    b.tell_settings(DEFAULT_PROFILE)
+    b.tell_settings(ProfileId { n: 7 })
+    assert b.told == [DEFAULT_PROFILE, ProfileId { n: 7 }]
+}
+
+test "the page puts a choice under its own name, and the rest in boxes under their titles" {
+    let b = with_more(1)
+    b.change(THEME.plain(), "light")
+    let v = b.settings_view(0)
+    assert v.sections == [skin.Section.Appearance] && v.groups.len() == 2
+    assert v.groups[0].title == "Theme" && v.groups[0].body is .Cards { chosen, of, .. } && chosen == 1 && of.len() == 3
+    assert v.groups[1].body is .Options { of: rows } && rows.len() == 3
+    if v.groups[1].body is .Options { of: rows } {
+        assert rows[0].control == skin.Control.Slider { value: 30, least: 10, most: 1000, mark: .None }
+        assert rows[1].control == skin.Control.Switch { on: true } && rows[2].control is .Button { .. }
+    }
+}

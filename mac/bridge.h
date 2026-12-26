@@ -24,10 +24,18 @@ enum {
     NoticeRefused = 18,    // page or 0, value: a `Refusal`
     NoticeLook = 19,       // flags: 1 light, 2 less motion
     NoticeQuitAsked = 20,  // the app menu's Quit
+    NoticeProgress = 21,   // flags: how much of the page has come, in percent
+    NoticePageFilled = 22, // flags: 1 while the page wants the whole screen
+    NoticeFilled = 23,     // window, flags: 1 while it fills the whole screen
+    NoticeFound = 24,      // value: how many places the search found, flags: which one the page stands on, from 1,
+                           // window: 1 when the search is over
+    NoticeFilePicked = 30, // flags: 1 with a file, text: its path, value: 1 when a folder was asked for
+    NoticeWorked = 31,     // value: the box of work that is done
+    NoticeLinked = 34,     // flags: 0 not known, 1 secure, 2 mixed, 3 open, 4 a certificate the engine does not trust, text: the address it is about
 };
 
 // The order of `app.Wish`.
-enum { RefusedDownload, RefusedFullScreen, RefusedExtension, RefusedOther };
+enum { RefusedDownload, RefusedExtension, RefusedOther };
 
 // When a key is asked about: before the page sees it, or after the page left it alone.
 enum { KeyAsked, KeyPressedFirst, KeyLeftOver };
@@ -60,12 +68,23 @@ void drain(void);
 @property(readonly) NSWindow *window;
 @property(readonly) NSView *canvas;
 @property(readonly) ArdiaCoreWindow *owner;
-@property(readonly) NSRect pageFrame;
-@property(weak) BloodiaPage *shown;
-// The page that was shown before, still on the screen over `shown` while the engine has no frame for that one.
-@property(nonatomic) BloodiaPage *held;
+// The page the person is in, or was shown last.
+@property(nonatomic, weak) BloodiaPage *shown;
+// The pages Blood shows: one, or two side by side.
+@property(readonly) NSMutableArray<BloodiaPage *> *pages;
+// Pages that were shown before, still on the screen over new ones that the engine has no frame for yet.
+@property(readonly) NSMutableArray<BloodiaPage *> *held;
+// A box of Blood's as AppKit counts, from the bottom.
+- (NSRect)frameOf:(NSRect)area;
+// Keeps the page on the screen until every new one is drawn.
+- (void)hold:(BloodiaPage *)page;
+// Whether the person can see any of it.
+@property(readonly) bool visible;
+// Takes the held pages away, unless a new one still waits for its frame.
 - (void)letGo;
-- (bool)pageTakes:(NSPoint)point;
+- (void)letGoNow;
+// The page that takes this point, if none of ours covers it.
+- (BloodiaPage *)pageAt:(NSPoint)point;
 - (bool)headerHas:(NSPoint)point;
 - (void)closeWhenEmpty;
 @end
@@ -79,11 +98,18 @@ void forgetWindows(void);
 @property(readonly) uint64_t ident;
 @property(readonly) BloodiaWindow *window;
 @property(readonly) ArdiaCoreTab *tab;
-// Whether the engine has drawn the page since it was shown.
-@property(readonly) bool drawn;
+// Where the page goes in its window.
+@property(readonly) NSRect frame;
+// Its own place as Blood counts, or empty when it has the window's.
+@property(nonatomic) NSRect place;
+// It lies under the held pages until the engine has drawn it.
+@property(nonatomic) bool waiting;
+- (void)checkDrawn;
 // Takes the page off the screen.
 - (void)leave;
 @end
+
+BloodiaPage *pageNumbered(uint64_t ident);
 
 // The delegate of every engine window.
 @interface BloodiaTabs : NSObject
@@ -115,5 +141,7 @@ void keepWith(Write write);
 bool routeKey(BloodiaWindow *window, NSString *plain, NSEventModifierFlags flags, uint32_t stage);
 bool routeEvent(NSEvent *event, uint32_t stage);
 void forgetLook(void);
+// Calls off the file picker on this window, or on any.
+void closePicker(NSWindow *window);
 void installInput(void);
 void removeInput(void);

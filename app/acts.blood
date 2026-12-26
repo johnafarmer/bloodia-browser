@@ -11,7 +11,7 @@ fn Browser.did(mut b: Browser, s: u64, act: skin.Act) {
         .Reload => b.run(window, .Reload)
         .Stop => b.run(window, .Stop)
         .OpenProfiles => b.toggle_menu(s, .Profiles)
-        .OpenSettings => b.toggle_menu(s, .Theme)
+        .OpenSettings => b.run(window, .OpenSettings)
         .EditAddress => b.open_bar(s)
         .PickPin { id } | .PickTab { id } | .TakeTab { id } => {
             b.close_bar(s)
@@ -40,18 +40,38 @@ fn Browser.did(mut b: Browser, s: u64, act: skin.Act) {
         }
         .Scroll { by } => b.screens[s].chrome.scroll += by
         .Type { text } => b.type_home(s, text)
+        .EditHome => b.screens[s].chrome.home.editing = b.leaves_home(s)
+        .LeaveHome => b.screens[s].chrome.home.editing = false
         .Go { mods } => b.pick_home(s, .None, mods)
         .PickRecent { id } => b.pick_home(s, .Some(id), ui.Mods {})
         .PickMenu { id } => b.pick_menu(s, id)
-        .SlideBlood { to } => b.slide_blood(s, to)
-        .LetBloodGo => b.save_blood()
-        .StepBlood { key } => b.step_blood(s, key)
+        .PickSetting { id, value } => b.pick_value(window, id, value)
+        .SlideSetting { id, to } => b.slide_setting(window, id, to)
+        .LetSettingGo => b.save_settings()
+        .StepSetting { id, key } => b.step_setting(window, id, key)
+        .PressSetting { id } => b.press_setting(window, id)
         .CloseMenu => b.close_menu(s)
+        .PickSection { section } => b.show_section(s, section)
+        .ScrollSettings { by } => b.scroll_settings(s, by)
+        .ShowSetting { top, foot } => b.show_setting(s, top, foot)
+        .ToSections => b.screens[s].chrome.settings_scroll = 0.0
         .AtEdge { on } => b.at_edge(s, on)
+        .EnterPane { id } => b.enter_header(s, TabId { n: id })
+        .AskPaneMenu { id, x, y } => b.open_menu(s, .Pane { id: TabId { n: id } }, x, y)
+        // As with a tab, a window that loses the keyboard would let go of the gap.
+        .TakeSplit => b.screens[s].chrome.pressed = true
+        .DragSplit { x } => b.drag_split(s, x)
+        .LetSplitGo => b.screens[s].chrome.pressed = false
+        .EvenSplit => if b.model.selected(window) is .Some(tab) { b.carry(b.model.share_room(tab, EVEN)) }
         .EditCommand { edit } => b.edit_bar(s, edit.change)
         .CommandKey { key, mods } => b.press_bar_key(s, Chord.from_hot(skin.Hot { key, mods }))
         .PickFound { row } => b.pick_found(s, row)
-        .CloseCommand => b.close_bar(s)
+        .CloseCommand => b.give_up_bar(s)
+        .EditFind { edit } => b.edit_find(s, edit.change)
+        .TakeFind => b.screens[s].chrome.finding = b.is_searched(window)
+        .FindNext => b.step_find(s, true)
+        .FindPrevious => b.step_find(s, false)
+        .CloseFind => b.close_find(s)
         .MoveWindow => {
             // Blood forgets the first click when a page gets the keyboard in between, so a second one is counted here.
             let again = b.screens[s].chrome.bar_pressed is .Some(at) && b.clock - at < DOUBLE_CLICK_MS
@@ -77,17 +97,20 @@ priv const DOUBLE_CLICK_MS: u64 = 400
 /// Whether the keyboard goes back to the page after this. A press on a control took it away.
 fn returns_keyboard(act: skin.Act) -> bool {
     match act {
-        .TakeTab { .. } | .MoveWindow | .Scroll { .. } | .Type { .. } | .AtEdge { .. } | .DragTab { .. } | .EditCommand { .. } | .CommandKey { .. } | .Key { .. } | .Settle => false
+        .TakeTab { .. } | .MoveWindow | .Scroll { .. } | .Type { .. } | .EditHome | .AtEdge { .. } | .DragTab { .. } | .EditCommand { .. } | .EditFind { .. } | .CommandKey { .. } | .Key { .. } | .Settle => false
         // The slider keeps the scene's keyboard while it is held or worked with keys.
-        .SlideBlood { .. } | .StepBlood { .. } => false
+        .SlideSetting { .. } | .StepSetting { .. } | .TakeSplit | .DragSplit { .. } => false
+        // So does the settings page.
+        .PickSetting { .. } | .PressSetting { .. } | .PickSection { .. } | .ScrollSettings { .. } | .ShowSetting { .. } => false
         _ => true
     }
 }
 
 fn Browser.run(mut b: Browser, window: WindowId, command: Command) {
     let .Some(s) = b.screen(window) else { return }
+    if !command.keeps_fill() { b.leave_fill(s); b.arrange() }
     let bar_was_open = b.screens[s].chrome.bar.open && b.screens[s].chrome.bar.asks.is_none()
-    if command != .ToggleSidebar && command != .OpenProfileMenu && command != .OpenSettings { b.close_panels(s) }
+    if command != .ToggleSidebar && command != .OpenProfileMenu { b.close_panels(s) }
     let now = b.tick()
     let selected = b.model.selected(window)
     match command {
@@ -105,9 +128,12 @@ fn Browser.run(mut b: Browser, window: WindowId, command: Command) {
         }
         .MoveTabUp => if selected is .Some(tab) { b.carry(b.model.move_by_one(tab, false)) }
         .MoveTabDown => if selected is .Some(tab) { b.carry(b.model.move_by_one(tab, true)) }
+        .SplitPane => if selected is .Some(tab) { b.split(tab) }
+        .NextPane | .PreviousPane => b.other_pane(window)
+        .MovePaneLeft | .MovePaneRight => if selected is .Some(tab) { b.carry(b.model.move_pane(tab, command == .MovePaneRight)) }
         .TogglePin => {
             let .Some(tab) = selected else { return }
-            let (pinned, blank) = if b.model.tab(tab) is .Some(t) { (t.pinned, t.is_new_tab_page()) } else { return }
+            let (pinned, blank) = if b.model.tab(tab) is .Some(t) { (t.pinned, t.is_own()) } else { return }
             if pinned { b.carry(b.model.unpin(tab)) } else if !blank { b.carry(b.model.pin(tab)) }
         }
         .NewTabInGroup => {
@@ -131,14 +157,18 @@ fn Browser.run(mut b: Browser, window: WindowId, command: Command) {
             b.carry(b.model.switch_profile(window, profile, now))
         }
         .OpenProfileMenu => b.toggle_menu(s, .Profiles)
-        .OpenSettings => b.toggle_menu(s, .Theme)
+        .OpenSettings => b.open_settings(window)
         .Back => if b.shown_page(window) is .Some(page) { b.out.push(.Back { page }) }
         .Forward => if b.shown_page(window) is .Some(page) { b.out.push(.Forward { page }) }
         .Reload => b.reload(window, false)
         .ForceReload => b.reload(window, true)
         .Stop => if b.shown_page(window) is .Some(page) { b.out.push(.Stop { page }) }
+        .FindInPage => b.open_find(s)
+        .FindNext => b.step_find(s, true)
+        .FindPrevious => b.step_find(s, false)
         .OpenCommandBar => if !bar_was_open { b.open_bar(s) }
         .ToggleSidebar => b.show_side(s, !b.screens[s].chrome.side_shown)
+        .ToggleFullScreen => b.toggle_full(s)
         .Quit => b.out.push(.Quit)
     }
 }
@@ -161,15 +191,6 @@ priv fn Browser.close_all(mut b: Browser, window: WindowId) {
     let others = if b.model.shown_list(window) is .Some(list) { list.unpinned_but(list.selected) } else { [] }
     for tab in others { b.close_tab(tab) }
 }
-
-fn Browser.choose_theme(mut b: Browser, theme: skin.Theme) {
-    if b.theme == theme { return }
-    b.theme = theme
-    b.out.push(.KeepTheme { theme })
-}
-
-/// Whether the windows are light now.
-pub fn Browser.is_light(b: Browser) -> bool { match b.theme { .Light => true, .Dark => false, .System => b.system_light } }
 
 /// The number for the next new profile. It follows from the system's random one, and does not repeat.
 fn Browser.next_random(mut b: Browser) -> u64 {

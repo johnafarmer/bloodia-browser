@@ -1,0 +1,162 @@
+/// The pool's movement as strips of pictures, and as runs of frames to make films from.
+namespace skin.gallery
+
+const POOL_W: f32 = 1440.0
+const POOL_H: f32 = 960.0
+/// Steps of the clock in a second of a film. Every second one is a picture.
+const TICKS: u64 = 60
+/// How big the pool is drawn in a strip, and in a film.
+const IN_STRIP: f32 = 1.0 / 3.0
+const IN_FILM: f32 = 2.0 / 3.0
+
+/// Something that happens to the pool, and nine moments of it, in ticks.
+struct Moment { pub name: str, pub seconds: u64, pub at: [u64; 9] }
+
+priv fn moments_of_pool() -> Vec<Moment> {
+    [
+        Moment { name: "rest", seconds: 14, at: [0, 60, 150, 240, 330, 420, 520, 600, 780] }
+        Moment { name: "drop", seconds: 6, at: [70, 110, 150, 162, 172, 188, 200, 212, 240] }
+        Moment { name: "splash", seconds: 4, at: [29, 32, 35, 39, 45, 54, 68, 90, 150] }
+        Moment { name: "breakup", seconds: 5, at: [29, 34, 42, 54, 70, 100, 140, 200, 280] }
+        Moment { name: "hold", seconds: 7, at: [29, 40, 60, 90, 150, 208, 230, 270, 340] }
+        Moment { name: "hold-pool", seconds: 5, at: [29, 36, 48, 70, 110, 178, 186, 200, 260] }
+        Moment { name: "shove", seconds: 6, at: [29, 36, 42, 50, 60, 74, 96, 140, 220] }
+        Moment { name: "shake", seconds: 8, at: [40, 60, 90, 130, 200, 215, 240, 300, 380] }
+        Moment { name: "resize", seconds: 5, at: [29, 40, 52, 62, 72, 90, 110, 150, 220] }
+        Moment { name: "grab", seconds: 5, at: [29, 36, 44, 60, 89, 96, 106, 130, 180] }
+        Moment { name: "foot", seconds: 6, at: [0, 30, 42, 50, 60, 80, 110, 160, 300] }
+        Moment { name: "amount", seconds: 6, at: [0, 60, 80, 120, 180, 200, 230, 260, 340] }
+        Moment { name: "still", seconds: 1, at: [0, 5, 10, 15, 20, 25, 30, 40, 50] }
+    ]
+}
+
+/// A page with the address line and the recent pages in the middle.
+priv fn pool_place(w: f32, h: f32) -> skin.PoolPlace {
+    let page = w - 280.0
+    let wide = std.num.min(520.0, page - 60.0)
+    let line = (h * 0.43).round()
+    skin.PoolPlace {
+        w, h
+        body: ui.Rect.new(280.0, 36.0, page, line - 56.0)
+        text: ui.Rect.new(280.0 + (page - wide) / 2.0, line, wide, 170.0)
+    }
+}
+
+struct Take { pub pool: skin.Pool, pub place: skin.PoolPlace }
+
+priv fn take(name: str) -> Take {
+    let place = pool_place(POOL_W, POOL_H)
+    let pool = skin.Pool.new(place, skin.BLOOD, 11)
+    if name == "foot" { pool.show(.Foot) }
+    if name == "still" { pool.hold_still(true) }
+    Take { pool: move pool, place }
+}
+
+priv fn shaken(i: u64) -> f32 { std.f32.sin(i.to_f32() / 60.0 * std.f32.TAU * 1.4) * 150.0 }
+
+/// What happens at tick `i`, and then the step.
+priv fn act_out(mut t: Take, name: str, i: u64) {
+    let half = i == 30
+    match name {
+        "splash" => {
+            if half { t.pool.press(360.0, 900.0) }
+            if i == 36 { t.pool.release() }
+        }
+        "breakup" => {
+            if half { t.pool.press(860.0, 250.0) }
+            if i == 36 { t.pool.release() }
+        }
+        "hold" => {
+            if half { t.pool.press(1180.0, 380.0) }
+            if i == 210 { t.pool.release() }
+        }
+        "hold-pool" => {
+            if half { t.pool.press(620.0, 890.0) }
+            if i > 60 && i < 150 { t.pool.pointer(620.0 + (i - 60).to_f32() * 3.0, 890.0) }
+            if i == 180 { t.pool.release() }
+        }
+        "shove" | "foot" => if i >= 30 && i < 42 { t.pool.window_moved(-29.0, 0.0) }
+        "shake" => if i >= 30 && i < 210 { t.pool.window_moved(shaken(i - 29) - shaken(i - 30), 0.0) }
+        "resize" => if i >= 30 && i < 70 {
+            t.place = pool_place(POOL_W - (i - 29).to_f32() * 11.0, POOL_H - (i - 29).to_f32() * 5.0)
+            t.pool.resized(t.place)
+        }
+        "grab" => {
+            if half { t.pool.grabbed() }
+            if i == 90 { t.pool.let_go() }
+        }
+        "amount" => {
+            if i == 60 { t.pool.amount(100) }
+            if i == 180 { t.pool.amount(0) }
+        }
+        _ => {}
+    }
+    t.pool.step(i * 1_000_000_000 / TICKS)
+}
+
+/// `gallery OUT moves` writes a strip for every event, and `gallery OUT moves-film` a picture for every thirtieth of a
+/// second, to `OUT/NAME-0000.png` and on. A name after that asks for one event. Returns how many pictures failed.
+fn draw_moves(out: str, film: bool, only: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let failed: u8 = 0
+    for m in moments_of_pool() {
+        if !only.is_empty() && only != m.name { continue }
+        let sh = ui.Window.open(960.0, 640.0, "pool", .Dark, .Headless)
+        if !sh.is_open() {
+            std.sys.Stdio.eprintln("No graphics driver")
+            return 1
+        }
+        let t = take(m.name)
+        let frames: Vec<(skin.PoolView, skin.PoolPlace)> = []
+        let done = true
+        for i in 0..m.seconds * TICKS {
+            act_out(mut t, m.name, i)
+            if film && i % 2 == 0 {
+                let n = i / 2
+                let zeros = if n < 10 { "000" } else if n < 100 { "00" } else { "0" }
+                frames.clear()
+                frames.push((t.pool.view(), t.place))
+                done = pool_picture(mut sh, frames, IN_FILM, "$out/${m.name}-$zeros$n.png") && done
+            }
+            if !film && frames.len() < 9 && m.at[frames.len()] == i { frames.push((t.pool.view(), t.place)) }
+        }
+        if !film { done = pool_picture(mut sh, frames, IN_STRIP / 1.5, "$out/moves-${m.name}.png") }
+        if !done { failed += 1 }
+        std.sys.Stdio.eprintln("moves ${m.name}: ${if done { "ok" } else { "failed" }}")
+        sh.close()
+    }
+    failed
+}
+
+struct PoolSheet { pub frames: Vec<(skin.PoolView, skin.PoolPlace)>, pub k: f32 }
+
+priv fn paint_pool(s: PoolSheet, mut v: ui.View<skin.Act>) {
+    v.stack("sheet", ui.Box { h: .Fill }) { mut v =>
+        for i in 0..s.frames.len() {
+            let x = (i % 3).to_f32() * 320.0
+            let y = (i / 3).to_f32() * 213.3
+            one_moment(mut v, "frame-$i", s.frames[i].0, s.frames[i].1, x, y, if s.frames.len() == 1 { s.k } else { s.k * 0.99 })
+        }
+    }
+}
+
+/// The blood at (x, y), `k` times its size, with bars where the text would be.
+priv fn one_moment(mut v: ui.View<skin.Act>, key: str, pool: skin.PoolView, place: skin.PoolPlace, x: f32, y: f32, k: f32) {
+    let ground = skin.palette(0.0).chrome
+    let size = ui.Size { w: place.w * k, h: place.h * k }
+    let text = place.text
+    spot(mut v, key, ui.Rect.new(x, y, size.w, size.h), .Some(ground)) { mut v =>
+        v.pool("pool", size, pool.picture(ground, 0.0, k))
+        for i in 0..4 {
+            let wide = text.w * (if i == 0 { 1.0 } else { 0.6 })
+            let row = ui.Rect.new(text.x * k, (text.y + 4.0 + i.to_f32() * 44.0) * k, wide * k, 22.0 * k)
+            spot(mut v, "text-$i", row, .Some(ui.Color.srgb(120, 110, 104, 0.35))) { mut _v => }
+        }
+    }
+}
+
+priv fn pool_picture(mut sh: ui.Window, frames: Vec<(skin.PoolView, skin.PoolPlace)>, k: f32, path: str) -> bool needs { ui.WindowHost } {
+    let w = ui.Scene.open<skin.Act>(1024, 960.0, 640.0)
+    let kind = w.step_host_with(PoolSheet { frames: frames.clone(), k }, mut sh, paint_pool)
+    let _ = sh.present_offscreen(mut w, kind, false)
+    sh.screenshot(path)
+}

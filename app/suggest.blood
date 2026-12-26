@@ -21,6 +21,7 @@ pub struct Asked {
     /// The tab on screen. It is never offered as one to switch to.
     pub current: Option<u64> = .None
     pub now: u64
+    pub engine: SearchSite = .Google
 }
 
 /// Titles come from pages. They are text to show, never to trust.
@@ -46,11 +47,11 @@ pub struct Suggestions {
 pub fn suggest(asked: Asked, tabs: [OpenTab], history: [Visited]) -> Suggestions {
     let text: str = trimmed(asked.typed).to_owned()
     if text.is_empty() { return Suggestions { rows: recent(asked, tabs, history), completion: "" } }
-    let search = search_row(text)
+    let search = search_row(text, asked.engine)
     let meant = destination(text)
     let query = Query.new(text[after_web_scheme(text)..])
     if text.starts_with("?") || query.words.is_empty() {
-        return Suggestions { rows: if meant is .Some(.Search { text: words }) { [search_row(words)] } else { [] }, completion: "" }
+        return Suggestions { rows: if meant is .Some(.Search { text: words }) { [search_row(words, asked.engine)] } else { [] }, completion: "" }
     }
     let one_word = query.words.len() == 1
     // A blank after the only word ends it.
@@ -275,7 +276,7 @@ priv fn put_page(mut hits: Vec<Hit>, hit: Hit, limit: u64, tabs: [OpenTab], hist
 }
 
 priv fn tab_row(tab: OpenTab) -> Suggestion { .Tab { id: tab.id, title: tab.title.clone(), url: tab.url.clone() } }
-priv fn search_row(text: str) -> Suggestion { .Search { text: text.clone(), url: search_url(text) } }
+priv fn search_row(text: str, engine: SearchSite) -> Suggestion { .Search { text: text.clone(), url: search_url(text, engine) } }
 
 priv fn page_row(url: str, history: [Visited]) -> Suggestion {
     for entry in history { if entry.address == url { return .Page { title: entry.title.clone(), url: url.clone() } } }

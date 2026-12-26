@@ -11,8 +11,8 @@ Bloodia is an independent project. It is not made or endorsed by Ardia, by Anoma
   Ardia's own source files are licensed under the Apache License 2.0 (docs/licenses/Apache-2.0.txt). Its notice at v0.2.53
   is in docs/licenses/Ardia-NOTICE.txt; most of what that lists is not in Bloodia.
   What Bloodia takes from Ardia v0.2.53, and how it was changed:
-  - app/commands.blood, app/address.blood, app/fit.blood, app/suggest.blood and app/bar_keys.blood are ported from its Rust
-    source, rewritten in Blood and cut down to what Bloodia has.
+  - app/commands.blood, app/address.blood, app/engines.blood, app/fit.blood, app/suggest.blood and app/bar_keys.blood are
+    ported from its Rust source, rewritten in Blood and cut down to what Bloodia has.
   - The rules for tabs, groups, pins and reopening in app/ follow its crates/ardia-state, written anew in Blood.
   - The C interface in engine/ and linux/ and the Objective-C declarations in mac/ follow its headers and documentation,
     cut down to the calls Bloodia uses.

@@ -51,6 +51,22 @@ test "a page that stays keeps its tab and its group, and the rest comes back int
     assert b.model.windows[0].lists[0].groups.len() == 1
 }
 
+test "a closed group comes back in its old order around whichever tabs stayed" {
+    let all = ["https://2.test/", "https://3.test/", "https://4.test/", "https://5.test/"]
+    let left: Vec<Vec<u64>> = [[0], [1], [3], [0, 2], [1, 2]]
+    for stays in left {
+        let (b, _) = grouped(6, 1, 4)
+        let pages = [b.page_at(i) for i in 1..5]
+        let _ = b.do(.SelectTab { index: 1 })
+        let _ = b.do(.CloseGroup)
+        for i in [2u64, 0, 3, 1] { if !stays.contains(i) { let _ = b.on(.PageClosed { page: pages[i] }) } }
+        assert b.in_group().len() == stays.len()
+        let _ = b.do(.ReopenClosedTab)
+        assert b.in_group() == all
+        assert b.addresses()[0] == "https://1.test/" && b.addresses()[5] == "https://6.test/"
+    }
+}
+
 test "a tab that stayed and is closed by itself later comes back by itself" {
     let (b, _) = grouped(3, 1, 2)
     let (two, stays) = (b.page_at(1), b.page_at(2))
@@ -128,6 +144,7 @@ test "a page on its way puts neither its host, its lock nor its title over the p
     let _ = b.act_on(.CloseCommand)
     let _ = b.on(.PageOpened { page: two })
     assert b.shows("bank.test", "Bank")
+    let _ = b.on(.PageChanged { page: two, change: .Linked { link: .Secure, url: "https://bank.test/" } })
     assert b.view(b.window(0)).sidebar.safety == .Secure
 }
 
@@ -185,13 +202,13 @@ test "a menu whose tab, pin or group is gone closes and gives the page the keybo
     let (b, group) = grouped(3, 0, 0)
     let (one, two, three) = (b.page_at(0), b.page_at(1), b.page_at(2))
     let _ = b.act_on(.AskTabMenu { id: b.tab_at(1).n, x: 50.0, y: 200.0 })
-    assert b.screens[0].chrome.holds_keyboard()
+    assert b.holds_keyboard(0)
     assert brief(b.on(.PageClosed { page: two })) == "cover 0, focus ${three.n}"
-    assert !b.screens[0].chrome.holds_keyboard()
+    assert !b.holds_keyboard(0)
     assert b.hold(0) == .Nowhere
     let _ = b.act_on(.AskGroupMenu { id: group.n, x: 50.0, y: 200.0 })
     assert brief(b.on(.PageClosed { page: one })) == "cover 0, focus ${three.n}"
-    assert !b.screens[0].chrome.holds_keyboard()
+    assert !b.holds_keyboard(0)
 }
 
 test "a pin's menu closes when its pin goes" {
@@ -202,7 +219,7 @@ test "a pin's menu closes when its pin goes" {
     assert b.view(b.window(0)).menu.is_some()
     b.model.windows[0].lists[0].tabs.retain { t => t.id != pin }
     let _ = b.on(.Tick)
-    assert !b.screens[0].chrome.holds_keyboard()
+    assert !b.holds_keyboard(0)
 }
 
 test "the bar stops asking for the name of a group that is gone" {

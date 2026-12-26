@@ -1,0 +1,120 @@
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index f6ba11c..d405612 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -1759,6 +1759,8 @@ static uint64_t present_scene(
+     // No frame, no commit: the compositor will never answer this request.
+     if (us == 0 && s->kind == UI_SURFACE_WAYLAND) wayland_drop_frame(s);
+     if (us > 0) {
++        // Movement leaves input as much time as a slow frame took from it.
++        if (us * 1000uLL > 2uLL * TICK_NS) s->next_tick_ns = mono_ns() + us * 1000uLL;
+         s->wl_scale_pending = false;
+         ui_gpu_prepare_liquid(s->gpu, liquid_repaint, s);
+     }
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 81c8255..a5b7e54 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -193,7 +193,8 @@ typedef struct LinuxShell {
+     uint32_t                          ti_commit_pend_len;
+ #endif
+     struct wl_callback   *frame_cb;
+-    bool                  frame_skipped;
++    bool                  frame_skipped, frame_replaced;
++    uint64_t              frame_asked_ns;
+     bool                  configured;
+     int32_t               pending_w, pending_h;
+     bool                  pending_full;
+diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
+index 64a9fc2..877c6c7 100644
+--- a/pkg/ui/linux/ui_linux.h
++++ b/pkg/ui/linux/ui_linux.h
+@@ -203,6 +203,8 @@ typedef void (*UiLinuxPostPass)(void *ctx, void *device, void *encoder, void *ta
+ bool ui_gpu_post_next(UiGpu *g, UiLinuxPostPass fn, void *ctx);
+ uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx);
+ 
++// Whether a new frame takes the place of one the screen has not shown yet.
++bool     ui_gpu_replaces(const UiGpu *g);
+ // Call after a successful present. At most one wake, on the compiler thread, before destroy returns.
+ void     ui_gpu_prepare_liquid(UiGpu *g, void (*repaint)(void *), void *ctx);
+ UiGpu   *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index dc8e59a..31338c6 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -1412,6 +1412,8 @@ UI_LINUX_INTERNAL void wayland_request_frame(LinuxShell *s) {
+         WaylandRegistry *reg = wayland_registry(s);
+         if (reg && reg->surface) layer_size(s, reg, false);
+     }
++    if (!s->frame_replaced) s->frame_asked_ns = mono_ns();
++    s->frame_replaced = false;
+     s->frame_cb = wl_surface_frame(s->wl_surf);
+     if (s->frame_cb) wl_callback_add_listener(s->frame_cb, &frame_l, s);
+ }
+@@ -1427,7 +1429,14 @@ UI_LINUX_INTERNAL void wayland_drop_frame(LinuxShell *s) {
+ // answering pings, so its frames are skipped until frame_done.
+ UI_LINUX_INTERNAL bool wayland_frame_ready(LinuxShell *s) {
+     if (atomic_load_explicit(&s->dead, memory_order_acquire) || ui_shell_core_is_closing(&s->core)) return false;
+-    if (s->wl_queue && s->frame_cb) s->frame_skipped = true;
++    if (s->wl_queue && s->frame_cb) {
++        // The compositor shows the newest commit of a refresh. One that has not answered for long shows none.
++        if (ui_gpu_replaces(s->gpu) && mono_ns() - s->frame_asked_ns < WL_FRAME_WAIT_NS / 2) {
++            wl_callback_destroy(s->frame_cb);
++            s->frame_cb = NULL;
++            s->frame_replaced = true;
++        } else s->frame_skipped = true;
++    }
+     uint64_t deadline = mono_ns() + WL_FRAME_WAIT_NS;
+     while (s->frame_cb && !s->frame_skipped) {
+         uint64_t now = mono_ns();
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index b15b4e8..43f3827 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -153,6 +153,7 @@ struct UiGpu {
+     WGPUTextureFormat   view_fmt;
+     WGPUCompositeAlphaMode alpha_mode;
+     WGPUCompositeAlphaMode panel_alpha_mode;
++    WGPUPresentMode present_mode;
+     bool                surface_ok;
+     bool                surface_configured;
+     bool                headless;
+@@ -362,6 +363,11 @@ static void choose_surface_format(UiGpu *g, UiSurfaceKind kind) {
+             g->panel_alpha_mode = mode;
+         }
+     }
++    // The newest frame takes the place of one that still waits for the screen, so input never shows a refresh late.
++    g->present_mode = WGPUPresentMode_Fifo;
++    for (size_t i = 0; i < caps.presentModeCount; i++) {
++        if (caps.presentModes[i] == WGPUPresentMode_Mailbox) g->present_mode = WGPUPresentMode_Mailbox;
++    }
+     wgpuSurfaceCapabilitiesFreeMembers(caps);
+ }
+ 
+@@ -373,6 +379,8 @@ bool ui_gpu_post_next(UiGpu *g, UiLinuxPostPass fn, void *ctx) {
+     return true;
+ }
+ 
++bool ui_gpu_replaces(const UiGpu *g) { return g && g->present_mode == WGPUPresentMode_Mailbox; }
++
+ static bool is_device_lost(const UiGpu *g) {
+     return g && g->device_lost && atomic_load_explicit(&g->device_lost->lost, memory_order_acquire);
+ }
+@@ -490,7 +498,7 @@ static bool configure_targets(UiGpu *g) {
+     cfg.viewFormatCount = g->view_fmt != g->surface_fmt ? 1 : 0;
+     cfg.viewFormats = &g->view_fmt;
+     cfg.alphaMode = g->alpha_mode;
+-    cfg.presentMode = WGPUPresentMode_Fifo;
++    cfg.presentMode = g->present_mode;
+     wgpuSurfaceConfigure(g->surface, &cfg);
+     g->px_w = pw; g->px_h = ph;
+     g->surface_ok = true;
+@@ -2113,6 +2121,8 @@ void ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale)
+ 
+ void ui_gpu_retire_swapchain(UiGpu *g) { (void)g; }
+ 
++bool ui_gpu_replaces(const UiGpu *g) { (void)g; return false; }
++
+ uint64_t ui_gpu_render_scene(
+     UiGpu *g,
+     const TriInst *tris, uint32_t tri_count,

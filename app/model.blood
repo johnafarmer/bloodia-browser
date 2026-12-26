@@ -1,7 +1,7 @@
 /// Bloodia's windows, tabs, groups, pins and profiles, with no engine and no drawing.
 ///
 /// Every change is a function on `Model` that returns what the engine must be told, in order. The rules are those of
-/// Ardia 0.2.53 with its default settings, less what Bloodia does not have: split view, nested groups and private windows.
+/// Ardia 0.2.53 with its default settings, less what Bloodia does not have: nested groups and private windows.
 namespace app
 
 @derive(Copy, Eq, Show)
@@ -46,10 +46,14 @@ pub struct Tab {
     pub page: Option<PageId> = .None
     pub opener: Option<TabId> = .None
     pub group: Option<GroupId> = .None
+    /// The tab beside this one, when the two share a row and the window.
+    pub split: Option<Half> = .None
     pub pinned: bool = false
     /// The address a pin goes back to when it is closed.
     pub home: str = ""
     pub loading: bool = false
+    /// How much of the page has come, in percent, as far as the engine says. 0 when nothing loads.
+    pub progress: u8 = 0
     pub can_go_back: bool = false
     pub can_go_forward: bool = false
     pub sounding: bool = false
@@ -93,8 +97,8 @@ pub struct Window {
     pub shows: ProfileId
     pub lists: Vec<TabList> = []
     pub place: WindowPlace = WindowPlace {}
-    /// The page the engine was last told to show here.
-    pub visible: Option<PageId> = .None
+    /// The pages the engine was last told to show here: the selected tab's, and that of the tab beside it.
+    pub visible: Vec<PageId> = []
     /// Profiles whose last tab was closed here, so reopening still finds it.
     pub emptied: Vec<ProfileId> = []
 }
@@ -201,6 +205,7 @@ pub fn Tab.is_closed_pin(t: Tab) -> bool { t.pinned && t.page == .None }
 /// Points the tab at `address`. The page opens when the tab is shown.
 fn Tab.aim(mut t: Tab, address: str) {
     let own = is_own_page(address)
+    if address == SETTINGS { t.title = SETTINGS_TITLE.clone() } else if t.is_settings() { t.title = "" }
     t.url = if own { address.clone() } else { "" }
     t.asked = if own { "" } else { address.clone() }
     t.failed = false
@@ -212,6 +217,7 @@ fn Tab.lose_page(mut t: Tab) {
     t.aim(address)
     t.page = .None
     t.loading = false
+    t.progress = 0
     t.can_go_back = false
     t.can_go_forward = false
     t.sounding = false
@@ -240,6 +246,7 @@ fn Model.activate(mut m: Model, s: Spot, now: u64) {
     m.windows[s.w].lists[s.l].selected = .Some(m.at(s).id)
     m.windows[s.w].lists[s.l].tabs[s.t].unseen = false
     m.windows[s.w].lists[s.l].tabs[s.t].last_used = now
+    if m.windows[s.w].lists[s.l].index_of(m.windows[s.w].lists[s.l].other_half(.Some(m.at(s).id))) is .Some(o) { m.windows[s.w].lists[s.l].tabs[o].unseen = false }
     if m.at(s).page == .None { m.windows[s.w].lists[s.l].tabs[s.t].failed = false }
 }
 
@@ -247,22 +254,19 @@ fn Model.activate(mut m: Model, s: Spot, now: u64) {
 fn Model.finish(mut m: Model) -> Vec<PageOp> {
     m.revision += 1
     for w in 0..m.windows.len() {
-        let want: Option<PageId> = .None
+        let want: Vec<PageId> = []
         if m.windows[w].list_index(m.windows[w].shows) is .Some(l) {
             let selected = m.windows[w].lists[l].selected
-            if m.windows[w].lists[l].index_of(selected) is .Some(t) {
+            for tab in [selected, m.windows[w].lists[l].other_half(selected)] {
+                let .Some(t) = m.windows[w].lists[l].index_of(tab) else { continue }
                 let s = Spot { w, l, t }
                 if m.at(s).page == .None && !m.at(s).asked.is_empty() && !m.at(s).failed { m.open_page(s, .None, "") }
-                want = m.at(s).page
+                if m.at(s).page is .Some(page) { want.push(page) }
             }
         }
-        let had = m.windows[w].visible
-        if want == had { continue }
-        m.windows[w].visible = want
-        if want is .Some(page) { m.ops.push(.Show { window: m.windows[w].id, page }) }
-        if had is .Some(page) {
-            if !m.closing.contains(page) { m.ops.push(.Hide { page }) }
-        }
+        let had = std.mem.replace(mut m.windows[w].visible, want.clone())
+        for page in want { if !had.contains(page) { m.ops.push(.Show { window: m.windows[w].id, page }) } }
+        for page in had { if !want.contains(page) && !m.closing.contains(page) { m.ops.push(.Hide { page }) } }
     }
     for page in std.mem.take(mut m.closing) { m.ops.push(.Close { page }) }
     std.mem.take(mut m.ops)

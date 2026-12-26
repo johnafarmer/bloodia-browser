@@ -1,7 +1,7 @@
 namespace app
 
 fn tab_at(address: str) -> SavedTab {
-    SavedTab { address: address.clone(), title: "t", icon: "", pinned: false, home: "", group: .None, muted: false, used: 1 }
+    SavedTab { address: address.clone(), title: "t", icon: "", pinned: false, home: "", group: .None, muted: false, used: 1, split: .None }
 }
 
 fn one_list(move tabs: Vec<SavedTab>) -> SavedSession {
@@ -121,7 +121,7 @@ test "any model comes back whole, and saving it again gives the same" (seed: u64
     let m = Model.new()
     assert m.make_profile("Work", 7)
     for now in 1..200 {
-        let kind = t.pick(24)
+        let kind = t.pick(KINDS)
         let _ = change(mut m, mut t, kind, now)
         if now % 20 != 0 { continue }
         let saved = m.to_saved()

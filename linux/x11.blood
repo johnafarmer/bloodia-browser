@@ -38,6 +38,7 @@ priv fn key_name(code: u64) -> str {
         190 => "."
         191 => "/"
         219 => "["
+        220 => "\\"
         221 => "]"
         _ => ""
     }
@@ -74,6 +75,10 @@ fn key_question(text: str) -> Option<KeyQuestion> fails { std.json.Bad } {
 @derive(Copy)
 struct X11 {
     controls: bool = true
+    /// A button is down on the controls, and the window got the keyboard since. The browser hears of that at the release:
+    /// it may give the keyboard back to the page, and a window that loses it calls the press off.
+    pressed: bool = false
+    focused: bool = false
     /// The pointer moved onto the controls. Xfwm may still be replaying a click there.
     over_controls: bool = false
     press_until: u64 = 0
@@ -90,20 +95,29 @@ const PAGE_WAIT_MS: u64 = 400
 /// The time for deadlines of held keys. The person's clock may be set back, and the keyboard would stay held meanwhile.
 fn steady_ms() -> u64 needs { ui.WindowHost } { ui.WindowHost.now_ns() / 1000000 }
 
-fn X11.input(mut x: X11, host: u64, window: app.WindowId, e: ui.engine.HostEvent, mut seen: Vec<app.Event>) needs { ui.NativeWindowHost } {
+fn X11.input(mut x: X11, host: u64, window: app.WindowId, e: ui.engine.HostEvent, b: app.Browser, mut seen: Vec<app.Event>) needs { ui.NativeWindowHost } {
     if e.kind == ui.engine.EV_MOVE { x.over_controls = e.a >= 0 && e.b >= 0 }
     if e.kind == ui.engine.EV_DOWN {
         x.over_controls = false
         x.press_until = 0
+        x.pressed = true
         x.controls = true
         x.page = .None
         let _ = ui.NativeWindowHost.take_keyboard(host)
     }
-    if e.kind == ui.engine.EV_FOCUS { seen.push(.WindowFocused { window }) }
-    if e.kind == ui.engine.EV_BLUR && e.a == 1 {
+    if e.kind == ui.engine.EV_FOCUS && x.pressed { x.focused = true }
+    else if e.kind == ui.engine.EV_FOCUS { seen.push(.WindowFocused { window }) }
+    if e.kind == ui.engine.EV_UP || e.kind == ui.engine.EV_BLUR {
+        if e.kind == ui.engine.EV_UP && x.focused { seen.push(.WindowFocused { window }) }
+        x.pressed = false
+        x.focused = false
+        x.until = .None
+    }
+    if e.kind == ui.engine.EV_BLUR && e.mods == 1 {
         x.controls = false
         x.page = .None
-        seen.push(.PagePressed { window })
+        // Points come in sixteenths too.
+        seen.push(.PagePressed { window, page: b.page_under(window, e.a.to_f32() / 16.0, e.b.to_f32() / 16.0) })
     }
 }
 
@@ -145,14 +159,21 @@ fn resume_x11(handle: u64, window: app.WindowId) -> bool needs { Live } {
             return true
         }
         // The page is still on its way. The turn that sees the keyboard leave the controls comes back here.
-        if x.until == .None {
-            with_window(handle, window, { mut w => w.x11.until = .Some(now + PAGE_WAIT_MS) })
-            let _ = table_of(handle).post_task(PAGE_WAIT_MS * 1000 + 500, Callbacks.turn(), handle)
-        }
-        if now < (x.until ?? (now + 1)) { return false }
+        if page_may_come(handle, window, x, now) { return false }
+    } else if x.pressed && std.hot.with_box<App, bool>(handle, { a => a.browser.keyboard_page(window).is_some() }) {
+        // The page gets the keyboard back at the release, and this key with it.
+        if page_may_come(handle, window, x, now) { return false }
     }
     with_window(handle, window, { mut w => w.x11.until = .None })
     ui.NativeWindowHost.resume_keyboard(w.host, 1) != 0
+}
+
+/// Whether the held key still waits for the page. The first time it also has a turn come when that is over.
+priv fn page_may_come(handle: u64, window: app.WindowId, x: X11, now: u64) -> bool needs { Live } {
+    if x.until is .Some(at) { return now < at }
+    with_window(handle, window, { mut w => w.x11.until = .Some(now + PAGE_WAIT_MS) })
+    let _ = table_of(handle).post_task(PAGE_WAIT_MS * 1000 + 500, Callbacks.turn(), handle)
+    true
 }
 
 priv fn held_chord(host: u64) -> app.Chord needs { ui.NativeWindowHost } {
@@ -178,18 +199,18 @@ fn key_waits(handle: u64, window: app.WindowId) -> bool needs { ui.NativeWindowH
 priv const PARKED: i32 = -32000
 
 /// The page comes above the one it replaces, and its keys come in order from the first one.
-fn show_x11(handle: u64, window: app.WindowId) needs { Live } {
+fn show_x11(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
     let .Some(w) = window_of(handle, window) else { return }
     ui.NativeWindowHost.replace_child(w.host, PARKED)
-    place_x11(handle, window)
+    place_x11(handle, window, page)
     ui.NativeWindowHost.order_child_keys(w.host)
 }
 
 /// A frame and its covers belong in one tab.show. Sending the frame alone clears every hole.
-fn place_x11(handle: u64, window: app.WindowId) needs { Live } {
+fn place_x11(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
     let args = std.hot.with_box<App, Option<(u64, str)>>(handle) { a =>
         let .Some(i) = a.window_index(window) else { return .None }
-        let (.Some(page), .Some(frame)) = (a.windows[i].shown, a.windows[i].frame) else { return .None }
+        let .Some(frame) = a.place_of(page) else { return .None }
         .Some((a.windows[i].parent, show_args(page, frame, a.windows[i].covers)))
     }
     if args is .Some(found) { request(handle, "tab.show", found.1, found.0, .Nothing) }

@@ -44,6 +44,16 @@ test "tabs have Ardia's keys" {
     assert same("ctrl+9", "cmd+9", .SelectLastTab)
 }
 
+test "split panes have Ardia's keys, and a page sees them first" {
+    assert same("ctrl+\\", "ctrl+shift+=", .SplitPane)
+    assert shortcut_for(.Mac, Chord { key: "+", ctrl: true, shift: true }) is .Some(s) && s.command == .SplitPane
+    assert same("cmd+shift+] cmd+}", "ctrl+shift+] ctrl+}", .NextPane)
+    assert same("cmd+shift+[ cmd+{", "ctrl+shift+[ ctrl+{", .PreviousPane)
+    assert same("alt+shift+Left", "ctrl+alt+Left", .MovePaneLeft)
+    assert same("alt+shift+Right", "ctrl+alt+Right", .MovePaneRight)
+    assert page_first(.Linux, "ctrl+\\") && page_first(.Mac, "ctrl+shift+=")
+}
+
 test "pins, groups, windows and profiles have Ardia's keys" {
     assert same("ctrl+alt+shift+d", "cmd+alt+shift+d", .TogglePin)
     assert same("ctrl+alt+t ctrl+cmd+c", "cmd+alt+t ctrl+cmd+c", .NewTabInGroup)
@@ -64,6 +74,9 @@ test "the page, the command bar and the app have Ardia's keys" {
     assert same("ctrl+r F5", "cmd+r", .Reload)
     assert same("ctrl+shift+r shift+F5", "cmd+shift+r", .ForceReload)
     assert same("ctrl+.", "cmd+.", .Stop)
+    assert same("ctrl+f", "cmd+f", .FindInPage)
+    assert same("ctrl+g", "cmd+g", .FindNext)
+    assert same("ctrl+shift+g", "cmd+shift+g", .FindPrevious)
     assert same("ctrl+l F6 alt+d", "cmd+l ctrl+F5", .OpenCommandBar)
     assert same("ctrl+s ctrl+shift+l ctrl+shift+f", "cmd+s cmd+shift+l cmd+shift+f", .ToggleSidebar)
     assert same("ctrl+,", "cmd+,", .OpenSettings)
@@ -71,10 +84,10 @@ test "the page, the command bar and the app have Ardia's keys" {
 }
 
 test "a key that is no shortcut on this system is left alone" {
-    for keys in ["t", "ctrl+0", "ctrl+q", "cmd+t", "ctrl+cmd+t", "ctrl+f", "ctrl+c", "ctrl+z", "F7", "Escape", ""] {
+    for keys in ["t", "ctrl+0", "ctrl+q", "cmd+t", "ctrl+cmd+t", "ctrl+alt+f", "ctrl+c", "ctrl+z", "F7", "Escape", ""] {
         assert command(.Linux, keys) == .None
     }
-    for keys in ["t", "cmd+0", "ctrl+t", "F5", "F6", "alt+d", "alt+Left", "cmd+a", "cmd+c", "cmd+f", "cmd+h", "cmd+m"] {
+    for keys in ["t", "cmd+0", "ctrl+t", "F5", "F6", "alt+d", "alt+Left", "cmd+a", "cmd+c", "ctrl+g", "cmd+h", "cmd+m"] {
         assert command(.Mac, keys) == .None
     }
 }
@@ -90,6 +103,9 @@ test "a page gets the keys Ardia lets it have first, and never the ones that hol
     // These differ by system.
     for keys in ["ctrl+s", "ctrl+Tab"] { assert !page_first(.Linux, keys) }
     for keys in ["cmd+s", "ctrl+Tab"] { assert page_first(.Mac, keys) }
+    // A page would type the bracket.
+    for (keys, _) in shortcuts(.Linux) { if keys.cmd { assert shortcut_for(.Linux, keys) is .Some(k) && !k.page_first } }
+    assert page_first(.Mac, "ctrl+shift+]")
     assert !page_first(.Linux, "ctrl+shift+q")
     assert !page_first(.Mac, "cmd+q")
 }

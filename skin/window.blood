@@ -12,17 +12,25 @@ pub fn draw(win: WindowView, art: Art, mut v: ui.View<Act>) {
     let over = out > beside
     let look = Look { p: palette(light), art, light, focused: win.focused, w: v.width(), h: v.height(), side: win.side }
     let edge = win.side * beside
+    let b = bleeding(mut v, win, !look.stone().is_none())
     v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         hot(mut v, win.keys)
+        if win.filled {
+            if !win.notice.is_empty() { notice(mut v, win.notice, notice_box(page_box(win, look.w, look.h)), look) }
+            return
+        }
         if win.body is .Bare { fill(mut v, "bare", page_area(win.frame, look.w, look.h, win.page_side()), look.p.page) }
         if win.body is .NewTab(_) {
             fill(mut v, "ground", ui.Rect.new(0.0, 0.0, look.w, look.h), look.p.chrome)
-            engraving(mut v, plate(look.w, look.h, edge), look)
+            engraving(mut v, win, b, edge, look.w, look)
         }
+        if win.body is .Pair(pair) { panes(mut v, pair, page_area(win.frame, look.w, look.h, win.page_side()), look) }
         if out < 1.0 { sliver(mut v, win, look) }
-        if out > 0.0 && !over { drawer(mut v, win, out, false, look) }
-        if win.body is .NewTab(page) { new_tab(mut v, page, edge, look) }
-        if out > 0.0 && over { drawer(mut v, win, out, true, look) }
+        if out > 0.0 && !over { drawer(mut v, win, b, out, false, look) }
+        if win.body is .NewTab(page) { new_tab(mut v, page, b, edge, look) }
+        if win.body is .Settings(s) { settings(mut v, win, s, look) }
+        if out > 0.0 && over { drawer(mut v, win, b, out, true, look) }
+        if win.find is .Some(f) && win.has_pages() { find(mut v, f, find_box(win.used_box(look.w, look.h)), look) }
         if win.frame == .Linux { title_bar(mut v, win.title, !win.is_new_tab(), look) }
         if win.command is .Some(c) { command(mut v, win, c, look) }
         if !win.notice.is_empty() { notice(mut v, win.notice, notice_box(page_area(win.frame, look.w, look.h, win.page_side())), look) }
@@ -39,16 +47,16 @@ fn hot(mut v: ui.View<Act>, keys: Vec<Hot>) { for k in keys { v.key(k.key, k.mod
 pub fn address_field() -> ui.Id { ui.key("window").child("address").child("in").child("field") }
 
 /// The sidebar, `out` of the way in. Over the page it needs a ground of its own.
-priv fn drawer(mut v: ui.View<Act>, win: WindowView, out: f32, over: bool, look: Look) {
+priv fn drawer(mut v: ui.View<Act>, win: WindowView, b: Bleeding, out: f32, over: bool, look: Look) {
     let at = ui.Rect.new(win.side * (out - 1.0), 0.0, win.side, look.h)
     let clip = v.style(ui.Style { clip_children: true })
     let solid = over || !win.is_new_tab()
     place(mut v, "sidebar", at, clip) { mut v =>
         if solid {
             fill(mut v, "ground", ui.Rect.new(0.0, 0.0, win.side, look.h), look.p.chrome)
-            engraving(mut v, plate(look.w, look.h, win.side), look)
+            engraving(mut v, win, b, win.side, win.side, look)
         }
-        sidebar(mut v, win.frame, win.sidebar, win.side_shown, look)
+        sidebar(mut v, win.frame, win.sidebar, win.side_shown, b, look)
     }
     if over { v.on_input() { move e => if e.kind is .Leave { .Send(.AtEdge { on: false }) } else { .Pass } } }
     if solid { fill(mut v, "edge", ui.Rect.new(at.right(), top_of(win.frame), 1.0, look.h), look.p.edge) }
@@ -91,10 +99,14 @@ priv fn notice(mut v: ui.View<Act>, text: str, at: ui.Rect, look: Look) {
     }
 }
 
-priv fn engraving(mut v: ui.View<Act>, at: Plate, look: Look) {
+/// The engraving with the sidebar's edge at `side`, and the blood on its steps as far as `w` across.
+priv fn engraving(mut v: ui.View<Act>, win: WindowView, b: Bleeding, side: f32, w: f32, look: Look) {
+    let at = plate(look.w, look.h, side)
     // While the theme changes, the light picture comes in over the dark one.
     if look.light < 1.0 { picture(mut v, "dark", at.at, look.art.dark, 1.0) }
     picture(mut v, "light", at.at, look.art.light, look.light)
+    let top = top_of(win.frame)
+    if b.stone { steps(mut v, b, win, at, ui.Rect.new(0.0, top, w, look.h - top), look) }
     if at.dusk is .Some(x) {
         veil(mut v, "right", ui.Rect.new(x, 0.0, at.at.right() - x, look.h), .Right, look.p.chrome, look.p.stone)
     }
@@ -127,7 +139,7 @@ priv fn title_bar(mut v: ui.View<Act>, title: str, solid: bool, look: Look) {
 }
 
 /// The new tab page: the moon, the address line and the recent pages, over the engraving.
-priv fn new_tab(mut v: ui.View<Act>, page: NewTabView, edge: f32, look: Look) {
+priv fn new_tab(mut v: ui.View<Act>, page: NewTabView, b: Bleeding, edge: f32, look: Look) {
     let p = look.p
     let at = new_tab_shape(look.w, look.h, edge)
     picture(mut v, "moon", at.moon, look.art.moon, 1.0)
@@ -146,10 +158,18 @@ priv fn new_tab(mut v: ui.View<Act>, page: NewTabView, edge: f32, look: Look) {
     place(mut v, "address", line, ui.StyleId.none()) { mut v =>
         let spec = ui.FieldSpec { w: .Fixed { pt: line.w }, h: .Fixed { pt: line.h - 1.0 }, style: field }
         v.field("field", "Search or enter address", page.typed, spec) { move text => .Type { text } }
-        v.on_input() { move e => if e.kind is .Key { key: .Enter, .. } { .Send(.Go { mods: e.mods }) } else { .Pass } }
+        v.on_input() { move e =>
+            match e.kind {
+                .Down { .. } => .Send(.EditHome)
+                .Key { key: .Enter, .. } => .Send(.Go { mods: e.mods })
+                .Key { key: .Escape, .. } => .Send(.LeaveHome)
+                _ => .Pass
+            }
+        }
     }
     fill(mut v, "line", ui.Rect.new(line.x, line.bottom() - 1.0, line.w, 1.0), p.crimson)
     diamond(mut v, "line-diamond", line.x + line.w / 2.0, line.bottom() - 0.5, 9.0, p.crimson, p.chrome)
+    pour(mut v, "line-drop", b.line_drop(line.x + line.w / 2.0, line.bottom(), ui.Rect.new(line.x, line.bottom() - 1.0, line.w, look.h - line.bottom())), look)
     for i in 0..page.recent.len() {
         let .Some(row) = recent_row(look.w, look.h, edge, i) else { break }
         recent(mut v, page.recent[i], row, at, look)

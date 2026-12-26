@@ -1,0 +1,55 @@
+/// The blood on the steps as numbers.
+namespace skin
+
+/// How far down the steps the blood has come.
+priv fn lowest(list: Vec<ui.canvas.LiquidStroke>) -> f32 {
+    let y: f32 = 0.0
+    for s in list { y = std.num.max(y, std.num.max(s.a.y, s.b.y)) }
+    y
+}
+
+test "the trickle starts at nothing, only goes down, and clears from the top" {
+    for path in [FOOT[0..13].to_vec(), STAIR[0..34].to_vec()] {
+        assert run_strokes(path, 0.0, 0.0, Run {}).is_empty() && run_strokes(path, 1.0, 1.0, Run { head: 0.0 }).is_empty()
+        let last: f32 = 0.0
+        for i in 1..=40 {
+            let y = lowest(run_strokes(path, i.to_f32() / 40.0, 0.0, Run {}))
+            assert y >= last - 2.0
+            last = y
+        }
+    }
+}
+
+test "no body holds more strokes than `ui` takes, and nothing leaves its place" {
+    for (w, h, side) in [(1440.0f32, 960.0f32, 280.0f32), (1000.0, 700.0, 200.0), (2200.0, 1300.0, 280.0), (700.0, 420.0, 200.0)] {
+        let cut = ui.Rect.new(0.0, 36.0, side, h - 36.0)
+        for amount in [1u8, 50, 100] {
+            for i in 0..=20 {
+                let p = i.to_f32() / 20.0
+                for b in step_bodies(Trickle { stair: p, foot: p, pool: p }, plate(w, h, side), dose(amount), cut) {
+                    assert b.liquid.strokes.len() <= 48
+                    let at = b.bounds()
+                    assert !(at.w > 0.0 && at.h > 0.0) || (at.x >= cut.x && at.right() <= cut.right() + 0.001 && at.bottom() <= cut.bottom() + 0.001)
+                }
+            }
+        }
+    }
+}
+
+test "a page that is there leaves a dry pool, one that failed leaves nothing, and a quick one never runs" {
+    let done = Pull { n: 1, id: 1, state: .Ready, seen: true }
+    let start = trickle(done, 0.0, 1.0, 3.0, 0.0)
+    assert start.foot == 1.0 && start.tail == 0.0 && start.pool == 0.0
+    let end = trickle(done, 0.0, 1.0, 3.0, DRIES)
+    assert end.tail == 1.0 && end.pool == 1.0 && end.pool_wet == 0.0
+    let failed = trickle(Pull { state: .Failed, ..done }, 0.0, 0.5, 3.0, CLEARS)
+    assert failed.alpha == 0.0 && failed.pool == 0.0
+    for end in [0.0f32, 0.5, 3.0] { assert trickle(Pull { quick: true, ..done }, 0.0, 0.3, 0.2, end).foot == 0.0 }
+}
+
+test "a pool that was there stays until its page has loaded for a while" {
+    let again = Pull { n: 2, id: 1, again: true }
+    assert trickle(again, 0.0, 0.0, 0.3, 0.0).pool == 1.0
+    assert trickle(again, 0.0, 0.4, 2.0, 0.0).pool == 0.0
+    assert trickle(Pull { state: .Ready, quick: true, ..again }, 0.0, 0.0, 0.3, 0.0).pool == 1.0
+}

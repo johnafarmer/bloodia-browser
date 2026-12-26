@@ -5,26 +5,42 @@ namespace app
 pub fn Browser.view(b: Browser, window: WindowId) -> skin.WindowView {
     let v = skin.WindowView {
         frame: b.frame, tints_page: b.tints_page, light: b.is_light(), body: .Bare, title: "Bloodia", side: SIDEBAR
-        sidebar: b.sidebar(window), blood: b.blood
+        sidebar: b.sidebar(window), blood: b.settings.amount(BLOOD).to_u8()
     }
     let .Some(s) = b.screen(window) else { return v }
     let c: view Chrome = b.screens[s].chrome
+    v.frame = b.frame_of(s)
+    v.filled = b.screens[s].is_filled()
     v.focused = c.active
     v.side_shown = c.side_shown
     v.peek = c.peek
     v.notice = c.notice.clone()
     v.keys = b.keys_now(s)
+    v.flow = c.veins.flow.clone()
     if c.bar.open || c.bar.closing { v.command = .Some(b.bar_view(window, b.screens[s])) }
     if c.menu is .Some(m) { v.menu = b.menu_view(window, m) }
     let .Some(id) = b.model.selected(window) else { return v }
     let .Some(t) = b.model.tab(id) else { return v }
+    if b.pair_view(window, b.screens[s]) is .Some(pair) {
+        v.body = .Pair(pair)
+        v.find = b.find_view(window)
+        v.title = if b.model.tab(b.shown_tab(window) ?? id) is .Some(on) { on.label() } else { t.label() }
+        return v
+    }
+    if b.leaves_home(s) {
+        v.title = t.label()
+        v.body = .NewTab(skin.NewTabView { typed: c.home.typed.clone(), recent: b.recents(window, b.screens[s]), over_page: b.screens[s].shown.is_some() })
+        return v
+    }
     if b.screens[s].shown.is_some() {
         v.body = .Page
+        v.find = b.find_view(window)
         if b.shown_tab(window) is .Some(on) { if b.model.tab(on) is .Some(x) { v.title = x.label() } }
         return v
     }
     v.title = t.label()
     if t.is_new_tab_page() { v.body = .NewTab(skin.NewTabView { typed: c.home.typed.clone(), recent: b.recents(window, b.screens[s]) }) }
+    else if t.is_settings() { v.body = .Settings(b.settings_view(s)) }
     v
 }
 
@@ -39,8 +55,11 @@ fn Browser.sidebar(b: Browser, window: WindowId) -> skin.SidebarView {
     if b.shown_tab(window) is .Some(on) { if b.model.tab(on) is .Some(t) {
         side.header = skin.HeaderView { back: t.can_go_back, forward: t.can_go_forward, loading: t.loading }
         side.host = host_of(t.url)
-        side.safety = safety_of(t.url, t.failed)
-    } }
+        side.safety = b.safety(t)
+    } } else if b.on_settings(s).is_some() {
+        side.host = SETTINGS.clone()
+        side.safety = .Settings
+    }
     if list.selected is .Some(id) && list.spare() == .Some(id) { side.on_new_tab = .Some(id.n) }
     side.pins = list.pins(b.screens[s])
     side.rows = list.tab_rows(b.screens[s])
@@ -65,7 +84,7 @@ fn Browser.landing_in(b: Browser, window: WindowId) -> Option<Landing> {
     let without = list.to_owned()
     without.tabs.retain { t => t.id != d.tab }
     let side = skin.SidebarView { profile: "", host: "", pins: without.pins(b.screens[s]), rows: without.tab_rows(b.screens[s]), scroll: c.scroll }
-    .Some(landing(b.frame, SIDEBAR, side, d))
+    .Some(landing(b.frame_of(s), SIDEBAR, side, d))
 }
 
 priv fn TabList.pins(l: TabList, s: Screen) -> Vec<skin.Pin> {
@@ -85,13 +104,20 @@ priv fn TabList.tab_rows(l: TabList, s: Screen) -> Vec<skin.Row> {
                 rows.push(.Group(skin.GroupRow { id: l.groups[g].id.n, title: group_title(l.groups[g].name), folded: l.groups[g].folded }))
             }
         }
-        rows.push(.Tab(skin.TabRow {
-            id: t.id.n, title: t.label(), icon: s.image(t.icon), selected, in_group: t.group.is_some()
-            state: if t.failed { .Failed } else if t.loading { .Loading } else { .Ready }
-            sound: if t.muted { .Muted } else if t.sounding { .Playing } else { .None }
-        }))
+        if t.is_right() { continue }
+        let row = t.row(selected, s)
+        let .Some(o) = l.index_of(l.other_half(.Some(t.id))) else { rows.push(.Tab(row)); continue }
+        rows.push(.Pair(skin.PairRow { left: row, right: l.tabs[o].row(l.selected == .Some(l.tabs[o].id), s) }))
     }
     rows
+}
+
+priv fn Tab.row(t: Tab, selected: bool, s: Screen) -> skin.TabRow {
+    skin.TabRow {
+        id: t.id.n, title: t.label(), icon: s.image(t.icon), selected, in_group: t.group.is_some(), settings: t.is_settings()
+        state: if t.failed { .Failed } else if t.loading { .Loading } else { .Ready }
+        sound: if t.muted { .Muted } else if t.sounding { .Playing } else { .None }
+    }
 }
 
 /// The page's title, or its address while it has none.
@@ -109,8 +135,6 @@ priv fn Browser.keys_now(b: Browser, s: u64) -> Vec<skin.Hot> {
     keys
 }
 
-priv const ENGINE: str = "Google"
-
 priv fn Browser.bar_view(b: Browser, window: WindowId, s: Screen) -> skin.CommandView {
     let c: view Chrome = s.chrome
     let hint = match c.bar.asks {
@@ -123,7 +147,7 @@ priv fn Browser.bar_view(b: Browser, window: WindowId, s: Screen) -> skin.Comman
         rows.push(match s.chrome.bar.listed.rows[i] {
             .Tab { title, url, .. } => .Tab { title: title.clone(), host: host_of(url), icon: b.site_icon(window, s, url) }
             .Page { title, url } => .Page { title: title.clone(), host: host_of(url), icon: b.site_icon(window, s, url) }
-            .Search { text, .. } => .Search { text: text.clone(), engine: ENGINE }
+            .Search { text, .. } => .Search { text: text.clone(), engine: b.settings.choice(SEARCH_ENGINE).site().name }
         })
     }
     skin.CommandView { field: c.bar.field.clone(), rows, selected: c.bar.selected, closing: c.bar.closing, hint, naming: c.bar.asks.is_some() }
@@ -138,7 +162,7 @@ priv fn Browser.recents(b: Browser, window: WindowId, s: Screen) -> Vec<skin.Rec
                 let named = !skin.one_line(title).is_empty()
                 skin.Recent { id: i, title: if named { title.clone() } else { host.clone() }, host: if named { host.clone() } else { "" }, icon: b.site_icon(window, s, url) }
             }
-            .Search { text, .. } => skin.Recent { id: i, title: text.clone(), host: "Search $ENGINE" }
+            .Search { text, .. } => skin.Recent { id: i, title: text.clone(), host: "Search ${b.settings.choice(SEARCH_ENGINE).site().name}" }
         })
     }
     rows

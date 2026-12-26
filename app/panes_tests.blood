@@ -1,0 +1,256 @@
+/// Split view as a person uses it, on a browser with no engine.
+namespace app
+
+fn Browser.pair(b: Browser) -> Option<skin.PairView> { if b.view(b.window(0)).body is .Pair(p) { .Some(p.clone()) } else { .None } }
+
+test "the shortcut opens an empty pane with the command bar, and an address fills it" {
+    let b = browsing(1)
+    let one = b.page_at(0)
+    assert b.do(.SplitPane) == "focus-window, pane ${one.n}, cover 6"
+    let .Some(p) = b.pair() else { assert false; return }
+    assert p.on_right && p.right.empty && p.right.bare && !p.left.bare && p.share == 0.5
+    let _ = b.act_on(.EditCommand { edit: skin.Edit { change: b.typing("https://2.test/") } })
+    let _ = b.act_on(.CommandKey { key: .Enter, mods: ui.Mods {} })
+    b.open_all()
+    let .Some(p) = b.pair() else { assert false; return }
+    assert !p.right.bare && !p.right.empty
+    assert b.do(.SplitPane) == "" && b.count() == 2
+}
+
+fn Browser.typing(b: Browser, text: str) -> ui.FieldChange {
+    let f = ui.TextField {}
+    f.set(text)
+    ui.FieldChange { operation: .Paste, text: text.clone(), selection: b.screens[0].chrome.bar.field.selection, time_ns: 0 }
+}
+
+test "Escape in the bar takes the empty pane away again, and a pane with a page stays" {
+    let b = browsing(1)
+    let one = b.page_at(0)
+    let _ = b.do(.SplitPane)
+    assert b.act_on(.CloseCommand) == "focus ${one.n}, whole ${one.n}, cover 0"
+    assert b.count() == 1
+    assert b.pair().is_none()
+    let _ = b.do(.SplitPane)
+    let _ = b.on(.KeyPressed { window: b.window(0), chord: Chord { key: "Escape" } })
+    assert b.count() == 1
+    let c = browsing_split()
+    let _ = c.do(.OpenCommandBar)
+    let _ = c.act_on(.CloseCommand)
+    assert c.count() == 3 && c.pair().is_some()
+}
+
+test "a tab picked over an empty pane comes to it, and the one in the other pane is only gone to" {
+    let b = browsing(3)
+    let _ = b.do(.SplitPane)
+    let (one, three) = (b.tab_at(0), b.tab_at(2))
+    b.bring_tab(b.window(0), one)
+    let _ = b.take_ops()
+    assert b.pair() is .Some(p) && p.left.id == three.n && p.right.id == one.n
+    assert b.count() == 3
+    let c = browsing(1)
+    let _ = c.do(.SplitPane)
+    c.bring_tab(c.window(0), c.tab_at(0))
+    assert c.count() == 1 && c.pair().is_none()
+}
+
+test "the settings page picked over an empty pane is gone to in its own tab, and the pane goes" {
+    let b = browsing(1)
+    let window = b.window(0)
+    b.open_settings(window)
+    let settings = b.model.selected(window) ?? TabId { n: 0 }
+    b.carry(b.model.switch_to(b.tab_at(0), b.tick()))
+    let _ = b.do(.SplitPane)
+    assert b.count() == 3
+    b.bring_tab(window, settings)
+    assert b.count() == 2 && b.model.selected(window) == .Some(settings)
+    assert b.view(window).body is .Settings(_)
+}
+
+test "Enter over an empty pane brings the tab used last, not the page beside it" {
+    let b = browsing(3)
+    let two = b.tab_at(1)
+    let _ = b.send(.SelectTab { tab: two })
+    let _ = b.send(.SelectTab { tab: b.tab_at(2) })
+    let _ = b.do(.SplitPane)
+    let _ = b.act_on(.CommandKey { key: .Enter, mods: ui.Mods {} })
+    assert b.pair() is .Some(p) && p.left.id == b.tab_at(1).n && p.right.id == two.n
+}
+
+test "opening settings from an empty pane takes the pane away, whether the page is there already or not" {
+    for there in [false, true] {
+        let b = browsing(1)
+        let window = b.window(0)
+        if there {
+            let _ = b.do(.OpenSettings)
+            b.carry(b.model.switch_to(b.tab_at(0), b.tick()))
+        }
+        let _ = b.do(.SplitPane)
+        let _ = b.do(.OpenSettings)
+        assert b.count() == 2 && b.view(window).body is .Settings(_)
+        assert b.view(window).command is .Some(c) && c.closing
+        let _ = b.send(.SelectTab { tab: b.tab_at(0) })
+        assert b.pair().is_none()
+    }
+    // A pair of two pages stays.
+    let b = browsing_split()
+    let _ = b.do(.OpenSettings)
+    assert b.count() == 4
+    let _ = b.send(.SelectTab { tab: b.tab_at(2) })
+    assert b.pair().is_some()
+}
+
+test "a pin picked over an empty pane stays a pin and lends its address" {
+    let b = browsing(2)
+    let _ = b.model.pin(b.tab_at(0))
+    let _ = b.do(.SplitPane)
+    b.bring_tab(b.window(0), b.tab_at(0))
+    assert b.count() == 3
+    assert b.model.windows[0].lists[0].tabs[0].pinned && b.model.windows[0].lists[0].tabs[2].asked == "https://1.test/"
+}
+
+test "keys go to the other pane and move panes, and the address line follows" {
+    let b = browsing_split()
+    let (two, three) = (b.page_at(1), b.page_at(2))
+    for (page, host) in [(two, "two.test"), (three, "three.test")] { let _ = b.on(.PageChanged { page, change: .Committed { url: "https://$host/", failed: false } }) }
+    assert b.view(b.window(0)).sidebar.host == "three.test"
+    assert b.do(.NextPane) == "focus ${two.n}"
+    assert b.view(b.window(0)).sidebar.host == "two.test"
+    assert b.pair() is .Some(p) && !p.on_right && p.left.host == "two.test" && p.right.host == "three.test"
+    let moved = b.do(.MovePaneRight)
+    assert moved.contains("pane ${two.n}") && moved.contains("pane ${three.n}") && !moved.contains("show")
+    assert b.pair() is .Some(p) && p.on_right && p.right.host == "two.test"
+    assert b.do(.MovePaneRight) == ""
+    assert b.do(.PreviousPane) == "focus ${three.n}"
+}
+
+test "an address on its way is not named as the pane's host" {
+    let b = browsing(1)
+    b.open_right(b.window(0), "https://bank.test/")
+    b.open_all()
+    assert b.pair() is .Some(p) && p.right.host == "" && !p.right.empty
+}
+
+test "the gap follows the pointer, keeps both panes usable, and evens out on a double click" {
+    let b = browsing_split()
+    let room = b.page_room(0)
+    let _ = b.act_on(.DragSplit { x: room.x + 240.0 })
+    assert b.pair() is .Some(p) && (skin.split_shape(room, p.share).gap.x - room.x - 236.5).abs() <= 1.0
+    let _ = b.act_on(.DragSplit { x: 0.0 })
+    assert b.pair() is .Some(p) && (skin.split_shape(room, p.share).left.w - skin.PANE_LEAST).abs() <= 1.0
+    let _ = b.act_on(.DragSplit { x: 5000.0 })
+    assert b.pair() is .Some(p) && (skin.split_shape(room, p.share).right.w - skin.PANE_LEAST).abs() <= 1.0
+    let _ = b.act_on(.EvenSplit)
+    assert b.pair() is .Some(p) && p.share == 0.5
+}
+
+test "the keyboard goes back to the page only once the gap is let go" {
+    let b = browsing_split()
+    let three = b.page_at(2).n
+    let _ = b.act_on(.TakeSplit)
+    assert brief(b.on(.WindowFocused { window: b.window(0) })) == ""
+    assert !b.act_on(.DragSplit { x: 500.0 }).contains("focus")
+    assert brief(b.on(.WindowFocused { window: b.window(0) })) == ""
+    assert b.act_on(.LetSplitGo) == "focus $three"
+}
+
+test "a pane's menu swaps, separates and closes, and goes away with the pair" {
+    let b = browsing_split()
+    let (two, three) = (b.tab_at(1), b.tab_at(2))
+    let open = skin.Act.AskPaneMenu { id: three.n, x: 700.0, y: 80.0 }
+    let _ = b.act_on(open)
+    assert labels(b.menu()) == ["Swap sides", "Take out of split view", "Close pane", "Close split view"]
+    let _ = b.pick("Swap sides")
+    assert b.pair() is .Some(p) && p.left.id == three.n && !p.on_right
+    let _ = b.act_on(open)
+    let asks = b.pick("Close split view")
+    assert asks.contains("ask ${b.page_at(1).n}") && asks.contains("ask ${b.page_at(2).n}")
+    let _ = b.act_on(open)
+    let _ = b.pick("Take out of split view")
+    assert b.pair().is_none() && b.count() == 3
+    let _ = b.act_on(open)
+    assert b.view(b.window(0)).menu is .None
+    assert b.model.selected(b.window(0)) == .Some(three) && two != three
+}
+
+test "a tab's menu opens it in a split, and a pair's tab cannot be pinned" {
+    let b = browsing(2)
+    let open = skin.Act.AskTabMenu { id: b.tab_at(0).n, x: 50.0, y: 200.0 }
+    let _ = b.act_on(open)
+    let _ = b.pick("Open in split view")
+    assert b.pair() is .Some(p) && p.left.id == b.tab_at(0).n && p.right.empty
+    let _ = b.act_on(open)
+    assert !labels(b.menu()).contains("Pin")
+}
+
+test "the pair is one row in the sidebar" {
+    let b = browsing_split()
+    let rows = b.view(b.window(0)).sidebar.rows
+    assert rows.len() == 2
+    assert rows[1] is .Pair(p) && !p.left.selected && p.right.selected && p.left.id == b.tab_at(1).n
+}
+
+test "the bar's own key opens the choice beside the page" {
+    let b = browsing(1)
+    b.open_at(b.window(0), "https://2.test/", .Beside)
+    b.open_all()
+    assert b.pair() is .Some(p) && p.on_right
+    // Two panes are all there is room for.
+    b.open_at(b.window(0), "https://3.test/", .Beside)
+    assert b.count() == 3 && b.model.windows[0].lists[0].tabs[2].split.is_none()
+}
+
+test "the search belongs to the half the person is in, and each half keeps its own" {
+    let b = browsing_split()
+    let window = b.window(0)
+    let (two, three) = (b.page_at(1), b.page_at(2))
+    let _ = b.do(.FindInPage)
+    assert b.seeks("cat") == "find ${three.n} cat"
+    let right = b.covers_of(window)
+    assert b.view(window).find is .Some(f) && f.typing && f.field.value == "cat"
+    // A press in the other half goes there, and typing goes to that page.
+    let _ = b.on(.PagePressed { window, page: .Some(two) })
+    assert b.view(window).find.is_none() && b.keyboard_page(window) == .Some(two)
+    let _ = b.do(.FindInPage)
+    assert b.view(window).find is .Some(f) && f.typing && f.field.value.is_empty()
+    assert b.seeks("dog") == "find ${two.n} dog"
+    assert b.covers_of(window) != right
+    // Back again: that search is still open, and the page has the keyboard.
+    let _ = b.do(.NextPane)
+    assert b.view(window).find is .Some(f) && !f.typing && f.field.value == "cat"
+    assert b.keyboard_page(window) == .Some(three) && b.covers_of(window) == right
+    let _ = b.on(.KeyPressed { window, chord: Chord { key: "Escape" } })
+    assert b.view(window).find.is_none() && b.finds(1).0 && !b.finds(2).0
+}
+
+fn Browser.covers_of(b: Browser, window: WindowId) -> Vec<ui.Rect> { skin.covers(b.view(window), 1000.0, 700.0) }
+
+test "typing in the search goes on when the other half closes, and stops when the person's own does" {
+    for own in [false, true] {
+        let b = browsing_split()
+        let _ = b.do(.FindInPage)
+        let _ = b.on(.PageClosed { page: b.page_at(if own { 2 } else { 1 }) })
+        assert b.pair().is_none() && b.finding() == !own
+        assert b.view(b.window(0)).find.is_some() == !own
+    }
+}
+
+test "an empty half has nothing to search" {
+    let b = browsing(1)
+    let _ = b.do(.SplitPane)
+    b.close_bar(0)
+    let _ = b.do(.FindInPage)
+    assert b.view(b.window(0)).find.is_none() && !b.finding()
+}
+
+test "each pane's lock goes by what the engine says of its own page" {
+    let b = browsing_split()
+    let (left, right) = (b.page_at(1), b.page_at(2))
+    for (page, url) in [(left, "https://bad.test/"), (right, "https://good.test/")] { let _ = b.on(.PageChanged { page, change: .Committed { url: url.clone(), failed: false } }) }
+    assert b.pair() is .Some(p) && p.left.safety == .Local && p.right.safety == .Local
+    let _ = b.on(.PageChanged { page: left, change: .Linked { link: .BadCertificate, url: "https://bad.test/" } })
+    let _ = b.on(.PageChanged { page: right, change: .Linked { link: .Secure, url: "https://good.test/" } })
+    assert b.pair() is .Some(p) && p.left.safety == .Open && p.right.safety == .Secure
+    // The next page of the left pane is a good one, but not there yet.
+    let _ = b.on(.PageChanged { page: left, change: .Linked { link: .Secure, url: "https://next.test/" } })
+    assert b.pair() is .Some(p) && p.left.host == "bad.test" && p.left.safety == .Local && p.right.safety == .Secure
+}

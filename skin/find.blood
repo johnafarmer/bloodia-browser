@@ -1,0 +1,89 @@
+/// Find in page: one line in a frame over the page's top right. The marks in the page itself are the engine's.
+namespace skin
+
+/// The search in the page that is showing.
+pub struct FindView {
+    pub field: ui.TextField
+    /// How many places there are, and which one the page stands on, from 1. `None` while nobody knows.
+    pub found: Option<(u64, u64)> = .None
+    /// The keyboard is in the field. Otherwise the page has it, and the text just stands there.
+    pub typing: bool = false
+}
+
+impl std.Eq for FindView {
+    fn eq(a: FindView, b: FindView) -> bool {
+        a.field.value == b.field.value && a.field.marked_line == b.field.marked_line && a.found == b.found && a.typing == b.typing
+            && a.field.selection.anchor == b.field.selection.anchor && a.field.selection.caret == b.field.selection.caret
+    }
+}
+
+const FIND_W: f32 = 404.0
+const FIND_H: f32 = 48.0
+const FIND_TEXT: f32 = 16.0
+/// From the panel's left to its text.
+const FIND_X: f32 = 43.0
+/// A narrower panel leaves the count out, and one narrower still the search icon, so that the text always has room.
+const FIND_COUNTS: f32 = 300.0
+const FIND_ICON: f32 = 232.0
+
+/// The panel's box over a page at `page`. A narrow page gets a narrower one.
+pub fn find_box(page: ui.Rect) -> ui.Rect {
+    if page.w < 450.0 { return ui.Rect.new(page.x + 16.0, page.y + 16.0, std.num.max(page.w - 32.0, 0.0), FIND_H) }
+    ui.Rect.new(page.right() - 31.0 - FIND_W, page.y + 16.0, FIND_W, FIND_H)
+}
+
+/// The field, for the app to give the keyboard to.
+pub fn find_field() -> ui.Id { ui.key("window").child("find").child("in").child("typed").child("in").child("field") }
+
+/// See `measure_typed`.
+pub fn measure_find(mut f: ui.TextField, sh: ui.Window) needs { ui.WindowHost } {
+    f.layout(sh.host_handle(), ui.FieldFont { size: FIND_TEXT, face: FACE }, ENDLESS)
+}
+
+fn find(mut v: ui.View<Act>, f: FindView, at: ui.Rect, look: Look) {
+    let p = look.p
+    let none = f.found is .Some((0, _))
+    if f.typing { v.key(.Escape, ui.Mods {}, .CloseFind) }
+    framed(mut v, "find", at, look) { mut v =>
+        let counts = at.w >= FIND_COUNTS
+        let from = if at.w >= FIND_ICON { FIND_X } else { 17.0 }
+        if at.w >= FIND_ICON { icon(mut v, "search", icons.SEARCH, ui.Rect.new(17.0, 16.0, 16.0, 16.0), if none && !counts { p.amber } else { p.second }) }
+        let said = if !counts { "" } else { match f.found {
+            .Some((0, _)) => "No match"
+            .Some((count, active)) if active > 0 => "$active of $count"
+            _ => ""
+        } }
+        let ink = Ink { color: if none { p.amber_text } else { p.second }, under: p.overlay, under_end: p.overlay }
+        let end = if said.is_empty() { at.w - 132.0 } else { words_before(mut v, "count", said, at.w - 132.0, at.h, ink) - 10.0 }
+        typed_find(mut v, f, ui.Rect.new(from, 0.0, end - from, at.h), look)
+        fill(mut v, "rule", ui.Rect.new(at.w - 118.0, 14.0, 1.0, 20.0), p.edge)
+        // The buttons lie on the panel's color, not the window's.
+        let on = Look { p: Palette { hover: p.pressed, ..p }, ..look }
+        let steps = !none && !f.field.value.is_empty()
+        icon_button(mut v, "previous", "Previous match", icons.UP, button_spot(at.w - 103.0, 9.0), 16.0, steps, on, .FindPrevious)
+        icon_button(mut v, "next", "Next match", icons.DOWN, button_spot(at.w - 71.0, 9.0), 16.0, steps, on, .FindNext)
+        icon_button(mut v, "close", "Close find", icons.CLOSE, button_spot(at.w - 39.0, 9.0), 16.0, true, on, .CloseFind)
+    }
+}
+
+priv fn typed_find(mut v: ui.View<Act>, f: FindView, at: ui.Rect, look: Look) {
+    if !(at.w > 0.0) { return }
+    let p = look.p
+    if !f.typing {
+        place(mut v, "typed", at, ui.StyleId.none()) { mut v =>
+            hit(mut v, "Find in page", at.w, at.h, look, false, .TakeFind)
+            words(mut v, "text", f.field.value, ui.Rect.new(0.0, 0.0, at.w, at.h), Ink { size: FIND_TEXT, color: p.bright, under: p.overlay, under_end: p.overlay })
+        }
+        return
+    }
+    let air = (at.h - FIND_TEXT * 1.25) / 2.0
+    let style = field_style(mut v, FIND_TEXT, ui.Insets { left: 0.0, top: air, right: 0.0, bottom: air }, f.field.value.is_empty(), look)
+    place(mut v, "typed", at, ui.StyleId.none()) { mut v =>
+        let spec = ui.FieldSpec { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style }
+        v.text_field("field", "Find in page", f.field, spec) { move change => .EditFind { edit: Edit { change: move change } } }
+        v.on_input() { move e =>
+            if e.kind is .Key { key: .Enter, .. } { .Send(if e.mods.shift { .FindPrevious } else { .FindNext }) } else { .Pass }
+        }
+        if look.focused { chosen(mut v, f.field, FIND_TEXT, ui.Rect.new(0.0, air, at.w, FIND_TEXT * 1.25), 0.0, look) }
+    }
+}

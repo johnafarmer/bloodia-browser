@@ -1,0 +1,350 @@
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index 208805e..20f2fd0 100644
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -194,8 +194,8 @@ enum {
+ @interface UiMetalAsyncState : NSObject {
+ @public
+     _Atomic uint32_t fail_bits;
+-    atomic_bool liquid_ready, liquid_wanted;
+-    id<MTLRenderPipelineState> liquid_pso;
++    atomic_bool liquid_ready, liquid_wanted, pool_ready, pool_wanted;
++    id<MTLRenderPipelineState> liquid_pso, pool_pso;
+     id<MTLTexture> liquid_empty;
+     void (*repaint)(void *);
+     void *repaint_ctx;
+@@ -407,7 +407,7 @@ struct UiMetal {
+     id<MTLDevice>              device;
+     id<MTLCommandQueue>        queue;
+     UiMetalPipelines           pipelines;
+-    bool                      liquid_started, liquid_ready;
++    bool                      liquid_started, liquid_ready, pool_started, pool_ready;
+     UiMaterialPipelines        materials;
+     // Frosted backdrops use a separable blur ping-pong at half-point resolution.
+     id<MTLTexture>             blur_tex_a;
+@@ -4870,31 +4870,44 @@ static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, siz
+ }
+
+ #define IMAGE_LIQUID 64u
++#define IMAGE_POOL 128u
++#define IMAGE_EFFECT (IMAGE_LIQUID | IMAGE_POOL)
+
+ // The compiler owns the device and completion state, never the window.
+-static void open_liquid(id<MTLDevice> device, UiMetalAsyncState *state) {
++static void open_effect(id<MTLDevice> device, UiMetalAsyncState *state, bool pool) {
++    static const char mirror[] = {
++#embed "pool.metal.inc"
++    };
+     static const char liquid[] = {
+ #embed "liquid.metal.inc"
+     };
+-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm width:1 height:1 mipmapped:NO];
+-    state->liquid_empty = [device newTextureWithDescriptor:td];
++    if (!pool) {
++        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm width:1 height:1 mipmapped:NO];
++        state->liquid_empty = [device newTextureWithDescriptor:td];
++    }
+     NSMutableData *src = [NSMutableData dataWithBytes:ui_shaders_msl length:sizeof(ui_shaders_msl) - 1];
+-    [src appendBytes:liquid length:sizeof(liquid)];
++    [src appendBytes:pool ? mirror : liquid length:pool ? sizeof(mirror) : sizeof(liquid)];
+     char diag[512] = {0};
+     UiMetalPipelines p = {0};
+     p.library = source_library(device, src.bytes, src.length, diag, sizeof(diag));
+-    if (p.library && build_pipeline_with(&p, PIPE_IMAGE, @"liquid_fs", diag, sizeof(diag))) {
+-        state->liquid_pso = p.state[PIPE_IMAGE];
+-    } else {
+-        fprintf(stderr, "ui metal liquid: %s\n", diag);
+-    }
+-    atomic_store(&state->liquid_ready, true);
++    if (!p.library || !build_pipeline_with(&p, PIPE_IMAGE, pool ? @"pool_fs" : @"liquid_fs", diag, sizeof(diag)))
++        fprintf(stderr, "ui metal %s: %s\n", pool ? "pool" : "liquid", diag);
++    if (pool) state->pool_pso = p.state[PIPE_IMAGE];
++    else state->liquid_pso = p.state[PIPE_IMAGE];
++    atomic_store(pool ? &state->pool_ready : &state->liquid_ready, true);
+     @synchronized (state) {
+-        if (state->liquid_pso && state->liquid_empty && state->repaint && atomic_load(&state->liquid_wanted))
++        if (p.state[PIPE_IMAGE] && (pool || state->liquid_empty) && state->repaint &&
++            atomic_load(pool ? &state->pool_wanted : &state->liquid_wanted))
+             state->repaint(state->repaint_ctx);
+     }
+ }
+
++static void start_effect(id<MTLDevice> device, UiMetalAsyncState *state, bool pool) {
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++        @autoreleasepool { open_effect(device, state, pool); }
++    });
++}
++
+ // No file or driver-cache prerequisite. A source edit made before regeneration, or
+ // a device that rejects the offline library, takes the same MSL path as live reload.
+ static bool open_ui_pipelines(UiMetal *m, char *diag, size_t cap) {
+@@ -4933,18 +4946,24 @@ static bool build_ui_pipelines(id<MTLDevice> dev, const char *src, size_t len,
+ static bool frame_pipelines(UiMetal *m, const UiLastFrame *f, bool frost, UiMetalPipelines *out) {
+     // A liquid alone must not trigger compilation of the ordinary image pipeline.
+     const ImageInst *images = m->slots[f->ri].images.items;
+-    bool image = false, liquid = false;
++    bool image = false, liquid = false, pool = false;
+     for (uint32_t i = 0; i < f->base_i_count + f->ov_i_count; i++) {
+-        if (images[i].flags & IMAGE_LIQUID) liquid = true;
++        if (images[i].flags & IMAGE_POOL) pool = true;
++        else if (images[i].flags & IMAGE_LIQUID) liquid = true;
+         else image = true;
+-        if (image && (liquid || m->liquid_ready)) break;
++        if (image && (liquid || m->liquid_ready) && (pool || m->pool_ready)) break;
+     }
+     if (!m->liquid_ready) {
+-        if (m->headless && liquid) open_liquid(m->device, m->async_state);
++        if (m->headless && liquid) open_effect(m->device, m->async_state, false);
+         // Announce demand before sampling readiness, once for the whole frame.
+         atomic_store(&m->async_state->liquid_wanted, liquid);
+         m->liquid_ready = atomic_load(&m->async_state->liquid_ready);
+     }
++    if (!m->pool_ready) {
++        if (m->headless && pool) open_effect(m->device, m->async_state, true);
++        atomic_store(&m->async_state->pool_wanted, pool);
++        m->pool_ready = atomic_load(&m->async_state->pool_ready);
++    }
+     const bool needed[PIPE_COUNT] = {
+         [PIPE_TRI] = f->base_t_count || f->ov_t_count,
+         [PIPE_GLYPH] = f->has_mono_glyphs,
+@@ -5372,6 +5391,8 @@ UiMetal *ui_metal_create(void *ca_metal_layer_or_null, uint32_t width_pt, uint32
+     atomic_init(&m->async_state->fail_bits, 0u);
+     atomic_init(&m->async_state->liquid_ready, false);
+     atomic_init(&m->async_state->liquid_wanted, false);
++    atomic_init(&m->async_state->pool_ready, false);
++    atomic_init(&m->async_state->pool_wanted, false);
+     char init_diag[512] = { 0 };
+     if (!open_ui_pipelines(m, init_diag, sizeof(init_diag))) {
+         fprintf(stderr, "ui metal PSO error: %s\n", init_diag[0] ? init_diag : "unknown");
+@@ -5466,15 +5487,16 @@ static void draw_images(UiMetal *m, id<MTLRenderPipelineState> image_pso, id<MTL
+     uint32_t end = first + count;
+     while (i < end) {
+         uint32_t img = insts[i].image;
+-        uint32_t liquid = insts[i].flags & IMAGE_LIQUID;
++        uint32_t kind = insts[i].flags & IMAGE_EFFECT;
++        bool pool = kind == IMAGE_POOL;
+         uint32_t j = i + 1;
+-        while (j < end && insts[j].image == img && (insts[j].flags & IMAGE_LIQUID) == liquid) j++;
++        while (j < end && insts[j].image == img && (insts[j].flags & IMAGE_EFFECT) == kind) j++;
+         uint32_t premul = 0u;
+         id<MTLTexture> tex = image_texture(m, img, &premul);
+-        if (liquid && !m->liquid_ready) { i = j; continue; }
+-        if (liquid && !img) tex = m->async_state->liquid_empty;
+-        id<MTLRenderPipelineState> pso = liquid ? m->async_state->liquid_pso : image_pso;
+-        if (tex && pso) {
++        if (kind && !(pool ? m->pool_ready : m->liquid_ready)) { i = j; continue; }
++        if (kind == IMAGE_LIQUID && !img) tex = m->async_state->liquid_empty;
++        id<MTLRenderPipelineState> pso = pool ? m->async_state->pool_pso : kind ? m->async_state->liquid_pso : image_pso;
++        if ((tex || pool) && pso) {
+             if (bound != pso) {
+                 [enc setRenderPipelineState:pso];
+                 bound = pso;
+@@ -5491,7 +5513,7 @@ static void draw_images(UiMetal *m, id<MTLRenderPipelineState> image_pso, id<MTL
+                 }
+             }
+             [enc setFragmentTexture:tex atIndex:0];
+-            uint32_t info = liquid ? (uint32_t)(clips_buf.length / sizeof(ClipRect)) : premul;
++            uint32_t info = kind ? (uint32_t)(clips_buf.length / sizeof(ClipRect)) : premul;
+             [enc setFragmentBytes:&info length:sizeof(info) atIndex:1];
+             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:j - i baseInstance:i];
+         }
+@@ -6748,11 +6770,11 @@ uint64_t ui_metal_render_frame(
+         }
+         if (!use_offscreen && !m->liquid_started) {
+             m->liquid_started = true;
+-            id<MTLDevice> device = m->device;
+-            UiMetalAsyncState *state = m->async_state;
+-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+-                @autoreleasepool { open_liquid(device, state); }
+-            });
++            start_effect(m->device, m->async_state, false);
++        }
++        if (!use_offscreen && !m->pool_started && atomic_load(&m->async_state->pool_wanted)) {
++            m->pool_started = true;
++            start_effect(m->device, m->async_state, true);
+         }
+         if (ov_drawable) m->overlay_dirty = has_overlay;
+         m->ring_ix = (ri + 1) % RING_COUNT;
+diff --git a/pkg/ui/mac/pool.metal.inc b/pkg/ui/mac/pool.metal.inc
+new file mode 100644
+index 0000000..7526ffc
+--- /dev/null
++++ b/pkg/ui/mac/pool.metal.inc
+@@ -0,0 +1,177 @@
++
++// A pool shares two headers, 32 balls and 96 pairs of heights and masks across
++// all its image rectangles. Distances are points, including in the reflection.
++static inline float pool_hash(float2 p) {
++    const auto v = as_type<uint2>(int2(floor(p)));
++    auto h = v.x*0x9e3779b9u + v.y*0x85ebca6bu;
++    h = (h ^ (h >> 16u))*0x7feb352du;
++    h = (h ^ (h >> 15u))*0x846ca68bu;
++    return float(h >> 8u)*(1.0f/16777216.0f);
++}
++
++static inline float pool_noise(float2 p) {
++    const auto i = floor(p);
++    const auto f = smoothstep(float2(0),float2(1),fract(p));
++    return mix(mix(pool_hash(i),pool_hash(i+float2(1,0)),f.x),
++               mix(pool_hash(i+float2(0,1)),pool_hash(i+float2(1)),f.x),f.y);
++}
++
++// Field strength, its gradient and the weighted radius. A soft cutoff at
++// five radii leaves no step when moving across a mask boundary.
++static inline float4 pool_field(device const ClipRect *clips, uint base, float2 size, float2 p) {
++    const auto bin = uint2(clamp(p*96.0f/size,float2(0),float2(95)));
++    const auto bits = uint2(clips[base+34u+bin.x].radii.xy) & uint2(clips[base+34u+bin.y].radii.zw);
++    auto mask = bits.x | (bits.y << 16u);
++    auto field = float4(0);
++    while (mask != 0u) {
++        const auto ball = clips[base+2u+ctz(mask)].rect;
++        mask &= mask-1u;
++        const auto d = p-ball.xy;
++        const auto rr = max(ball.w,1e-8f);
++        const auto d2 = dot(d,d)/rr;
++        const auto q = 1.0f/(d2+0.22f);
++        const auto k = q*q*(1.0f-smoothstep(9.0f,25.0f,d2));
++        field += float4(k,(-4.0f*k*q/rr)*d,k*ball.z);
++    }
++    return field;
++}
++
++static inline float pool_box(float x, float a, float b, float s) {
++    return smoothstep(a-s,a+s,x)*(1.0f-smoothstep(b-s,b+s,x));
++}
++
++static inline float3 pool_body(float4 field, float3 ground, float grain, float px) {
++    const auto inv = rsqrt(max(1.0f,field.x));
++    const auto z = sqrt(max(1.0f-inv,0.0004f));
++    const auto radius = field.w/max(field.x,1e-6f);
++    const auto n = normalize(float3(-field.yz*(0.3375f*radius*inv*inv*inv/z),1.0f));
++    const auto ray = reflect(float3(0,0,-1),n);
++    const auto sun = saturate(dot(n,normalize(float3(-0.4f,-0.75f,0.55f))));
++    const auto rim = max(0.0f,1.0f-n.z);
++    auto c = mix(float3(0.62f,0.018f,0.05f),float3(0.20f,0.003f,0.016f),smoothstep(0.0f,0.8f,z));
++    c *= (0.42f+0.85f*sun)*(0.93f+0.144f*sun+grain*0.17f);
++    c += float3(0.85f,0.05f,0.09f)*pow(rim,2.2f)*saturate(n.y*0.8f+0.35f)*0.8f;
++    // Broaden the soft lights on small drops so subpixel glints roll instead of blinking.
++    const auto s = max(0.05f,min(0.4f,1.8f*px/max(radius,0.1f)));
++    const auto key = pool_box(ray.x,-0.66f,-0.2f,s)*pool_box(-ray.y,0.4f,0.8f,s);
++    const auto fill = pool_box(ray.x,0.5f,0.66f,s)*pool_box(-ray.y,-0.1f,0.72f,max(0.12f,s));
++    const auto room = float3(1,0.95f,0.92f)*(key*1.15f+fill*0.3f)
++             + float3(0.35f,0.014f,0.035f)*smoothstep(-0.1f,0.9f,ray.y)+ground*0.10f;
++    return c+room*(0.3805f+0.8595f*pow(rim,5.0f));
++}
++
++static inline float3 pool_mirror(device const ClipRect *clips, uint base, float2 size, float2 p, float back, float slope,
++               float t, float stir, float3 room, float grain, float px) {
++    const auto dp = max(0.0f,p.y-back);
++    const auto depth = max(size.y-back,1.0f);
++    const auto q = saturate(dp/depth);
++    const auto x = p.x/size.x;
++    // Foreshortening compresses the ripples at the horizon. Suppress frequencies
++    // above the pixel grid there, keeping the far lip continuous.
++    const auto z = 1.0f/(q*1.5f+0.09f);
++    const auto m = float2((x-0.597f)*(3.0f+z*0.9f),z);
++    const auto a = pool_noise(m*float2(3.1f,1.1f)+t*float2(0.10f,0.16f))-0.5f;
++    const auto b = pool_noise(m*float2(7.3f,2.3f)-t*float2(0.17f,0.11f))-0.5f;
++    const auto ripple = (a*float2(1.1f,0.6f)+b*float2(0.55f,0.9f))*(0.24f+stir*2.2f)
++               / (1.0f+1.6f*px*z*z/depth);
++    const auto span = max(1.0f,min(size.x*0.040f,depth*0.74f));
++    const auto mapped = float2(x+ripple.x*0.034f*(0.4f+q)+slope*0.12f*q,
++                    back/size.y-dp*(back/size.y-0.2475f)/span*(1.0f+ripple.y*0.30f));
++    const auto f = pool_field(clips,base,size,mapped*size);
++    const auto blur = saturate(px*back/(span*max(f.w/max(f.x,1e-6f),0.1f)));
++    const auto body = smoothstep(0.55f-0.32f*blur,1.7f+1.6f*blur,f.x);
++    const auto face = saturate(f.z*rsqrt(max(dot(f.yz,f.yz),1e-12f)));
++    auto mirror = mix(room*float3(0.62f,0.10f,0.12f),float3(0.60f,0.018f,0.05f)*(0.75f+0.75f*face),body);
++    if (body > 0.0f) {
++        const auto glint = pool_body(f,room,0.0f,px*back/span);
++        mirror += glint*float3(0.21f,0.29f,0.31f)*body*(1.0f-blur);
++    }
++    const auto left = pool_box(mapped.x,0.07f,0.36f,0.05f)*pool_box(mapped.y,0.5025f,0.603f,0.024f);
++    const auto right = pool_box(mapped.x,0.80f,0.965f,0.03f)*pool_box(mapped.y,0.5475f,0.627f,0.021f);
++    const auto sky = pool_box(mapped.x,0.42f,0.71f,0.09f)*pool_box(mapped.y,0.6825f,0.711f,0.011f);
++    mirror += float3(1,0.93f,0.90f)*(left*0.95f+right*0.8f+sky*0.38f)*(1.0f-body*0.8f);
++    const auto deep = mix(float3(0.34f,0.007f,0.026f),float3(0.070f,0.0012f,0.008f),pow(q,0.55f));
++    auto c = deep*(0.98f+grain*0.09f)+mirror*mix(0.92f,0.16f,pow(q,0.42f))*0.86f;
++    const auto lip = dp/max(1.5f,size.x*0.0021f);
++    c = mix(c,float3(0.70f,0.022f,0.06f),exp(-lip)*(0.5f+0.25f*stir));
++    const auto shine = smoothstep(0.45f,0.95f,pool_noise(float2(x*7.0f-t*0.12f,2.0f)));
++    c += float3(1,0.86f,0.82f)*exp(-5.44f*(lip-1.0f)*(lip-1.0f))*(0.06f+(0.26f+stir*0.5f)*shine);
++    return c*(1.0f-0.28f*smoothstep(0.55f,1.0f,q)*(1.0f-left));
++}
++
++fragment float4 pool_fs(
++    ImageVOut in [[stage_in]], device const ImageInst *images [[buffer(0)]],
++    constant uint &slots [[buffer(1)]], device const ClipRect *clips [[buffer(2)]],
++    constant FrameUniforms &u [[buffer(3)]], constant float2 &target_px [[buffer(4)]]
++) {
++    device const ImageInst &im = images[in.iid];
++    float2 pos = frag_pt(in.pos,u.viewport_pt,target_px,u.scale);
++    float cov = 1.0f;
++    if ((im.flags & 32u) != 0u) {
++        cov = clip_coverage(clips[im.flags >> 16u],pos,0.5f/max(u.scale,1.0f));
++    } else if (clip_reject(im.clip,pos)) {
++        cov = 0.0f;
++    }
++    if (cov <= 0.0005f || !(im.uv.z >= 0 && im.uv.z+130 <= slots)) {
++        discard_fragment();
++        return float4(0);
++    }
++    const auto base = uint(im.uv.z);
++    const auto header = clips[base];
++    const auto size = header.rect.xy;
++    const auto stir = header.rect.w;
++    const auto p = pos-im.uv.xy;
++    const auto px = 1.0f/u.scale;
++    const auto x = p.x/size.x;
++    const auto ix = min(uint(x*95.0f),94u);
++    const auto s0 = clips[base+34u+ix].rect;
++    const auto s1 = clips[base+35u+ix].rect;
++    const auto room = clips[base+1u].rect;
++    const auto t = room.x;
++    const auto u0 = x*95.0f-float(ix);
++    const auto h = mix(s0.xy,s1.xy,smoothstep(0.0f,1.0f,u0))
++          + u0*(1.0f-u0)*mix(s0.zw,-s1.zw,u0);
++    const auto rise = 0.0065f*exp(-min(x,1.0f-x)/0.007f);
++    const auto waves = (0.0004f+stir*0.0016f)*sin(x*41.0f+t*1.5f)+(0.0003f+stir*0.0012f)*sin(x*83.0f-t*2.1f);
++    const auto back = header.rect.z-h.x-(rise+waves)*size.x;
++    const auto dp = p.y-back;
++    const auto scale = 150.0f/size.x;
++    const auto k = exp(clamp(dp*scale,-18.0f,7.0f));
++    auto f = pool_field(clips,base,size,p);
++    f += float4(k,0,k*scale,k*size.x*0.008f);
++    const auto width = max(1e-5f,px*length(f.yz));
++    const auto aa = smoothstep(-0.88f,0.88f,(f.x-1.0f)/width);
++    const auto wet = (h.y-h.x)/size.x;
++    if (aa == 0.0f && (wet <= 0.0008f || dp < -wet*size.x)) { discard_fragment(); }
++    const auto ground = header.radii.rgb;
++    const auto grain = pool_hash(in.pos.xy)-0.5f;
++    const auto ratio = smoothstep(0.35f,0.8f,k/max(f.x,1e-6f));
++    auto c = float3(0);
++    if (aa > 0.0f) {
++        if (ratio < 1.0f) { c = pool_body(f,room.yzw,grain,px)*(1.0f+0.07f*header.radii.w); }
++        if (ratio > 0.0f) {
++            const auto l = clips[base+34u+max(ix,1u)-1u].rect.x;
++            const auto r = clips[base+34u+min(ix+2u,95u)].rect.x;
++            const auto slope = mix(s1.x-l,r-s0.x,u0)*47.5f/size.x;
++            c = mix(c,pool_mirror(clips,base,size,p,back,slope,t,stir,room.yzw,grain,px),ratio);
++        }
++    }
++    auto alpha = aa;
++    auto ink = aa*saturate(c+grain/255.0f);
++    if (aa < 1.0f && wet > 0.0008f) {
++        const auto trail = pool_noise(float2(x*64.0f,3))*0.55f+pool_noise(float2(x*21.0f,9))*0.45f;
++        const auto v = saturate(1.0f+dp/(wet*size.x));
++        const auto cut = 0.03f+trail*0.10f;
++        const auto bead = (v-cut-0.07f)/0.035f;
++        const auto film = smoothstep(cut,cut+0.09f,v)*(0.20f+0.55f*v*v+0.09f*(trail-0.5f))*smoothstep(0.0008f,0.010f,wet)
++                 + 0.10f*exp(-bead*bead)*smoothstep(0.006f,0.02f,wet);
++        ink += float3(0.40f,0.008f,0.030f)*film*(1.0f-aa);
++        alpha += film*(1.0f-aa);
++    }
++    // Preserve the sRGB appearance of a translucent edge over the given
++    // ground, then const auto the window composite the premultiplied linear result.
++    const auto color = ink+(1.0f-alpha)*room.yzw;
++    const auto linear = float3(txb_srgb_decode(color.r),txb_srgb_decode(color.g),txb_srgb_decode(color.b));
++    const auto remain = pow(1.0f-alpha,2.4f);
++    return float4(max(linear-remain*ground,float3(0)),1.0f-remain)*(cov*float(im.tint.a));
++}

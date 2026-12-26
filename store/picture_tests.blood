@@ -1,0 +1,178 @@
+namespace store
+
+/// Copies the picture in `file`, which must work.
+fn import_picture(root: str, file: str) -> image.Image needs { std.sys.Fs } fails { std.NotFound } {
+    let w = PictureWork { root: root.clone(), file: .Some(file.clone()) }
+    w.run()
+    let .Some(p) = std.mem.take(mut w.picture) else { fail std.NotFound {} }
+    p
+}
+
+fn kept(root: str) -> str needs { std.sys.Fs } { if load_picture(root) is .Some(p) { "${p.w}x${p.h} ${corners(p)}" } else { "none" } }
+
+/// Whether anything in the folder is called other than `names`.
+fn names_in(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names = [e.name.clone() for e in std.sys.Fs.list(folder)?]
+    names.sort()
+    std.text.join(names, " ")
+}
+
+fn holds(bytes: [u8], word: str) -> bool {
+    let w = std.bytes.of_str(word)
+    for at in 0..bytes.len() { if at + w.len() <= bytes.len() && std.bytes.eq(bytes[at..at + w.len()], w) { return true } }
+    false
+}
+
+test "a picture is kept as Bloodia's own copy, with nothing else the file held" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/photos")?
+        let tiff: Vec<u8> = [0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]
+        tiff.push_bytes(std.bytes.of_str("SECRET PLACE"))
+        let file = tagged(image.jpeg_encode(quarters(48, 32), 95)?, tiff)
+        file.push_bytes(std.bytes.of_str("SECRET TAIL"))
+        std.sys.Fs.write("/photos/mine.jpg", file)?
+        assert !has_picture("/d") && kept("/d") == "none"
+
+        let shown = import_picture("/d", "/photos/mine.jpg")?
+        assert corners(shown) == "brwg"
+        assert has_picture("/d") && kept("/d") == "32x48 brwg"
+        let copy = std.sys.Fs.read("/d/state/picture")?
+        for word in ["SECRET", "Exif", "mine", "photos"] { assert !holds(copy, word) }
+        assert std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/d/state"))?.mode.to_u32() & 0o077 == 0
+
+        // Another one takes its place and leaves nothing of it.
+        std.sys.Fs.write("/photos/b.png", image.png_encode(quarters(20, 20))?)?
+        let _ = import_picture("/d", "/photos/b.png")?
+        assert kept("/d") == "20x20 rgbw"
+        assert names_in("/d/state")? == "picture"
+        assert std.sys.Fs.read("/photos/mine.jpg")? == file
+    }
+}
+
+test "see-through pixels stay so, and the colors nobody can see in them go" {
+    provide { std.sys.MemFs } {
+        let p = quarters(2, 2)
+        p.pixels[3] = 0
+        p.pixels[7] = 128
+        std.sys.Fs.write("/a.png", image.png_encode(p)?)?
+        let _ = import_picture("/d", "/a.png")?
+        let .Some(back) = load_picture("/d") else { assert false; return }
+        assert back.pixels.slice(0, 8) == [0, 0, 0, 0, 0, 255, 0, 128]
+    }
+}
+
+test "a file that cannot be used leaves the picture that was there" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.png", image.png_encode(quarters(20, 10))?)?
+        let _ = import_picture("/d", "/a.png")?
+        std.sys.Fs.write("/b.png", std.bytes.of_str("no picture"))?
+        std.sys.Fs.make_dir_all("/folder.png")?
+        for bad in ["/b.png", "/folder.png", "/missing.png", ""] {
+            let w = PictureWork { root: "/d", file: .Some(bad.clone()) }
+            w.run()
+            assert w.picture is .None && w.small is .None && !w.unsaved
+            assert kept("/d") == "20x10 rgbw"
+        }
+        assert names_in("/d/state")? == "picture"
+    }
+}
+
+test "a damaged, foreign, linked or oversized copy is no picture, and the next one replaces it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.png", image.png_encode(quarters(20, 10))?)?
+        let _ = import_picture("/d", "/a.png")?
+        let good = std.sys.Fs.read("/d/state/picture")?
+        let small = image.png_encode(quarters(4, 4))?
+        let bent = good.clone()
+        bent[good.len() / 2] ^= 1
+        let gif = seal_bytes("picture", image.gif_encode(quarters(4, 4))?)
+        let large = seal_bytes("picture", image.png_encode(quarters(3841, 4))?)
+        for bad in [bent, good.slice(0, good.len() - 1), [], small, seal_bytes("theme", small), gif, large, seal_bytes("picture", [])] {
+            std.sys.Fs.write("/d/state/picture", bad)?
+            assert has_picture("/d") && kept("/d") == "none"
+        }
+        std.sys.Fs.remove("/d/state/picture")?
+        std.sys.Fs.write("/elsewhere", good)?
+        std.sys.Fs.symlink("/elsewhere", "/d/state/picture")?
+        assert kept("/d") == "none"
+        let _ = import_picture("/d", "/a.png")?
+        assert kept("/d") == "20x10 rgbw"
+    }
+}
+
+test "a device and a file over the limit are refused at once, and a link to a picture is not" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-picture")?
+        defer dir.close_quiet()
+        let root = dir.join("root")?
+        std.sys.Fs.write(dir.join("a.png")?, image.png_encode(quarters(20, 10))?)?
+        std.sys.Fs.symlink("/dev/zero", dir.join("zero.png")?)?
+        std.sys.Fs.symlink(dir.join("a.png")?, dir.join("link.png")?)?
+        // Longer than the limit, with no bytes on the disk.
+        let long = std.sys.Fs.open(dir.join("long.png")?, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move long)
+        std.sys.Fs.truncate(long, MOST_PICTURE_FILE + 1)?
+        for bad in ["/dev/zero", "/dev/null", dir.join("zero.png")?, dir.join("long.png")?] {
+            let w = PictureWork { root: root.clone(), file: .Some(bad.clone()) }
+            w.run()
+            assert w.picture is .None && w.small is .None && !w.unsaved
+        }
+        assert !has_picture(root)
+        let _ = import_picture(root, dir.join("link.png")?)?
+        assert kept(root) == "20x10 rgbw"
+    }
+}
+
+layer SecondPicture: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/"))?
+        put_in_place("/d/picture", seal_bytes(KIND, [1]), .None)?
+    }
+    fn run() fails { std.sys.IoError } { put_in_place("/d/picture", seal_bytes(KIND, [2]), .None)? }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let file = std.sys.Fs.read("/d/picture")?
+        let .Some(body) = unseal_bytes(KIND, file) else { return false }
+        body.len() == 1 && (body[0] == 1 || body[0] == 2)
+    }
+}
+
+test "a power cut before or after any step leaves the new picture or the one before" {
+    provide { std.sim.SimDisk, std.sys.SimFs, SecondPicture } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.passed() && sweep.edges() >= 4
+    }
+}
+
+test "a copy that cannot be saved is told apart from a bad file, and leaves the one before" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.png", image.png_encode(quarters(20, 10))?)?
+        std.sys.Fs.write("/b.png", image.png_encode(quarters(8, 8))?)?
+        let _ = import_picture("/d", "/a.png")?
+        // A folder stands where the new copy is written.
+        std.sys.Fs.make_dir_all("/d/state/picture.new/x")?
+        let w = PictureWork { root: "/d", file: .Some("/b.png") }
+        w.run()
+        assert w.unsaved && w.picture is .None && w.small is .None
+        assert kept("/d") == "20x10 rgbw"
+        // A bad file is not saved either, but that is not why.
+        let bad = PictureWork { root: "/d", file: .Some("/missing.png") }
+        bad.run()
+        assert !bad.unsaved
+    }
+}
+
+test "a small one comes with the picture, new or kept, and keeps its shape" {
+    provide { std.sys.MemFs } {
+        for (w, h, small) in [(1200u32, 800u32, "460x307"), (460, 300, "460x300"), (20, 10, "20x10"), (2000, 1, "460x1"), (600, 3000, "460x2300")] {
+            std.sys.Fs.write("/a.png", image.png_encode(quarters(w, h))?)?
+            for file in [Option.Some("/a.png"), .None] {
+                let work = PictureWork { root: "/d", file: file.clone() }
+                work.run()
+                assert work.picture is .Some(p) && p.w == w && p.h == h
+                assert work.small is .Some(s) && "${s.w}x${s.h}" == small
+                if work.small is .Some(s) && h > 9 { assert corners(s) == "rgbw" }
+            }
+        }
+    }
+}

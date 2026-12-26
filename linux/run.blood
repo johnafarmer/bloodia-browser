@@ -18,14 +18,18 @@ pub extern service Callbacks {
     @c_symbol("bloodia_on_event") fn event() -> std.ffi.CFn<fn(u64, Option<std.ffi.CStr>, Option<std.ffi.CStr>) -> ()>
     @c_symbol("bloodia_on_reply") fn reply() -> std.ffi.CFn<fn(u64, Option<std.ffi.CStr>) -> ()>
     @c_symbol("bloodia_on_look") fn look_changed() -> std.ffi.CFn<fn(u64, i32, u32) -> ()>
+    @c_symbol("bloodia_on_picked") fn picked() -> std.ffi.CFn<fn(u64, i32, u32) -> ()>
     @c_symbol("bloodia_on_readable") fn readable() -> std.ffi.CFn<fn(u64, i32, u32) -> ()>
     @c_symbol("bloodia_on_dispatch") fn dispatch() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_key") fn key() -> std.ffi.CFn<fn(u64, u32, u32, u32, std.ffi.CStr) -> i32>
-    @c_symbol("bloodia_on_child_press") fn child_press() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodia_on_child_press") fn child_press() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("bloodia_watch_pages") fn watch_pages() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_ready") fn ready() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_turn") fn turn() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodia_on_frame") fn frame() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_save") fn save() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodia_on_work") fn work() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodia_on_worked") fn worked() -> std.ffi.CFn<fn(u64, i32, u32) -> ()>
     @c_symbol("bloodia_on_write") fn write() -> std.ffi.CFn<fn(u64) -> i32>
     @c_symbol("bloodia_on_retire") fn retire() -> std.ffi.CFn<fn(u64) -> ()>
 }
@@ -40,6 +44,9 @@ pub fn Refusal.code(r: Refusal) -> u32 {
 
 priv const START_PAGE: str = "https://example.com/"
 const FRAME_US: u64 = 16000
+/// How often a window on X11 looks for input while something moves. The driver reads the same connection, and what it leaves
+/// in the queue wakes nobody.
+priv const LOOK_US: u64 = 4000
 /// The driver may have queued events during presentation, with nothing left to read.
 priv const AFTER_PRESENT_US: u64 = 100000
 
@@ -66,6 +73,11 @@ struct App {
     news: Vec<(str, str)> = []
     /// Whether a turn is posted and has not run.
     waking: bool = false
+    /// Whether the next frame of a movement is posted and has not run. Whatever else wakes the app meanwhile must not post
+    /// another, or each would go on by itself and the engine would get no time of its own.
+    framing: bool = false
+    /// When that frame is due, on the window host's clock.
+    frame_at: u64 = 0
     /// Whether the engine reports focus and drawing of pages, on Wayland.
     watching: bool = false
     /// Counts placements, so that the engine can say which one it drew.
@@ -76,6 +88,9 @@ struct App {
     root: Option<str> = .None
     /// The engine's watch on the desktop's settings.
     look_watch: u64 = 0
+    /// The file picker that is open.
+    picker: Option<Picker> = .None
+    work: Option<Work> = .None
     /// When a turn is posted for `Browser.wake_at`.
     alarm: Option<u64> = .None
     /// The next key repeat, on the window host's monotonic clock.
@@ -103,8 +118,8 @@ fn open_app(address: u64) -> u64 needs { Live, std.sys.Env, std.sys.Random } fai
     browser.random = random()
     let root = data_folder()
     if root is .Some(r) {
-        browser.theme = store.load_theme(r)
-        browser.blood = store.load_blood(r)
+        browser.picture = if store.has_picture(r) { 1 } else { 0 }
+        browser.settings.restore(store.load_settings(r))
     }
     let ops = browser.start(url)
     let handle = std.hot.box_new<App>(App { table, display, browser: move browser, store: move kept, ops: move ops, root })
@@ -147,6 +162,8 @@ fn close_app(handle: u64) needs { Live } {
     table.set_questions(.None, 0)
     if !x11 { table.set_dispatch(.None, 0) }
     stop_look(handle)
+    let _ = put_picker_away(handle)
+    let _ = end_work(handle)
     for window in window_ids(handle) { close_window(handle, window) }
     save_rest(handle)
     std.hot.box_drop<App>(handle)
@@ -176,7 +193,7 @@ fn handle_events(handle: u64, move events: Vec<app.Event>) needs { Live } {
         let at: Option<u64> = if event.window() is .Some(id) { a.window_index(id) } else { .None }
         let asked = a.browser.take_ops()
         a.ops.append_move(move asked)
-        let ops = if at is .Some(w) { a.browser.on_event(mut a.windows[w].scene, event) } else { a.browser.on(event) }
+        let ops = if at is .Some(w) { a.browser.on_event(mut a.windows[w].scene, event, ui.WindowHost.now_ns()) } else { a.browser.on(event) }
         a.ops.append_move(move ops)
         std.hot.box_put<App>(handle, move a)
         flush(handle)
@@ -216,8 +233,8 @@ fn flush(handle: u64) needs { Live } {
 /// Whether the engine takes this in the middle of its own work. It only moves pages that are there and the keyboard.
 priv fn is_light(op: app.EngineOp) -> bool {
     match op {
-        .PlacePage { .. } | .CoverPage { .. } | .FocusPage { .. } | .FocusWindow { .. } => true
-        .MoveWindow { .. } | .Minimize { .. } | .Maximize { .. } => true
+        .PlacePage { .. } | .PlacePane { .. } | .CoverPage { .. } | .FocusPage { .. } | .FocusWindow { .. } => true
+        .MoveWindow { .. } | .Minimize { .. } | .Maximize { .. } | .FillScreen { .. } => true
         .Page { op: .Show { .. } } | .Page { op: .Hide { .. } } => true
         _ => false
     }
@@ -257,6 +274,7 @@ fn turn(handle: u64) needs { Live } {
     }
     let again = false
     let drew = false
+    let began = ui.WindowHost.now_ns()
     for window in window_ids(handle) {
         let drawn = draw_window(handle, window)
         if drawn is .Animates { again = true }
@@ -267,8 +285,34 @@ fn turn(handle: u64) needs { Live } {
     set_alarm(handle)
     if !is_x11(handle) { schedule_repeat(handle) }
     save_due(handle)
-    if again { let _ = table_of(handle).post_task(FRAME_US, Callbacks.turn(), handle) }
-    else if drew { let _ = table_of(handle).post_task(AFTER_PRESENT_US, Callbacks.turn(), handle) }
+    if again {
+        // No input is read during a frame. Without a graphics card that is long, so movement then rests as long.
+        let now = ui.WindowHost.now_ns()
+        let rest = std.num.max(FRAME_US * 1000, now - began)
+        let posted = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+            a.frame_at = now + rest
+            std.mem.replace(mut a.framing, true)
+        }
+        if !posted { post_frame(handle, rest) }
+    } else if drew { let _ = table_of(handle).post_task(AFTER_PRESENT_US, Callbacks.turn(), handle) }
+}
+
+/// The turn that a movement asked for, or that input asks for before it.
+fn frame(handle: u64) needs { Live } {
+    let found = false
+    for window in window_ids(handle) { if read_inputs(handle, window) || key_waits(handle, window) { found = true } }
+    let now = ui.WindowHost.now_ns()
+    let left = std.hot.with_box_mut<App, u64>(handle) { mut a =>
+        let left = if found { 0 } else { a.frame_at - std.num.min(now, a.frame_at) }
+        a.framing = left > 0
+        left
+    }
+    if left > 0 { post_frame(handle, left) } else { turn(handle) }
+}
+
+priv fn post_frame(handle: u64, left_ns: u64) needs { engine.Calls, Callbacks } {
+    let wait = left_ns / 1000 + 1
+    let _ = table_of(handle).post_task(if is_x11(handle) { std.num.min(wait, LOOK_US) } else { wait }, Callbacks.frame(), handle)
 }
 
 /// Sends a `Tick` when the browser waited for this moment.

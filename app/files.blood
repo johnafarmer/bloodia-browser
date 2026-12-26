@@ -1,0 +1,23 @@
+/// Files the person picks on this computer.
+namespace app
+
+/// Has the person pick a file, unless they are at it already in some window. Call it only for what the person did.
+fn Browser.ask_file(mut b: Browser, window: WindowId, kind: FileKind) {
+    if b.asking.is_some() || b.quitting || b.screen(window).is_none() { return }
+    b.asking = .Some((window, kind))
+    b.out.push(.AskFile { window, kind })
+}
+
+/// An answer nobody waits for is left alone.
+fn Browser.file_picked(mut b: Browser, window: WindowId, kind: FileKind, path: Option<str>) {
+    if b.asking != .Some((window, kind)) { return }
+    b.asking = .None
+    let .Some(file) = path else { return }
+    match kind {
+        .Image => {
+            b.pictures.picked = .Some((window, file.clone()))
+            b.next_picture()
+        }
+        .Folder => {}
+    }
+}

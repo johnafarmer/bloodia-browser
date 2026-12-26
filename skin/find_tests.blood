@@ -1,0 +1,26 @@
+namespace skin
+
+test "the search sits at the page's top right, and a narrow page has a narrower one" {
+    assert find_box(ui.Rect.new(281.0, 0.0, 1159.0, 960.0)) == ui.Rect.new(1005.0, 16.0, 404.0, 48.0)
+    assert find_box(ui.Rect.new(281.0, 36.0, 440.0, 600.0)) == ui.Rect.new(297.0, 52.0, 408.0, 48.0)
+    assert find_box(ui.Rect.new(5.0, 0.0, 20.0, 600.0)).w == 0.0
+}
+
+test "the search covers its own box of the page and nothing on a new tab page" {
+    let d = desk(.Linux, .Page)
+    d.win.find = .Some(FindView { field: ui.TextField {}, typing: true })
+    assert covers(d.win, 1000.0, 700.0) == [find_box(page_area(.Linux, 1000.0, 700.0, 280.0))]
+    d.win.body = .NewTab(NewTabView { recent: [] })
+    assert covers(d.win, 1000.0, 700.0).is_empty()
+}
+
+test "with no match only closing is left to press" {
+    let d = desk(.Mac, .Page)
+    let field = ui.TextField {}
+    field.set("moonlight")
+    d.win.find = .Some(FindView { field: move field, found: .Some((0, 0)), typing: true })
+    let w = open(d)
+    let at = find_box(page_area(.Mac, 1000.0, 700.0, 280.0))
+    for x in [88.0f32, 56.0, 24.0] { click(mut w, mut d, at.right() - x, at.y + 24.0) }
+    assert d.did == [Act.CloseFind]
+}

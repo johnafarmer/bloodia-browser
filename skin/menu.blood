@@ -5,29 +5,6 @@ const MENU_ROW: f32 = 32.0
 const MENU_LINE: f32 = 9.0
 const MENU_PAD: f32 = 5.0
 
-@derive(Copy, Eq, Show)
-pub enum Theme { Dark, Light, System }
-
-/// The blood slider's id in `theme_menu`.
-pub const BLOOD_SLIDER: u64 = 4
-
-/// The gear's menu, under the gear: the themes and the blood slider. `theme_of` reads what is picked in it.
-pub fn theme_menu(frame: Frame, side: f32, chosen: Theme, blood: u8) -> MenuView {
-    let w: f32 = 200.0
-    let items: Vec<MenuItem> = []
-    for (theme, label) in [(Theme.Dark, "Blood dark"), (Theme.Light, "Blood light"), (Theme.System, "Match system")] {
-        items.push(.Entry { id: theme_id(theme), label: label.clone(), keys: "", enabled: true, checked: theme == chosen })
-    }
-    items.push(.Line)
-    items.push(.Slider { id: BLOOD_SLIDER, label: "Blood", value: blood })
-    MenuView { kind: .Profile, x: side - 9.0 - w, y: parts(frame, side, 0).profile + 40.0, w, items }
-}
-
-priv fn theme_id(theme: Theme) -> u64 { match theme { .Dark => 1, .Light => 2, .System => 3 } }
-
-/// The theme behind an entry of `theme_menu`.
-pub fn theme_of(id: u64) -> Option<Theme> { match id { 1 => .Some(.Dark), 2 => .Some(.Light), 3 => .Some(.System), _ => .None } }
-
 /// The box a menu gets in the window. A page under it is covered there.
 pub fn menu_box(m: MenuView, w: f32, h: f32) -> ui.Rect {
     let tall = MENU_PAD * 2.0
@@ -36,7 +13,7 @@ pub fn menu_box(m: MenuView, w: f32, h: f32) -> ui.Rect {
 }
 
 priv fn MenuItem.height(item: MenuItem) -> f32 {
-    match item { .Entry { .. } => MENU_ROW, .Slider { .. } => MENU_SLIDER, .Line => MENU_LINE }
+    match item { .Entry { .. } => MENU_ROW, .Line => MENU_LINE }
 }
 
 fn menu(mut v: ui.View<Act>, m: MenuView, hots: Vec<Hot>, look: Look) {
@@ -49,37 +26,29 @@ fn menu(mut v: ui.View<Act>, m: MenuView, hots: Vec<Hot>, look: Look) {
         hot(mut v, hots)
         place(mut v, "away", ui.Rect.new(0.0, 0.0, look.w, look.h), ui.StyleId.none()) { mut _v => }
         closes_outside(mut v, at, .CloseMenu)
-        let panel = v.style(ui.Style {
-            bg: .Some(p.overlay), border_w: 1.0, border: .Some(p.frame)
-            shadow_blur: 24.0, shadow_dy: 12.0, shadow_alpha: 0.5
-        })
-        place(mut v, "panel", at, panel) { mut v =>
-            if m.kind == .Profile {
-                let inner = v.style(ui.Style { border_w: 1.0, border: .Some(p.line) })
-                place(mut v, "inner", ui.Rect.new(3.0, 3.0, at.w - 6.0, at.h - 6.0), inner) { mut _v => }
-            }
-            let y = MENU_PAD
-            for i in 0..m.items.len() {
-                let tall = m.items[i].height()
-                let spot = ui.Rect.new(MENU_PAD, y, at.w - MENU_PAD * 2.0, tall)
-                match m.items[i] {
-                    .Line => fill(mut v, "line-$i", ui.Rect.new(MENU_PAD + 9.0, y + 4.0, at.w - (MENU_PAD + 9.0) * 2.0, 1.0), p.line)
-                    .Slider { id, label, value } => slider(mut v, id, label, value, m.active == .Some(id), spot, look)
-                    .Entry { id, label, keys, enabled, checked } => {
-                        let active = enabled && m.active is .Some(a) && a == id
-                        menu_row(mut v, id, label, keys, enabled, checked, active, spot, look)
-                    }
-                }
-                y += tall
+        if m.kind == .Profile { framed(mut v, "panel", at, look) { mut v => entries(mut v, m, at.w, look) } }
+        else {
+            let panel = v.style(ui.Style {
+                bg: .Some(p.overlay), border_w: 1.0, border: .Some(p.frame), shadow_blur: 24.0, shadow_dy: 12.0, shadow_alpha: 0.5
+            })
+            place(mut v, "panel", at, panel) { mut v => entries(mut v, m, at.w, look) }
+        }
+    }
+}
+
+priv fn entries(mut v: ui.View<Act>, m: MenuView, w: f32, look: Look) {
+    let y = MENU_PAD
+    for i in 0..m.items.len() {
+        let tall = m.items[i].height()
+        let spot = ui.Rect.new(MENU_PAD, y, w - MENU_PAD * 2.0, tall)
+        match m.items[i] {
+            .Line => fill(mut v, "line-$i", ui.Rect.new(MENU_PAD + 9.0, y + 4.0, w - (MENU_PAD + 9.0) * 2.0, 1.0), look.p.line)
+            .Entry { id, label, keys, enabled, checked } => {
+                let active = enabled && m.active is .Some(a) && a == id
+                menu_row(mut v, id, label, keys, enabled, checked, active, spot, look)
             }
         }
-        if m.kind == .Profile {
-            for i in 0..4 {
-                let x = if i % 2 == 0 { at.x + 0.5 } else { at.right() - 0.5 }
-                let y = if i < 2 { at.y + 0.5 } else { at.bottom() - 0.5 }
-                diamond(mut v, "corner-$i", x, y, 7.0, p.trim, p.overlay)
-            }
-        }
+        y += tall
     }
 }
 

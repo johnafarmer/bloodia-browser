@@ -1,0 +1,19 @@
+/// The four settings that each had a file of its own, taken over by `state/settings` until its first change writes them all
+/// there. The files stay, for an older build. **Remove this file, its tests and its one call in `settings.blood` once every
+/// profile has been started with `state/settings`.**
+namespace store
+
+/// Each file's name, which is its kind too, and the setting it is now.
+priv const BEFORE: [(str, str); 4] = [("theme", "theme"), ("blood", "blood"), ("engine", "engine"), ("launch", "start")]
+
+/// What those files hold, as `Settings.restore` reads it, or "" once a `settings` file has been there.
+fn settings_before(root: str) -> str needs { std.sys.Fs } {
+    let folder = state_folder(root)
+    for name in ["settings.damaged", "settings.previous.damaged"] { if std.sys.Fs.exists(std.path.join(folder, name)) ?? true { return "" } }
+    let found: Vec<(str, str)> = []
+    for (file, id) in BEFORE {
+        let slot = Slot { path: std.path.join(folder, file), kind: file.clone() }
+        if slot.load<str>({ body => if app.is_setting(id, body) { .Some(body.clone()) } else { .None } }).value is .Some(value) { found.push((id.clone(), value.clone())) }
+    }
+    if found.is_empty() { "" } else { app.settings_of(found) }
+}

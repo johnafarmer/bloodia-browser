@@ -1,0 +1,67 @@
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index f379ec6..577d0dc 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -1976,7 +1976,29 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
+ - (void)onDisplayLink:(id)link;
+ @end
+ 
+-@implementation UiWinDelegate
++// macOS holds back keys and clicks until the next tick of a link that runs on the main thread, up to a whole refresh.
++static NSRunLoop *link_loop(void) {
++    static NSRunLoop *loop;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        dispatch_semaphore_t ready = dispatch_semaphore_create(0);
++        NSThread *thread = [[NSThread alloc] initWithBlock:^{
++            loop = NSRunLoop.currentRunLoop;
++            [loop addPort:[NSMachPort port] forMode:NSDefaultRunLoopMode];
++            dispatch_semaphore_signal(ready);
++            while (true) @autoreleasepool { [loop runMode:NSDefaultRunLoopMode beforeDate:NSDate.distantFuture]; }
++        }];
++        thread.name = @"display link";
++        thread.qualityOfService = NSQualityOfServiceUserInteractive;
++        [thread start];
++        dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
++    });
++    return loop;
++}
++
++@implementation UiWinDelegate {
++    atomic_bool _ticking;
++}
+ - (void)windowDidFailToEnterFullScreen:(NSWindow *)window {
+     notify_fullscreen_transition_failed(
+         self.shellHandle, window, @UI_MAC_WINDOW_DID_FAIL_TO_ENTER_FULLSCREEN_NOTIFICATION
+@@ -2052,6 +2074,13 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
+     }
+     if (resync) sync_close_menu_for_key_window(win);
+ }
++- (void)linkFired:(id)link {
++    if (atomic_exchange(&_ticking, true)) return;
++    dispatch_async(dispatch_get_main_queue(), ^{
++        atomic_store(&self->_ticking, false);
++        [self onDisplayLink:link];
++    });
++}
+ - (void)onDisplayLink:(id)link {
+     BORROW_SHELL(s, self.shellHandle);
+     if (!s || !s->link_running) return;
+@@ -2529,7 +2558,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+ 
+         if (@available(macOS 14.0, *)) {
+             if ([win respondsToSelector:@selector(displayLinkWithTarget:selector:)]) {
+-                CADisplayLink *dl = [win displayLinkWithTarget:del selector:@selector(onDisplayLink:)];
++                CADisplayLink *dl = [win displayLinkWithTarget:del selector:@selector(linkFired:)];
+                 if (dl) {
+                     dl.paused = YES;
+                     // 120 Hz on a ProMotion display: 80 as the floor keeps a slow frame from settling the
+@@ -2537,7 +2566,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+                     if ([dl respondsToSelector:@selector(setPreferredFrameRateRange:)]) {
+                         dl.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
+                     }
+-                    [dl addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
++                    [dl addToRunLoop:link_loop() forMode:NSRunLoopCommonModes];
+                     s->display_link = dl;
+                 }
+             }

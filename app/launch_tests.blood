@@ -1,0 +1,73 @@
+/// The three ways to start, from a session with two windows, a pin and a chosen tab in each.
+namespace app
+
+priv fn saved() -> SavedSession {
+    let b = browsing(3)
+    let _ = b.act_on(.PickTab { id: b.tab_at(0).n })
+    let _ = b.do(.TogglePin)
+    let _ = b.act_on(.PickTab { id: b.tab_at(1).n })
+    let _ = b.do(.NewWindow)
+    let _ = b.on(.Message { window: b.window(1), msg: .Go { address: "https://9.test/" } })
+    b.model.to_saved()
+}
+
+priv fn way(launch: Launch) -> str { match launch { .Last => "last", .Asleep => "asleep", .Fresh => "fresh" } }
+
+priv fn started(launch: Launch) -> (Browser, str) {
+    let b = Browser.new(Model.from_saved(saved(), 9))
+    b.settings.put("start", way(launch), ALL_PROFILES)
+    let ops = brief(b.start(""))
+    for i in 0..b.model.windows.len() {
+        let more = brief(b.on(.WindowReady { window: b.window(i), width: 800.0, height: 600.0 }))
+        ops.push(", $more")
+    }
+    (b, ops)
+}
+
+test "the windows of last time come back, each on the page it showed" {
+    let (b, ops) = started(.Last)
+    assert b.model.windows.len() == 2 && ops.split("open ").len() == 3
+    assert b.model.tab(b.model.selected(b.window(0)) ?? TabId { n: 0 }) is .Some(t) && t.address() == "https://2.test/"
+}
+
+test "they come back with no page loaded, and a tab loads when it is picked" {
+    let (b, ops) = started(.Asleep)
+    assert b.model.windows.len() == 2 && !ops.contains("open ")
+    for i in 0..2 { assert b.view(b.window(i)).body is .NewTab(_) }
+    assert b.count() == 4
+    assert b.act_on(.PickTab { id: b.tab_at(1).n }).contains("open ")
+    // The next such start uses the new tab page that is there.
+    let again = Model.from_saved(b.model.to_saved(), 9)
+    again.sleep_for_start(9)
+    assert again.windows[0].lists[0].tabs.len() == 4
+}
+
+test "a fresh start is one window with the pins and a new tab, and what was open can be reopened" {
+    let (b, ops) = started(.Fresh)
+    assert b.model.windows.len() == 1 && !ops.contains("open ") && !ops.contains("close")
+    assert b.count() == 2 && b.model.windows[0].lists[0].tabs[0].pinned
+    assert b.view(b.window(0)).body is .NewTab(_)
+    let _ = b.do(.ReopenClosedTab)
+    let _ = b.do(.ReopenClosedTab)
+    assert b.model.windows.len() == 3
+}
+
+test "an address given at the start opens in every way of starting" {
+    for launch in [Launch.Last, .Asleep, .Fresh] {
+        let b = Browser.new(Model.from_saved(saved(), 9))
+        b.settings.put("start", way(launch), ALL_PROFILES)
+        let _ = b.start("https://7.test/")
+        assert b.model.tab(b.model.selected(b.window(0)) ?? TabId { n: 0 }) is .Some(t) && t.asked == "https://7.test/"
+    }
+}
+
+test "a row in General chooses the way to start, and it is written down once" {
+    let d = linux_desk(1)
+    let _ = d.press(.Char { ch: ',' }, COMMAND)
+    let at = d.browser.settings_shape(0)
+    let (x, y) = (at.area.x + at.groups[0].at.x + 60.0, at.area.y + at.groups[0].at.y + 66.0 * 1.5)
+    assert d.click(x, y) == "keep start=asleep"
+    assert d.click(x, y) == ""
+    let _ = d.press(.Tab, NONE)
+    assert d.press(.Enter, NONE) == "keep start=fresh"
+}

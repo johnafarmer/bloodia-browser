@@ -24,6 +24,8 @@ const GROUP_FOOT: f32 = 5.0
 const INDENT: f32 = 16.0
 /// The strip that holds New tab at the window's foot once the list scrolls.
 const STAY_H: f32 = 48.0
+/// How far down in it the row is.
+const STAY_TOP: f32 = 7.0
 
 /// The engraving's own size, and the point of it that sits at the foot of the sidebar's edge.
 const PLATE_W: f32 = 1586.0
@@ -137,7 +139,7 @@ pub fn list_shape(rows: [Row]) -> ListShape {
     let y: f32 = 0.0
     let header: Option<u64> = .None
     for i in 0..rows.len() {
-        let inside = rows[i] is .Tab(t) && t.in_group
+        let inside = rows[i].in_group()
         if !inside && header is .Some(g) {
             folds[g] = y - tops[g] - ROW_H - ROW_GAP
             y += GROUP_FOOT
@@ -186,7 +188,7 @@ pub fn scroll_to_row(frame: Frame, h: f32, side: f32, v: SidebarView, i: u64) ->
 
 /// Row `i`, or the header of the folded group it is in.
 fn seen_row(rows: [Row], i: u64) -> u64 {
-    if !(rows[i] is .Tab(t) && t.in_group) { return i }
+    if !rows[i].in_group() { return i }
     let k = i
     while k > 0 {
         k -= 1
@@ -221,7 +223,7 @@ pub fn row_at(frame: Frame, side: f32, v: SidebarView, y: f32) -> u64 {
     for i in 0..v.rows.len() {
         match v.rows[i] {
             .Group(g) => folded = g.folded
-            .Tab(t) => { if t.in_group && folded { continue } }
+            row => { if row.in_group() && folded { continue } }
         }
         if at < shape.tops[i] - hidden_above(v.rows, shape, i) + (ROW_H + ROW_GAP) / 2.0 { return i }
     }

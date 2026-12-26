@@ -22,6 +22,8 @@ struct App {
     icons_asked: u64 = 0
     /// Profiles of this run whose downloads are refused. `main` did the older ones.
     refused: Vec<str> = []
+    /// The box of the work under way, or 0.
+    work: u64 = 0
     busy: bool = false
     again: bool = false
 }
@@ -55,8 +57,8 @@ fn start() -> u64 needs { Live, std.sys.Env, std.sys.Random } {
     browser.random = random()
     let root = std.sys.Env.var("ARDIA_DATA_DIR")
     if root is .Some(folder) {
-        browser.theme = store.load_theme(folder)
-        browser.blood = store.load_blood(folder)
+        browser.picture = if store.has_picture(folder) { 1 } else { 0 }
+        browser.settings.restore(store.load_settings(folder))
     }
     let ops = browser.on(look_of(Mac.look()))
     ops.append_move(browser.start(url))
@@ -77,6 +79,7 @@ priv fn random() -> u64 needs { std.sys.Random } {
 }
 
 fn stop(handle: u64) needs { Live } {
+    let _ = end_work(handle)
     let a = std.hot.box_into_inner<App>(handle)
     if a.store is .Some(_) { a.save_all() }
     for w in mut a.windows { w.window.close() }
@@ -151,6 +154,7 @@ priv fn hear(handle: u64) needs { Live } {
             if address is .Some(found) { tell(handle, .IconFetched { address: found, file: bytes.view_of().to_vec() }) }
             continue
         }
+        if notice.kind == WORKED { picture_done(handle); continue }
         if notice.kind == QUIT_ASKED {
             let window = std.hot.with_box<App, Option<app.WindowId>>(handle) { a => if a.windows.is_empty() { .None } else { .Some(a.windows[0].id) } }
             if window is .Some(id) { tell(handle, .Message { window: id, msg: .Do { command: .Quit } }) } else { Mac.quit() }
@@ -168,7 +172,7 @@ fn tell(handle: u64, event: app.Event) needs { Live } {
         let asked = a.browser.take_ops()
         a.ops.append_move(move asked)
         let at: Option<u64> = if event.window() is .Some(id) { a.window_index(id) } else { .None }
-        let ops = if at is .Some(w) { a.browser.on_event(mut a.windows[w].scene, event) } else { a.browser.on(event) }
+        let ops = if at is .Some(w) { a.browser.on_event(mut a.windows[w].scene, event, ui.WindowHost.now_ns()) } else { a.browser.on(event) }
         a.ops.append_move(move ops)
     }
     send(handle)
@@ -239,7 +243,7 @@ priv fn Win.draw(mut w: Win, mut b: app.Browser, exposed: bool) needs { ui.Windo
     let window = w.id
     for (address, file) in b.missing_pictures(window) { b.set_picture(window, address, skin.pictures.site_icon(mut w.window, file.view_of())) }
     for image in b.take_unused_pictures(window) { w.window.release_image(image) }
-    b.prepare(window, mut w.scene)
+    b.prepare(window, mut w.scene, ui.WindowHost.now_ns())
     b.measure(window, w.window)
     let art = w.art
     let now = Option.Some(b.view(window))
@@ -279,6 +283,10 @@ priv fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
     match op {
         .Page { op: page } => carry_out_page(handle, page)
         .PlacePage { window, frame } => Mac.place(window.n, frame.x, frame.y, frame.width, frame.height)
+        .PlacePane { page, frame } => {
+            let f = frame ?? app.PageFrame { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+            Mac.place_pane(page.n, f.x, f.y, f.width, f.height)
+        }
         .CoverPage { window, areas } => {
             let boxes: Vec<f32> = []
             for box in areas { for side in [box.x, box.y, box.width, box.height] { boxes.push(side) } }
@@ -290,6 +298,8 @@ priv fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         .Forward { page } => Mac.forward(page.n)
         .Reload { page, fresh } => Mac.reload(page.n, fresh)
         .Stop { page } => Mac.stop(page.n)
+        .Find { page, text, forward } => Mac.find(page.n, std.bytes.of_str(text).view_of(), forward)
+        .StopFinding { page } => Mac.stop_finding(page.n)
         .AskToClose { page } => Mac.ask_to_close(page.n)
         .FetchIcon { profile, address } => {
             let number = std.hot.with_box_mut<App, u64>(handle) { mut a =>
@@ -300,16 +310,16 @@ priv fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
             Mac.stored_icon(number, std.bytes.of_str(profile.engine_name()).view_of(), std.bytes.of_str(address).view_of())
         }
         .RefuseOffer { adopt } => Mac.refuse(offer_number(adopt))
-        .KeepTheme { theme } => {
+        .AskFile { window, kind } => Mac.ask_file(window.n, kind == .Folder)
+        .UsePicture { file } => use_picture(handle, file)
+        .KeepSettings { body } => {
             let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return }
-            store.keep_theme(root, theme) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodia: could not keep the theme") }
-        }
-        .KeepBlood { blood } => {
-            let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return }
-            store.keep_blood(root, blood) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodia: could not keep the amount of blood") }
+            store.keep_settings(root, body) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodia: could not keep the settings") }
         }
         // The system's own title bar does these.
         .MoveWindow { .. } | .Minimize { .. } | .Maximize { .. } => {}
+        .FillScreen { window, on } => Mac.fill_screen(window.n, on)
+        .LeaveFullScreen { page } => Mac.leave_full_screen(page.n)
         .Quit => Mac.quit()
     }
 }
@@ -355,7 +365,7 @@ priv fn open_window(handle: u64, id: app.WindowId) needs { Live } {
     std.hot.with_box_mut<App, ()>(handle) { mut a =>
         a.windows.push(Win { id, window: move window, art, scene: ui.Scene.new<skin.Act>(width, height) })
         if a.window_index(id) is .Some(w) {
-            let ops = a.browser.on_event(mut a.windows[w].scene, .WindowReady { window: id, width, height })
+            let ops = a.browser.on_event(mut a.windows[w].scene, .WindowReady { window: id, width, height }, ui.WindowHost.now_ns())
             a.ops.append_move(move ops)
         }
     }

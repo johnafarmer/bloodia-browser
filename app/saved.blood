@@ -43,12 +43,14 @@ pub struct SavedTab {
     pub group: Option<u64>
     pub muted: bool
     pub used: u64
+    /// The next tab is this one's right half, and this one has so much of the room. See `Half.share`.
+    pub split: Option<u64>
 }
 
 /// Web pages and Bloodia's own pages. Files, data, scripts and the engine's own pages never come back by themselves.
 fn can_restore(address: str) -> bool {
     if address.len() > MAX_SAVED_ADDRESS { return false }
-    if is_web(address) { return true }
+    if is_web(address) || address == SETTINGS { return true }
     if !is_own_page(address) { return false }
     for i in 0..address.len() {
         let c = address.byte(i)
@@ -67,7 +69,7 @@ fn Tab.to_saved(t: Tab, groups: Vec<Group>) -> Option<SavedTab> {
     .Some(SavedTab {
         address, title: clip(t.title, MAX_TITLE), icon: saved_icon(t.icon), pinned: t.pinned
         home: if can_restore(t.home) { t.home.clone() } else { "" }
-        group: groups.find_index { g => t.group == .Some(g.id) }, muted: t.muted, used: t.last_used
+        group: groups.find_index { g => t.group == .Some(g.id) }, muted: t.muted, used: t.last_used, split: .None
     })
 }
 
@@ -88,9 +90,14 @@ pub fn Model.to_saved(m: Model) -> SavedSession {
         for l in w.lists {
             let selected: u64 = 0
             let tabs: Vec<SavedTab> = []
+            let left: Option<TabId> = .None
             for t in l.tabs {
                 if l.selected == .Some(t.id) { selected = tabs.len() }
-                if t.to_saved(l.groups) is .Some(tab) { tabs.push(move tab) }
+                let .Some(tab) = t.to_saved(l.groups) else { continue }
+                // A half that would not come back leaves the other a tab of its own.
+                if t.split is .Some(h) { if h.right && left == .Some(h.other) { tabs[tabs.len() - 1].split = .Some(h.share) } }
+                left = .Some(t.id)
+                tabs.push(move tab)
             }
             let groups = [SavedGroup { name: g.name.clone(), folded: g.folded } for g in l.groups]
             if !tabs.is_empty() { lists.push(SavedList { profile: l.profile.to_hex(), selected, groups, tabs }) }
@@ -171,9 +178,17 @@ fn Model.restore_list(mut m: Model, saved: SavedList, profile: ProfileId, mut ro
         let id = GroupId { n: m.mint() }
         list.groups.push(Group { id, name: clip(saved.groups[i].name, MAX_NAME), folded: saved.groups[i].folded })
     }
+    let left: Option<u64> = .None
     for i in 0..saved.tabs.len() {
-        let .Some(tab) = m.restore_tab(saved.tabs[i], list.groups, mut room, now) else { continue }
+        let .Some(tab) = m.restore_tab(saved.tabs[i], list.groups, mut room, now) else { left = .None; continue }
         if i == saved.selected { list.selected = .Some(tab.id) }
+        let n = list.tabs.len()
+        if left is .Some(share) && n > 0 {
+            list.tabs[n - 1].split = .Some(Half { other: tab.id, share })
+            tab.split = .Some(Half { other: list.tabs[n - 1].id, right: true, share })
+        }
+        // A right half is no other tab's left one, and neither is a pin.
+        left = if saved.tabs[i].split is .Some(share) && tab.split.is_none() && !tab.pinned { .Some(fair(share)) } else { .None }
         list.tabs.push(move tab)
     }
     list.tidy()

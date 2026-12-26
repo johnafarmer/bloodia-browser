@@ -20,6 +20,9 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
 @property BloodiaGlass *glass;
 @property(nonatomic) NSRect area;
 @property bool closing;
+// Whether the window should fill the whole screen. macOS takes one change at a time.
+@property bool fills;
+@property bool changing;
 // Runs with the screen's frames while a page is held.
 @property CADisplayLink *holding;
 @property CFTimeInterval heldSince;
@@ -32,9 +35,8 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
 
 @implementation BloodiaGlass
 - (NSView *)hitTest:(NSPoint)point {
-    NSView *page = self.owner.shown.tab.view;
-    NSPoint inside = [self.owner.canvas convertPoint:point fromView:self.superview];
-    if (!page.superview || ![self.owner pageTakes:inside]) return nil;
+    NSView *page = [self.owner pageAt:[self.owner.canvas convertPoint:point fromView:self.superview]].tab.view;
+    if (!page.superview) return nil;
     return [page hitTest:[page.superview convertPoint:point fromView:self.superview]];
 }
 @end
@@ -43,6 +45,8 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
 - (instancetype)initWithHost:(uint64_t)host ident:(uint64_t)ident {
     if (!(self = [super init])) return nil;
     _ident = ident;
+    _pages = [NSMutableArray array];
+    _held = [NSMutableArray array];
     _window = (__bridge NSWindow *)blood_mac_nswindow(host);
     _canvas = (__bridge NSView *)blood_mac_view(host);
     if (!_window || !_canvas) return nil;
@@ -60,8 +64,14 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
     _glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [_canvas.superview addSubview:_glass positioned:NSWindowAbove relativeTo:_canvas];
 
-    for (NSNotificationName name in @[ NSWindowDidResizeNotification, NSWindowDidExitFullScreenNotification ]) {
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(fit) name:name object:_window];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(fit) name:NSWindowDidResizeNotification object:_window];
+    for (NSNotificationName name in @[ NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification ]) {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanges) name:name object:_window];
+    }
+    for (NSNotificationName name in @[ NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+                                       @UI_MAC_WINDOW_DID_FAIL_TO_ENTER_FULLSCREEN_NOTIFICATION,
+                                       @UI_MAC_WINDOW_DID_FAIL_TO_EXIT_FULLSCREEN_NOTIFICATION ]) {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:) name:name object:_window];
     }
     // AppKit may take the unseen window for the one in use: when another closes, and after a drag.
     for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidBecomeMainNotification ]) {
@@ -73,8 +83,11 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
     return self;
 }
 
+- (bool)visible { return _window.occlusionState & NSWindowOcclusionStateVisible; }
+
 - (void)visibilityChanged:(NSNotification *)note {
-    if (_window.occlusionState & NSWindowOcclusionStateVisible) dispatch_async(dispatch_get_main_queue(), ^{ drain(); });
+    if (self.visible) dispatch_async(dispatch_get_main_queue(), ^{ drain(); });
+    else [self letGoNow];
 }
 
 // AppKit puts the buttons back in its own place whenever it lays out the title bar.
@@ -95,6 +108,32 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
         button.hidden = NSIsEmptyRect(_buttons);
         x += pitch;
     }
+}
+
+- (bool)filled { return _window.styleMask & NSWindowStyleMaskFullScreen; }
+
+- (void)fill:(bool)on {
+    _fills = on;
+    if (_changing || self.filled == on) return;
+    _changing = true;
+    [_window toggleFullScreen:nil];
+}
+
+// Also when the person did it, with the green button or a gesture.
+- (void)screenChanges {
+    if (!_changing) _fills = !self.filled;
+    _changing = true;
+}
+
+- (void)screenChanged:(NSNotification *)note {
+    _changing = false;
+    [self fit];
+    _owner.actedFullScreen = self.filled;
+    tell((Notice){.kind = NoticeFilled, .window = _ident, .flags = self.filled}, nil);
+    bool failed = ![note.name isEqualToString:NSWindowDidEnterFullScreenNotification]
+               && ![note.name isEqualToString:NSWindowDidExitFullScreenNotification];
+    if (failed) _fills = self.filled;
+    else if (_fills != self.filled) dispatch_async(dispatch_get_main_queue(), ^{ [self fill:self.fills]; });
 }
 
 // The unseen window comes up only now: with nothing else on the screen macOS would give it the keyboard.
@@ -119,61 +158,76 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
 }
 
 - (void)fitOwner {
-    NSRect page = [_canvas.superview convertRect:self.pageFrame toView:nil];
+    // A dialog of the engine's comes up in the middle of the page the person is in.
+    NSRect page = [_canvas.superview convertRect:self.shown ? self.shown.frame : [self frameOf:_area] toView:nil];
     [_owner.window setFrame:[_window convertRectToScreen:page] display:NO];
 }
 
-- (NSRect)pageFrame {
+- (NSRect)frameOf:(NSRect)area {
     // Blood measures from the top left. The content view is unflipped.
+    if (NSIsEmptyRect(area)) area = _area;
     CGFloat height = NSHeight(_canvas.superview.bounds);
-    return NSMakeRect(NSMinX(_area), height - NSMaxY(_area), NSWidth(_area), NSHeight(_area));
+    return NSMakeRect(NSMinX(area), height - NSMaxY(area), NSWidth(area), NSHeight(area));
 }
 
 - (void)setArea:(NSRect)area {
     _area = area;
-    self.shown.tab.view.frame = self.held.tab.view.frame = self.pageFrame;
+    for (BloodiaPage *page in [_pages arrayByAddingObjectsFromArray:_held]) page.tab.view.frame = page.frame;
     [self fitOwner];
 }
 
-- (void)setHeld:(BloodiaPage *)page {
-    _held = page;
-    if (page && !_holding) {
-        _heldSince = 0;
-        _holding = [_canvas displayLinkWithTarget:self selector:@selector(screenFrame:)];
-        [_holding addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    } else if (!page) {
-        [_holding invalidate];
-        _holding = nil;
-    }
+- (void)setShown:(BloodiaPage *)page {
+    _shown = page;
+    [self fitOwner];
+}
+
+- (void)hold:(BloodiaPage *)page {
+    [_held addObject:page];
+    if (_holding) return;
+    _heldSince = 0;
+    _holding = [_canvas displayLinkWithTarget:self selector:@selector(screenFrame:)];
+    [_holding addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
 - (void)screenFrame:(CADisplayLink *)link {
     if (!_heldSince) _heldSince = link.timestamp;
-    if (self.shown.drawn || link.timestamp - _heldSince >= HoldLimit) [self letGo];
+    for (BloodiaPage *page in _pages) [page checkDrawn];
+    if (link.timestamp - _heldSince >= HoldLimit) [self letGoNow];
+    else [self letGo];
 }
 
 - (void)letGo {
-    BloodiaPage *page = _held;
-    self.held = nil;
-    [page leave];
+    for (BloodiaPage *page in _pages) if (page.waiting) return;
+    [self letGoNow];
 }
 
-- (bool)pageTakes:(NSPoint)point {
-    if (!self.shown.tab.view.superview || !NSMouseInRect(point, _area, YES)) return false;
-    for (NSValue *box in _covers) {
-        if (NSMouseInRect(point, box.rectValue, YES)) return false;
+- (void)letGoNow {
+    [_holding invalidate];
+    _holding = nil;
+    for (BloodiaPage *page in _pages) page.waiting = false;
+    NSArray<BloodiaPage *> *gone = [_held copy];
+    [_held removeAllObjects];
+    for (BloodiaPage *page in gone) [page leave];
+}
+
+- (BloodiaPage *)pageAt:(NSPoint)point {
+    for (NSValue *box in _covers) if (NSMouseInRect(point, box.rectValue, YES)) return nil;
+    for (BloodiaPage *page in _pages) {
+        if (page.tab.view.superview && NSMouseInRect(point, NSIsEmptyRect(page.place) ? _area : page.place, YES)) return page;
     }
-    return true;
+    return nil;
 }
 
-- (bool)headerHas:(NSPoint)point { return point.y >= 0 && point.y < HeaderHeight && ![self pageTakes:point]; }
+- (bool)headerHas:(NSPoint)point { return point.y >= 0 && point.y < HeaderHeight && ![self pageAt:point]; }
 
 - (void)detach {
+    closePicker(_window);
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [_glass removeFromSuperview];
-    [self letGo];
-    [self.shown.tab.view removeFromSuperview];
-    self.shown = nil;
+    [self letGoNow];
+    for (BloodiaPage *page in _pages) [page.tab.view removeFromSuperview];
+    [_pages removeAllObjects];
+    _shown = nil;
     closePages(self);
     [_window removeChildWindow:_owner.window];
     [_owner.window orderOut:nil];
@@ -220,13 +274,15 @@ bool bloodia_open_window(uint64_t host, uint64_t ident) {
 // Blood calls this once its window is on the screen.
 void bloodia_window_shown(uint64_t ident) { [windowNumbered(ident) raiseOwner]; }
 
-bool bloodia_exposed(uint64_t ident) { return windowNumbered(ident).window.occlusionState & NSWindowOcclusionStateVisible; }
+bool bloodia_exposed(uint64_t ident) { return windowNumbered(ident).visible; }
 
 // Blood closes its own window after this.
 void bloodia_close_window(uint64_t ident) {
     [windowNumbered(ident) detach];
     [windows removeObjectForKey:@(ident)];
 }
+
+void bloodia_fill_screen(uint64_t ident, bool on) { [windowNumbered(ident) fill:on]; }
 
 void bloodia_place(uint64_t ident, float x, float y, float width, float height) {
     windowNumbered(ident).area = NSMakeRect(x, y, width, height);

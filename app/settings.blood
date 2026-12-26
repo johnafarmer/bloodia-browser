@@ -1,0 +1,108 @@
+/// The settings page: a tab Bloodia draws itself, at `bloodia://settings`.
+namespace app
+
+pub const SETTINGS: str = "bloodia://settings"
+const SETTINGS_TITLE: str = "Settings"
+
+fn Tab.is_settings(t: Tab) -> bool { t.url == SETTINGS }
+
+/// A tab whose page Bloodia draws. Such a tab is not pinned.
+fn Tab.is_own(t: Tab) -> bool { t.page == .None && t.asked.is_empty() && is_own_page(t.url) }
+
+/// Brings the settings page forward, or opens it. A window has one for each profile, since some settings belong to one.
+/// An empty pane the person was in goes, as it does when a tab that cannot fill it is picked there.
+fn Browser.open_settings(mut b: Browser, window: WindowId) {
+    let here = b.model.selected(window)
+    b.show_settings(window)
+    let left = here ?? return
+    if b.model.tab(left) is .Some(t) { if t.is_empty_pane() { b.carry(b.model.close(left, b.tick())) } }
+}
+
+priv fn Browser.show_settings(mut b: Browser, window: WindowId) {
+    let now = b.tick()
+    let there: Option<TabId> = .None
+    if b.model.shown_list(window) is .Some(list) { for t in list.tabs { if there.is_none() && t.is_settings() { there = .Some(t.id) } } }
+    if there is .Some(tab) { b.carry(b.model.switch_to(tab, now)); return }
+    // One that was closed would come back as a second.
+    b.model.closed.retain { c => !(c is .Tab { tab, .. } && tab.is_settings()) }
+    b.carry(b.model.open(window, NewTab { url: SETTINGS.clone() }, now))
+}
+
+/// Whether window `s` shows the settings page now.
+fn Browser.on_settings(b: Browser, s: u64) -> Option<TabId> {
+    if b.screens[s].shown.is_some() { return .None }
+    let id = b.model.selected(b.screens[s].id)?
+    if b.model.tab(id) is .Some(t) { if t.is_settings() { return .Some(id) } }
+    .None
+}
+
+fn Browser.settings_view(b: Browser, s: u64) -> skin.SettingsView {
+    let c: view Chrome = b.screens[s].chrome
+    let profile = b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE
+    let sections = [x.is for x in skin.SECTIONS if b.settings.list.any({ y => y.about.section == x.is })]
+    let groups: Vec<skin.SettingGroup> = []
+    for what in b.settings.list { if what.about.section == c.section && b.settings.shows(what, profile) { b.add_setting(mut groups, what, profile) } }
+    skin.SettingsView { section: c.section, sections, scroll: c.settings_scroll, groups }
+}
+
+/// Adds the setting as it stands for a person in `profile`: a choice under a title of its own, anything else in the last
+/// box, unless it has a title too.
+priv fn Browser.add_setting(b: Browser, mut groups: Vec<skin.SettingGroup>, what: Setting, profile: ProfileId) {
+    let a: view About = what.about
+    let now = b.settings.now(what, profile)
+    let control: skin.Control = match what.kind {
+        .Choice { of, low, .. } => {
+            let chosen = of.find_index { p => p.is == now } ?? 0
+            let body: skin.GroupBody = if of.all({ p => p.still.is_some() }) {
+                .Cards { id: a.id.clone(), chosen, of: [skin.Card { value: p.id.clone(), name: p.name.clone(), note: p.note.clone(), still: p.still ?? .WindowDark } for p in of] }
+            } else {
+                .Rows { id: a.id.clone(), chosen, of: [skin.ChoiceRow { value: p.id.clone(), name: p.name.clone(), note: p.note.clone() } for p in of], low }
+            }
+            groups.push(skin.SettingGroup { title: a.name.clone(), note: a.note.clone(), body })
+            return
+        }
+        .Switch { .. } => .Switch { on: now == 1 }
+        .Amount { least, most, catch, .. } => .Slider { value: now, least, most, mark: catch }
+        .Action { does } => .Button { words: b.action_words(does) }
+    }
+    let row = skin.OptionRow { id: a.id.clone(), name: a.name.clone(), note: a.note.clone(), control }
+    if a.title.is_empty() && !groups.is_empty() {
+        let last = groups.len() - 1
+        if groups[last].body is .Options { .. } {
+            if groups.try_remove(last) is .Some(g) {
+                let of: Vec<skin.OptionRow> = if g.body is .Options { of } { of.clone() } else { [] }
+                of.push(move row)
+                groups.push(skin.SettingGroup { title: g.title.clone(), body: .Options { of } })
+            }
+            return
+        }
+    }
+    groups.push(skin.SettingGroup { title: a.title.clone(), body: .Options { of: [move row] } })
+}
+
+/// Shows the section from its top.
+fn Browser.show_section(mut b: Browser, s: u64, section: skin.Section) {
+    b.screens[s].chrome.section = section
+    b.screens[s].chrome.settings_scroll = 0.0
+}
+
+fn Browser.scroll_settings(mut b: Browser, s: u64, by: f32) {
+    b.screens[s].chrome.settings_scroll += by
+    b.keep_settings_scroll(s)
+}
+
+/// Scrolls just far enough to show the page from `top` to `foot`.
+fn Browser.show_setting(mut b: Browser, s: u64, top: f32, foot: f32) {
+    let h = b.settings_shape(s).area.h
+    b.screens[s].chrome.settings_scroll = skin.scroll_to_setting(h, b.screens[s].chrome.settings_scroll, top, foot)
+    b.keep_settings_scroll(s)
+}
+
+/// Keeps the page's scroll inside its range, which changes with the window's size.
+fn Browser.keep_settings_scroll(mut b: Browser, s: u64) {
+    b.screens[s].chrome.settings_scroll = std.num.clamp(b.screens[s].chrome.settings_scroll, 0.0, b.settings_shape(s).room())
+}
+
+fn Browser.settings_shape(b: Browser, s: u64) -> skin.SettingsShape {
+    skin.settings_shape(b.frame_of(s), b.screens[s].width, b.screens[s].height, if b.screens[s].chrome.side_shown { SIDEBAR } else { 0.0 }, b.settings_view(s))
+}

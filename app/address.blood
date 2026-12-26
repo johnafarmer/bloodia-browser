@@ -3,9 +3,6 @@
 /// Ported from Rust and changed. Apache-2.0, see NOTICE.
 namespace app
 
-/// Where a search goes. Ardia's default too.
-pub const SEARCH_URL: str = "https://www.google.com/search?q="
-
 @derive(Eq, Show)
 pub enum Destination {
     /// `url` holds the text as it was typed, with a scheme in front if it had none and spaces written as `%20`. The
@@ -24,12 +21,6 @@ pub fn destination(typed: str) -> Option<Destination> {
     if text.is_empty() { return .None }
     let .Some(url) = address(text) else { return .Some(.Search { text }) }
     .Some(.Address { url })
-}
-
-pub fn search_url(text: str) -> str {
-    let url = SEARCH_URL.clone()
-    std.enc.push_percent(mut url, text, .Component)
-    url
 }
 
 /// `text` without white space around it, or the mark some programs put in front of copied text.

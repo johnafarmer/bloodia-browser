@@ -1,0 +1,51 @@
+/// The person's own picture: read, made and kept on a thread of its own, then uploaded to every window.
+namespace linux
+
+/// The work under way: its box and the engine's watch on its end.
+@derive(Copy)
+struct Work { work: u64, watch: u64 }
+
+fn use_picture(handle: u64, file: Option<str>) needs { Live } {
+    let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return handle_events(handle, [app.Event.PictureUnsaved]) }
+    let work = std.hot.box_new_shared<store.PictureWork>(store.PictureWork { root, file: file.clone() })
+    let fd = Desktop.start_work(Callbacks.work(), work)
+    if fd < 0 {
+        std.hot.box_drop<store.PictureWork>(work)
+        return handle_events(handle, [app.Event.PictureFailed])
+    }
+    let watch = table_of(handle).watch_readable(fd, Callbacks.worked(), handle)
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.work = .Some(Work { work, watch }) }
+}
+
+/// On the work's own thread.
+fn work_on(work: u64) needs { std.sys.Fs } { std.hot.with_box_mut<store.PictureWork, ()>(work) { mut w => w.run() } }
+
+fn picture_done(handle: u64) needs { Live } {
+    let .Some(done) = end_work(handle) else { return }
+    let .Some(picture) = done.picture else { return handle_events(handle, [if done.unsaved { app.Event.PictureUnsaved } else { .PictureFailed }]) }
+    let a = std.hot.box_take<App>(handle)
+    for w in mut a.windows { if w.announced && (done.file.is_some() || w.art.picture.is_none()) { w.hang(picture, done.small) } }
+    std.hot.box_put<App>(handle, move a)
+    handle_events(handle, [app.Event.PictureReady])
+}
+
+/// Waits for the work under way, if there is any, and returns what came of it.
+fn end_work(handle: u64) -> Option<store.PictureWork> needs { Live } {
+    let .Some(w) = std.hot.with_box_mut<App, Option<Work>>(handle) { mut a => std.mem.take(mut a.work) } else { return .None }
+    table_of(handle).unwatch(w.watch)
+    Desktop.finish_work()
+    .Some(std.hot.box_into_inner<store.PictureWork>(w.work))
+}
+
+/// Uploads the picture and its small copy in place of those the window had.
+priv fn Win.hang(mut w: Win, picture: image.Image, small: Option<image.Image>) needs { ui.WindowHost } {
+    let fresh = w.window.replace_image(w.art.picture, picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
+    if fresh.is_none() { return }
+    w.art.picture = fresh
+    w.art.picture_size = ui.Size { w: picture.w.to_f32(), h: picture.h.to_f32() }
+    let had = w.art.picture_small
+    w.art.picture_small = if small is .Some(s) { w.window.replace_image(had, s.pixels.view_of(), s.w.to_u64(), s.h.to_u64()) } else { ui.ImageId.none() }
+    // The small copy of another picture must not stay.
+    if w.art.picture_small.is_none() { w.window.release_image(had) }
+    w.scene.invalidate()
+}

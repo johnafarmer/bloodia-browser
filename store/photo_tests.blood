@@ -1,0 +1,163 @@
+/// Pictures from strangers. Every file here is made by the test.
+namespace store
+
+/// A picture whose four quarters are red, green, blue and white, read like a page.
+fn quarters(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity((w * h).to_u64() * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let (right, low) = (x >= w / 2, y >= h / 2)
+            pixels.push(if right == low { 255 } else { 0 })
+            pixels.push(if right { 255 } else { 0 })
+            pixels.push(if low { 255 } else { 0 })
+            pixels.push(255)
+        }
+    }
+    image.Image { w, h, pixels: move pixels }
+}
+
+/// The colors at the middle of the quarters, as a letter each.
+fn corners(p: image.Image) -> str {
+    let out = ""
+    for (x, y) in [(1u32, 1u32), (3, 1), (1, 3), (3, 3)] {
+        let at = ((p.h * y / 4) * p.w + p.w * x / 4).to_u64() * 4
+        out.push(match (p.pixels[at] > 127, p.pixels[at + 1] > 127, p.pixels[at + 2] > 127) { (true, false, false) => "r", (false, true, false) => "g", (false, false, true) => "b", (true, true, true) => "w", _ => "?" })
+    }
+    out
+}
+
+fn chunk(mut out: Vec<u8>, name: str, body: [u8]) {
+    let inner = std.bytes.Bytes.new()
+    inner.push_str(name)
+    inner.push_bytes(body)
+    let all = std.bytes.Bytes.new()
+    all.push_u32_be(body.len().to_u32())
+    all.push_bytes(inner.view_of())
+    all.push_u32_be(std.hash.crc32(inner.view_of()))
+    out.push_bytes(all.view_of())
+}
+
+/// A PNG that says it is `w` by `h`, whatever `rows` holds. `extra` is a chunk before the picture.
+fn png(w: u32, h: u32, depth: u8, color: u8, extra: (str, Vec<u8>), rows: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(w)
+    head.push_u32_be(h)
+    for b in [depth, color, 0u8, 0, 0] { head.push_byte(b) }
+    chunk(mut out, "IHDR", head.view_of())
+    if !extra.0.is_empty() { chunk(mut out, extra.0, extra.1) }
+    chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib(rows))
+    chunk(mut out, "IEND", [])
+    out
+}
+
+/// A JPEG with this EXIF orientation, in Motorola's byte order or Intel's.
+fn held(jpeg: Vec<u8>, how: u8, little: bool) -> Vec<u8> {
+    let tiff: Vec<u8> = if little { [0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, how, 0, 0, 0, 0, 0, 0, 0] }
+        else { [0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, how, 0, 0, 0, 0, 0, 0] }
+    tagged(jpeg, tiff)
+}
+
+/// A JPEG with this EXIF block.
+fn tagged(jpeg: Vec<u8>, tiff: Vec<u8>) -> Vec<u8> {
+    let out = jpeg.slice(0, 2)
+    let size = tiff.len() + 8
+    out.append_move([0xff, 0xe1, (size >> 8).to_u8(), (size & 255).to_u8(), 0x45, 0x78, 0x69, 0x66, 0, 0])
+    out.push_bytes(tiff)
+    out.push_bytes(jpeg[2..jpeg.len()])
+    out
+}
+
+fn size_of(file: Vec<u8>) -> str { if (try read_photo(file)) is .Ok(p) { "${p.w}x${p.h}" } else { "refused" } }
+
+fn seen(file: Vec<u8>) -> str { if (try read_photo(file)) is .Ok(p) { corners(p) } else { "refused" } }
+
+test "JPEG, PNG, WebP and GIF are read, and no other kind" {
+    let p = quarters(40, 24)
+    for file in [image.jpeg_encode(p, 90)?, image.png_encode(p)?, image.webp_encode(p)?, image.gif_encode(p)?] {
+        assert size_of(file) == "40x24" && seen(file) == "rgbw"
+    }
+    for file in [image.bmp_encode(p)?, image.qoi_encode(p)?, image.ppm_encode(p)?, std.bytes.of_str("<svg xmlns='http://www.w3.org/2000/svg'/>"), []] {
+        assert seen(file) == "refused"
+    }
+}
+
+test "a photo comes upright whichever way the camera was held" {
+    let jpeg = image.jpeg_encode(quarters(48, 32), 95)?
+    let upright = ["rgbw", "grwb", "wbgr", "bwrg", "rbgw", "brwg", "wgbr", "gwrb"]
+    for little in [true, false] {
+        for how in 1..=8u64 {
+            let file = held(jpeg, how.to_u8(), little)
+            assert orientation(file) == how.to_u8()
+            assert seen(file) == upright[how - 1]
+            assert size_of(file) == (if how > 4 { "32x48" } else { "48x32" })
+        }
+    }
+    for how in [0u8, 9, 255] { assert orientation(held(jpeg, how, false)) == 1 }
+}
+
+test "an EXIF block that lies or is cut off anywhere turns nothing and breaks nothing" {
+    let jpeg = image.jpeg_encode(quarters(16, 16), 90)?
+    let whole = held(jpeg, 6, true)
+    for cut in 0..60 { let _ = orientation(whole.slice(0, cut)) }
+    // The list of tags lies far outside, or says it has more tags than fit.
+    assert orientation(tagged(jpeg, [0x49, 0x49, 0x2a, 0, 0xff, 0xff, 0xff, 0xff, 1, 0])) == 1
+    assert orientation(tagged(jpeg, [0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 0xff, 0xff])) == 1
+    assert orientation(tagged(jpeg, [])) == 1
+    // The orientation is not a number of the right kind.
+    let odd = whole.clone()
+    odd[24] = 4
+    assert orientation(odd) == 1
+}
+
+test "a small file that claims to be huge is refused for its claim" {
+    let rows: Vec<u8> = [0, 0, 0, 0]
+    for (w, h) in [(65535u32, 65535u32), (0x7fffffff, 0x7fffffff), (1, 100000), (100000, 1), (16384, 16384), (8001, 8001), (0, 5)] {
+        assert size_of(png(w, h, 8, 2, ("", []), rows)) == "refused"
+    }
+    let jpeg = image.jpeg_encode(quarters(16, 16), 90)?
+    // The size stands in the frame header, after FF C0, a length and a depth.
+    for at in 0..jpeg.len() - 9 {
+        if jpeg[at] == 0xff && jpeg[at + 1] == 0xc0 { for i in at + 5..at + 9 { jpeg[i] = 0xff } }
+    }
+    assert size_of(jpeg) == "refused"
+}
+
+test "a file cut off anywhere is refused or read, and never more" {
+    let p = quarters(24, 16)
+    for whole in [image.jpeg_encode(p, 80)?, image.png_encode(p)?, image.webp_encode(p)?, image.gif_encode(p)?] {
+        for cut in 0..whole.len() {
+            let size = size_of(whole.slice(0, cut))
+            assert size == "refused" || size == "24x16"
+        }
+        assert size_of(whole.slice(0, whole.len() / 2)) == "refused"
+    }
+}
+
+test "random damage never brings the reader down" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let p = quarters(24, 16)
+    for whole in [held(image.jpeg_encode(p, 80)?, 6, false), image.png_encode(p)?, image.webp_encode(p)?, image.gif_encode(p)?] {
+        for _ in 0..40 {
+            let bytes = whole.clone()
+            for _ in 0..1 + t.pick(6) { bytes[t.pick(bytes.len())] = t.pick(256).to_u8() }
+            if (try read_photo(bytes)) is .Ok(q) { assert q.pixels.len() == q.w.to_u64() * q.h.to_u64() * 4 && std.num.max(q.w, q.h) <= PICTURE_SIDE }
+        }
+    }
+}
+
+test "16 bits, greys, a palette and see-through pixels are read" {
+    assert read_photo(png(1, 1, 16, 2, ("", []), [0, 200, 1, 100, 2, 50, 3]))?.pixels == [200, 100, 50, 255]
+    assert read_photo(png(1, 1, 16, 0, ("", []), [0, 77, 9]))?.pixels == [77, 77, 77, 255]
+    assert read_photo(png(2, 1, 1, 0, ("", []), [0, 0x40]))?.pixels == [0, 0, 0, 255, 255, 255, 255, 255]
+    assert read_photo(png(1, 1, 8, 4, ("", []), [0, 90, 128]))?.pixels == [90, 90, 90, 128]
+    assert read_photo(png(1, 1, 8, 3, ("PLTE", [1, 2, 3, 4, 5, 6]), [0, 1]))?.pixels == [4, 5, 6, 255]
+}
+
+test "a large picture is made as large as a window can use, and keeps its shape" {
+    assert size_of(image.jpeg_encode(quarters(8000, 40), 80)?) == "3840x19"
+    assert size_of(image.png_encode(quarters(30, 5000))?) == "23x3840"
+    assert size_of(png(16384, 1, 8, 0, ("", []), [0u8 for _ in 0..16385])) == "3840x1"
+    assert size_of(held(image.jpeg_encode(quarters(7680, 64), 80)?, 6, true)) == "32x3840"
+    assert size_of(image.png_encode(quarters(3840, 8))?) == "3840x8"
+}

@@ -1,0 +1,186 @@
+/// Finding words in a page, with each test playing the engine's part.
+namespace app
+
+/// Puts `text` in the field in place of what is there, as typing over a selection does.
+fn Browser.seeks(mut b: Browser, text: str) -> str {
+    let p = b.searched(b.window(0)) ?? return "no search"
+    let all = ui.FieldSelection { anchor: 0, caret: b.pages[p].find.field.value.len() }
+    let operation: ui.FieldOperation = if text.is_empty() { .Backspace } else { .Commit }
+    b.act_on(.EditFind { edit: skin.Edit { change: ui.FieldChange { operation, selection: all, text: text.clone() } } })
+}
+
+fn Browser.finds(b: Browser, at: u64) -> (bool, str, Option<(u64, u64)>) {
+    let f: view Find = b.pages[b.live(b.page_at(at)) ?? 0].find
+    (f.open, f.field.value.clone(), f.found)
+}
+
+fn Browser.finding(b: Browser) -> bool { b.screens[0].chrome.finding }
+
+test "a search starts, counts, steps both ways, and closing it keeps the text for the next one" {
+    let b = browsing(1)
+    let page = b.page_at(0)
+    let n = page.n
+    assert b.do(.FindInPage) == "cover 1, focus-window"
+    assert b.hold(0) == .Find
+    assert b.seeks("do") == "find $n do"
+    assert b.seeks("do") == ""
+    let _ = b.on(.Found { page, count: 1, active: 0, done: false })
+    let _ = b.on(.Found { page, count: 17, active: 3, done: true })
+    assert b.finds(0) == (true, "do", .Some((17, 3)))
+    let v = b.view(b.window(0)).find
+    assert v is .Some(f) && f.typing && f.found == .Some((17, 3)) && f.field.value == "do"
+    assert b.act_on(.FindNext) == "find $n do, focus-window"
+    assert b.act_on(.FindPrevious) == "find-back $n do, focus-window"
+    let _ = b.on(.Found { page, count: 17, active: 3, done: true })
+    assert b.act_on(.CloseFind) == "stop-finding $n, cover 0, focus $n"
+    assert b.finds(0) == (false, "do", .None)
+    assert b.view(b.window(0)).find.is_none()
+    // News from before the end changes nothing.
+    let _ = b.on(.Found { page, count: 17, active: 3, done: true })
+    assert b.finds(0).2 == .None
+    assert b.do(.FindInPage) == "find $n do, cover 1, focus-window"
+    // The old text is selected, so typing replaces it.
+    let field: view ui.TextField = b.pages[0].find.field
+    assert field.selection.start() == 0 && field.selection.end() == 2
+    let _ = b.on(.Found { page, count: 17, active: 3, done: true })
+    assert b.seeks("") == "stop-finding $n"
+    let _ = b.on(.Found { page, count: 2, active: 1, done: true })
+    assert b.finds(0) == (true, "", .None)
+}
+
+test "the next place can be asked for with the search closed, and without a text it opens the search" {
+    let b = browsing(1)
+    let n = b.page_at(0).n
+    let _ = b.do(.FindNext)
+    assert b.finds(0).0 && b.finding()
+    let _ = b.seeks("a \"b\"")
+    let _ = b.act_on(.CloseFind)
+    // The keyboard stays with the page, and a press on the text takes it.
+    assert b.do(.FindNext) == "find $n a \"b\", cover 1"
+    assert b.finds(0).0 && !b.finding()
+    assert b.view(b.window(0)).find is .Some(f) && !f.typing
+    assert b.act_on(.TakeFind) == "focus-window" && b.finding()
+}
+
+test "each page has its own search, and a new tab page has none" {
+    let b = browsing(2)
+    let (one, two) = (b.page_at(0).n, b.page_at(1).n)
+    let _ = b.do(.FindInPage)
+    let _ = b.seeks("beta")
+    let ops = b.do(.SelectTab { index: 0 })
+    assert ops.contains("show $one, focus $one, hide $two") && ops.contains("cover 0")
+    assert b.finds(0) == (false, "", .None)
+    let _ = b.do(.FindInPage)
+    let _ = b.seeks("alpha")
+    let _ = b.do(.SelectTab { index: 1 })
+    assert !b.finding()
+    assert b.finds(1) == (true, "beta", .None)
+    let _ = b.on(.Found { page: b.page_at(0), count: 4, active: 1, done: true })
+    assert b.finds(0).2 == .Some((4, 1)) && b.finds(1).2 == .None
+    let _ = b.do(.NewTab)
+    for command in [Command.FindInPage, .FindNext, .FindPrevious] {
+        let _ = b.do(command)
+        assert !b.finding() && b.view(b.window(0)).find.is_none()
+    }
+}
+
+test "a page that loads something else loses its count, and one that closes takes its search along" {
+    let b = browsing(2)
+    let page = b.page_at(1)
+    let _ = b.do(.FindInPage)
+    let _ = b.seeks("word")
+    let _ = b.on(.Found { page, count: 2, active: 1, done: true })
+    let _ = b.on(.PageChanged { page, change: .Titled { title: "Same page" } })
+    assert b.finds(1).2.is_some()
+    let _ = b.on(.PageChanged { page, change: .Loading { loading: true } })
+    assert b.finds(1) == (true, "word", .None)
+    let one = b.page_at(0)
+    assert brief(b.on(.PageClosed { page })).contains("focus ${one.n}")
+    assert !b.finding()
+    let _ = b.on(.Found { page, count: 1, active: 1, done: true })
+}
+
+test "Escape ends the search from its field and from the page, after any panel over it" {
+    let b = browsing(1)
+    let w = b.window(0)
+    let n = b.page_at(0).n
+    let escape = Chord { key: "Escape" }
+    assert !b.takes_key(w, escape) && !b.takes_leftover_key(w, escape)
+    let _ = b.do(.FindInPage)
+    let _ = b.seeks("word")
+    let _ = b.on(.Found { page: b.page_at(0), count: 1, active: 1, done: true })
+    assert b.takes_key(w, escape)
+    // A press in the page gives it the keyboard, and the search stays.
+    assert brief(b.on(.PagePressed { window: w, page: .Some(b.page_at(0)) })) == "focus $n"
+    assert b.finds(0).0
+    assert !b.takes_key(w, escape) && b.takes_leftover_key(w, escape)
+    let _ = b.do(.OpenCommandBar)
+    let _ = b.on(.KeyPressed { window: w, chord: escape.clone() })
+    assert b.finds(0).0
+    assert brief(b.on(.KeyPressed { window: w, chord: escape.clone() })) == "stop-finding $n, cover 0, focus $n"
+    assert !b.finds(0).0 && !b.takes_leftover_key(w, escape)
+    let _ = b.do(.FindInPage)
+    let _ = b.on(.Found { page: b.page_at(0), count: 1, active: 1, done: true })
+    assert brief(b.on(.KeyPressed { window: w, chord: escape })) == "stop-finding $n, cover 0, focus $n"
+}
+
+test "the search keeps the keyboard behind a panel that comes and goes" {
+    let b = browsing(1)
+    let _ = b.do(.FindInPage)
+    let _ = b.do(.OpenCommandBar)
+    assert b.hold(0) is .Bar { .. }
+    assert b.view(b.window(0)).find is .Some(f) && !f.typing
+    assert b.act_on(.CloseCommand).ends_with("focus-window")
+    assert b.hold(0) == .Find
+}
+
+test "what is pasted into a search becomes one line" {
+    let b = browsing(1)
+    let n = b.page_at(0).n
+    let _ = b.do(.FindInPage)
+    let change = ui.FieldChange { operation: .Paste, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "two\nlines\u{202e}" }
+    assert b.act_on(.EditFind { edit: skin.Edit { change } }) == "find $n two lines"
+}
+
+test "a search closed while the engine is still at it stops once the engine is done, unless a new one began" {
+    let b = browsing(1)
+    let page = b.page_at(0)
+    let n = page.n
+    let _ = b.do(.FindInPage)
+    let _ = b.seeks("cat")
+    assert b.act_on(.CloseFind) == "cover 0, focus $n"
+    assert brief(b.on(.Found { page, count: 1, active: 1, done: false })) == ""
+    assert brief(b.on(.Found { page, count: 2, active: 1, done: true })) == "stop-finding $n"
+    assert brief(b.on(.Found { page, count: 2, active: 1, done: true })) == ""
+    let _ = b.do(.FindInPage)
+    let _ = b.act_on(.CloseFind)
+    let _ = b.do(.FindNext)
+    assert brief(b.on(.Found { page, count: 2, active: 2, done: true })) == ""
+    // The engine says no more about a page that went elsewhere.
+    let _ = b.do(.FindNext)
+    let _ = b.act_on(.CloseFind)
+    assert brief(b.on(.PageChanged { page, change: .Loading { loading: true } })).contains("stop-finding $n")
+}
+
+test "a page that fills the screen keeps the search keys, and its search waits for it to come back" {
+    let b = browsing(1)
+    let (w, page) = (b.window(0), b.page_at(0))
+    let _ = b.do(.FindInPage)
+    let _ = b.seeks("word")
+    let _ = b.on(.PageFilled { page, on: true })
+    assert !b.finding() && b.view(w).find.is_none() && b.finds(0).0
+    for key in ["f", "g"] { assert !b.takes_key(w, Chord.command(key)) && !b.takes_leftover_key(w, Chord.command(key)) }
+    assert !b.takes_leftover_key(w, Chord { key: "Escape" })
+    let _ = b.on(.PageFilled { page, on: false })
+    assert b.view(w).find is .Some(f) && f.field.value == "word" && !f.typing
+}
+
+test "the settings are not a page to search, and a search waits behind them" {
+    let b = browsing(1)
+    let _ = b.do(.FindInPage)
+    let _ = b.seeks("word")
+    let _ = b.do(.OpenSettings)
+    assert !b.finding() && b.view(b.window(0)).find.is_none()
+    for c in [Command.FindInPage, .FindNext, .FindPrevious] { assert !b.do(c).contains("find") }
+    assert !b.finding() && b.hold(0) is .Settings { .. }
+}

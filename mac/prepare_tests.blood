@@ -1,0 +1,46 @@
+namespace mac
+
+test "a new profile still looks new when the engine checks the folder" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-first")?
+        defer dir.close_quiet()
+        let root = dir.join("browser")?
+        let folder = store.engine_folder(root)
+        store.make_private_folder(folder)?
+        assert !prepare_existing(root)?
+        assert std.sys.Fs.list(folder)?.is_empty()
+        // An interrupted start left the folders behind.
+        std.sys.Fs.make_dir_all("$folder/Default")?
+        assert !prepare_existing(root)?
+        assert !std.sys.Fs.exists("$folder/Default/Preferences")?
+        store.refuse_all_downloads(root)?
+        // Or the rule itself was written before the process died.
+        assert !prepare_existing(root)?
+        assert !std.sys.Fs.exists("$folder/Default/Preferences")?
+        store.refuse_all_downloads(root)?
+        std.sys.write_text("$folder/Default/Cookies", "kept")?
+        assert prepare_existing(root)?
+        assert std.sys.Fs.read_text("$folder/Default/Preferences")? == "{\"download_restrictions\":3}"
+    }
+}
+
+test "an existing profile refuses downloads before startup or stops it" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-existing")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let folder = store.engine_folder(root)
+        let path = "$folder/Default/Preferences"
+        std.sys.Fs.make_dir_all("$folder/Default")?
+        std.sys.write_text(path, "{\"kept\":true}")?
+        assert prepare_existing(root)?
+        assert std.sys.Fs.read_text(path)? == "{\"kept\":true,\"download_restrictions\":3}"
+        std.sys.Fs.remove(path)?
+        std.sys.write_text("$folder/Local State", "{}")?
+        assert prepare_existing(root)?
+        assert std.sys.Fs.read_text(path)? == "{\"download_restrictions\":3}"
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.make_dir_all(path)?
+        assert (try prepare_existing(root)).is_err()
+    }
+}

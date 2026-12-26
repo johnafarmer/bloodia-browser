@@ -1,0 +1,7 @@
+namespace app
+
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum Theme { Dark, Light, System }
+
+/// Whether the windows are light now.
+pub fn Browser.is_light(b: Browser) -> bool { match b.settings.choice(THEME) { .Light => true, .Dark => false, .System => b.system_light } }

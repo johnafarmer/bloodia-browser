@@ -1,0 +1,191 @@
+/// The blood in the whole window: when it draws, when it stops, and where it never is.
+namespace skin
+
+priv const MS: u64 = 1_000_000
+
+/// A window of five tabs with `on` picked, and a clock.
+priv struct Bled { desk: Desk, scene: ui.Scene<Act>, now: u64 }
+
+priv fn bled(blood: u8, flow: Flow) -> Bled {
+    let d = desk(.Linux, .Page)
+    d.win.blood = blood
+    // Any picture will do: only whether there is one counts here.
+    if ui.ExternalSlot.new(1) is .Some(slot) { d.art.dark = ui.ImageId.external(slot) }
+    d.win.sidebar.rows = [.Tab(TabRow { id: i, title: "Tab", selected: i == 3 }) for i in 1u64..6u64]
+    d.win.flow = flow.clone()
+    let b = Bled { desk: move d, scene: ui.Scene.open<Act>(1024, 1000.0, 700.0), now: 1000 * MS }
+    b.wait(0)
+    b
+}
+
+priv fn Bled.wait(mut b: Bled, ms: u64) {
+    b.now += ms * MS
+    b.scene.input_with(mut b.desk, .Tick { now_ns: b.now }, paint_desk, on_desk)
+    step(mut b.scene, b.desk)
+}
+
+priv fn Bled.follows(mut b: Bled, flow: Flow) {
+    b.desk.win.flow = flow.clone()
+    b.scene.invalidate()
+    b.wait(0)
+}
+
+/// Where liquid is painted in this frame.
+priv fn Bled.liquids(b: Bled) -> Vec<ui.Rect> {
+    [b.scene.slab.shown.presented[i.node.to_u64()] for i in b.scene.slab.v.decl.images if i.slots > 0]
+}
+
+priv fn spread(n: u64, id: u64, why: Why) -> Flow { Flow { picked: .Some(id), spread: .Some(Spread { n, id, why }) } }
+priv fn pulled(pull: Pull) -> Flow { Flow { picked: .Some(pull.id), pulls: [pull] } }
+
+test "an opened, a picked and a closed tab draw for a moment and then rest" {
+    let flows = [
+        spread(1, 3, .Opened { from: .Some(1) }), spread(1, 3, .Opened { from: .None }), spread(1, 3, .Picked), spread(1, 3, .Ready)
+        Flow { picked: .Some(3), left: .Some(Left { n: 1, x: 12.0, y: 74.0 }) }
+    ]
+    for flow in flows {
+        for blood in [15u8, 50, 100] {
+            let b = bled(blood, flow)
+            assert b.scene.wants_frame_now()
+            b.wait(260)
+            assert b.scene.wants_frame_now() && !b.liquids().is_empty()
+            b.wait(4000)
+            assert !b.scene.wants_frame_now() && b.liquids().is_empty()
+            assert b.scene.step_with(b.desk, mut ui.FakeShell {}, ui.OutlineText {}, paint_desk) is .Idle
+        }
+    }
+}
+
+test "at 0 nothing is drawn and no frame is asked for" {
+    for flow in [spread(1, 3, .Opened { from: .Some(1) }), pulled(Pull { n: 1, id: 3 }), pulled(Pull { n: 1, id: 3, state: .Dry })] {
+        let b = bled(0, flow)
+        assert !b.scene.wants_frame_now()
+        b.wait(300)
+        assert b.liquids().is_empty() && !b.scene.wants_frame_now()
+    }
+}
+
+test "picking tabs as fast as anyone can never piles anything up" {
+    let b = bled(100, Flow {})
+    for n in 1u64..40u64 {
+        let f = spread(n * 2, n % 5 + 1, if n % 3 == 0 { .Picked } else { .Opened { from: .Some(1) } })
+        f.left = .Some(Left { n: n * 2 + 1, x: 12.0, y: 37.0 })
+        b.follows(f)
+        b.wait(45)
+        assert b.liquids().len() <= 7
+    }
+    b.wait(4000)
+    assert b.liquids().is_empty() && !b.scene.wants_frame_now()
+}
+
+test "a load that goes nowhere comes to rest, and goes on when more has come" {
+    let b = bled(50, pulled(Pull { n: 1, id: 3 }))
+    b.wait(100)
+    assert b.liquids().is_empty()
+    b.wait(1000)
+    assert b.liquids().len() >= 2 && b.scene.wants_frame_now()
+    b.wait(6000)
+    let rest = b.liquids()
+    assert !rest.is_empty() && !b.scene.wants_frame_now()
+    b.follows(pulled(Pull { n: 1, id: 3, part: 99 }))
+    assert b.scene.wants_frame_now()
+    b.wait(3000)
+    assert !b.scene.wants_frame_now()
+    // Then the page is there: the drop goes, the steps clear, and the dry pool is all that is left.
+    b.follows(pulled(Pull { n: 1, id: 3, part: 99, state: .Ready, seen: true }))
+    b.wait(500)
+    assert b.scene.wants_frame_now()
+    b.wait(4000)
+    assert b.liquids().len() == 1 && !b.scene.wants_frame_now()
+}
+
+test "with less motion a load and its end stand still" {
+    let still = pulled(Pull { n: 1, id: 3 })
+    still.still = true
+    let b = bled(50, still)
+    assert b.liquids().len() >= 2 && !b.scene.wants_frame_now()
+    let done = pulled(Pull { n: 1, id: 3, state: .Ready, seen: true })
+    done.still = true
+    b.follows(done)
+    assert b.liquids().len() == 1 && !b.scene.wants_frame_now()
+}
+
+test "no blood is painted over the page or above the list, at the most and at any age" {
+    let list = parts(.Linux, 280.0, 2).list
+    let f = spread(1, 3, .Opened { from: .Some(1) })
+    f.left = .Some(Left { n: 2, x: 12.0, y: 0.0 })
+    f.pulls = [Pull { n: 3, id: 3, part: 60 }, Pull { n: 4, id: 2, part: 90 }]
+    let b = bled(100, f)
+    for _ in 0..60 {
+        b.wait(50)
+        for at in b.liquids() { assert at.x >= 0.0 && at.right() <= 280.0 && at.y >= list && at.bottom() <= 700.0 }
+    }
+}
+
+test "the slider changes blood that is already there, in the same frame" {
+    let b = bled(50, spread(1, 3, .Picked))
+    b.wait(400)
+    assert b.liquids().len() == 1
+    b.desk.win.blood = 0
+    b.scene.invalidate()
+    step(mut b.scene, b.desk)
+    assert b.liquids().is_empty() && !b.scene.wants_frame_now()
+}
+
+test "a list that covers the walker covers the steps, and the diamond's drop is left" {
+    let b = bled(50, pulled(Pull { n: 1, id: 3, part: 50 }))
+    for i in 10u64..40u64 { b.desk.win.sidebar.rows.push(.Tab(TabRow { id: i, title: "Tab" })) }
+    b.scene.invalidate()
+    b.wait(1500)
+    assert b.liquids().len() == 1
+    assert b.liquids()[0].w < 20.0
+}
+
+test "no drop falls from or to a row that is folded away or scrolled out of sight" {
+    let b = bled(50, Flow {})
+    b.desk.win.sidebar.rows = [.Group(GroupRow { id: 50, title: "Group", folded: true }), .Tab(TabRow { id: 1, title: "In", in_group: true }), .Tab(TabRow { id: 2, title: "Out" })]
+    b.wait(1000)
+    b.follows(spread(1, 1, .Opened { from: .Some(2) }))
+    b.wait(1000)
+    b.follows(spread(2, 1, .Opened { from: .Some(2) }))
+    b.wait(250)
+    assert b.liquids().is_empty()
+    // From a hidden row to one in sight there is no fall, only the film.
+    b.follows(spread(3, 2, .Opened { from: .Some(1) }))
+    b.wait(60)
+    assert b.liquids().len() == 2
+}
+
+test "a load that was over at once draws no longer than its stain takes to show, and nothing when that is there" {
+    let b = bled(50, pulled(Pull { n: 1, id: 3, state: .Ready, seen: true, quick: true }))
+    assert b.scene.wants_frame_now()
+    b.wait(1300)
+    assert b.liquids().len() == 1 && !b.scene.wants_frame_now()
+    b.follows(pulled(Pull { n: 2, id: 3, state: .Ready, seen: true, quick: true, again: true }))
+    assert b.liquids().len() == 1 && !b.scene.wants_frame_now()
+}
+
+test "without the engraving there is no blood on its steps and no frame for it, and the row's own goes on" {
+    let running = pulled(Pull { n: 1, id: 3 })
+    let ready = pulled(Pull { n: 1, id: 3, state: .Ready, seen: true })
+    for stone in [true, false] {
+        let b = bled(50, Flow {})
+        if !stone { b.desk.art = Art {} }
+        b.follows(running)
+        b.wait(1500)
+        // The drop under the diamond, and the trickle beside it.
+        assert (b.liquids().len() > 1) == stone && !b.liquids().is_empty() && b.scene.wants_frame_now()
+        b.follows(ready)
+        b.wait(200)
+        assert b.scene.wants_frame_now()
+        b.wait(400)
+        assert b.scene.wants_frame_now() == stone && b.liquids().is_empty() != stone
+        b.follows(pulled(Pull { n: 2, id: 3, state: .Ready, seen: true, quick: true }))
+        b.wait(100)
+        assert b.scene.wants_frame_now() == stone
+        assert b.liquids().is_empty() != stone
+        b.follows(spread(3, 3, .Picked))
+        b.wait(400)
+        assert b.liquids().len() == 1 && b.scene.wants_frame_now()
+    }
+}

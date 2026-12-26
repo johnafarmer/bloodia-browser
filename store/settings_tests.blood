@@ -1,0 +1,49 @@
+namespace store
+
+priv fn restored(root: str) -> app.Settings needs { std.sys.Fs } {
+    let s = app.Settings.new()
+    s.restore(load_settings(root))
+    s
+}
+
+priv fn chosen(values: Vec<(str, str)>) -> str { app.settings_of(values) }
+
+test "settings come back, a damaged file gives the state before it, and two give the usual values and nothing else is lost" {
+    provide { std.sys.MemFs } {
+        assert load_settings("/r") == "" && !std.sys.Fs.exists("/r")?
+        keep_settings("/r", chosen([("theme", "light")]))?
+        keep_settings("/r", chosen([("theme", "light"), ("blood", "35")]))?
+        assert restored("/r").amount(app.BLOOD) == 35 && restored("/r").choice(app.THEME) == .Light
+        std.sys.Fs.write("/r/state/session", std.bytes.of_str("the session"))?
+        std.sys.Fs.write("/r/state/settings", std.bytes.of_str("35"))?
+        assert restored("/r").choice(app.THEME) == .Light && restored("/r").amount(app.BLOOD) == 50
+        std.sys.Fs.write("/r/state/settings", std.bytes.of_str("35"))?
+        std.sys.Fs.write("/r/state/settings.previous", std.bytes.of_str("35"))?
+        assert load_settings("/r") == "" && std.sys.Fs.read_text("/r/state/session")? == "the session"
+        // And they can be chosen again.
+        keep_settings("/r", chosen([("blood", "7")]))?
+        assert restored("/r").amount(app.BLOOD) == 7
+    }
+}
+
+test "a file whose sum is right but which is no list of settings counts as damaged" {
+    provide { std.sys.MemFs } {
+        keep_settings("/r", chosen([("theme", "dark")]))?
+        settings_slot("/r").save("{\"theme\":\"light\"}")?
+        assert restored("/r").choice(app.THEME) == .Dark
+    }
+}
+
+test "a file of a newer Bloodia gives the usual values and stays as it is" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r/state")?
+        let inner = "settings 2\nsomething new"
+        let newer = std.bytes.of_str("bloodia ${std.text.to_hex(std.hash.blake3(std.bytes.of_str(inner)).to_vec())}\n$inner")
+        std.sys.Fs.write("/r/state/settings", newer)?
+        // An old file beside it is no way around it.
+        Slot { path: "/r/state/theme", kind: "theme" }.save("light")?
+        assert load_settings("/r") == ""
+        keep_settings("/r", chosen([("theme", "dark")]))?
+        assert std.sys.Fs.read("/r/state/settings")? == newer
+    }
+}

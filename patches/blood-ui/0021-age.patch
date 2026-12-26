@@ -1,0 +1,101 @@
+diff --git a/pkg/ui/motion/book.blood b/pkg/ui/motion/book.blood
+index 71d766d..7af95f6 100644
+--- a/pkg/ui/motion/book.blood
++++ b/pkg/ui/motion/book.blood
+@@ -89,6 +89,21 @@ fn SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.
+     b.items[i].track.sample(now_ns).x
+ }
+ 
++/// The seconds since `id` was first asked for, up to `lasts`. A `lasts` that is already past stops it where it is.
++fn SpringBook.age(mut b: ui.engine.SpringBook, id: ui.Id, lasts: f32, now_ns: u64) -> f32 {
++    let known = b.find(id)
++    let first = if known is .Some(i) { b.items[i].seen != b.draw } else { true }
++    // Asking for the target it has keeps the books and moves nothing.
++    let goal: f32 = if known is .Some(i) { b.items[i].track.target() } else { 0.0 }
++    let x = b.at(id, goal, ui.motion.SNAP, now_ns)
++    if b.probing || !first { return x }
++    let i = b.next - 1
++    let to = std.num.max(ui.nonneg_f32(lasts), x)
++    if b.pref != ui.MotionPref.Full { b.items[i].track.snap(to) }
++    else if to != b.items[i].track.target() { b.items[i].track.retarget(to, .Rate(1.0), now_ns) }
++    b.items[i].track.sample(now_ns).x
++}
++
+ /// Keeps what the draw at `now_ns` asked for and drops the springs it left out.
+ @budget(max_heap_allocs: 0)
+ fn SpringBook.commit(mut b: ui.engine.SpringBook, now_ns: u64) {
+diff --git a/pkg/ui/spring_book_tests.blood b/pkg/ui/spring_book_tests.blood
+index 1e1de42..b14f429 100644
+--- a/pkg/ui/spring_book_tests.blood
++++ b/pkg/ui/spring_book_tests.blood
+@@ -874,3 +874,50 @@ test "dragging something else mid-slide neither loses the spring nor nudges it"
+     assert still > 0.0 && still < 100.0
+     assert bar_after_five(true) == still
+ }
++
++@derive(Copy)
++struct Aged { asks: bool = true, lasts: f32 = 0.5, rev: u64 = 0 }
++
++fn draw_aged(s: Aged, mut v: ui.View<Say>) {
++    let wide: f32 = if s.asks { 1.0 + 100.0 * v.age("fall", s.lasts) } else { 1.0 }
++    v.row("root", ui.Box { h: .Fixed(40.0) }) { mut v => v.spacer("side", .Fixed(wide), .Fixed(40.0)) }
++}
++
++fn update_aged(mut s: Aged, move msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> {
++    match msg { .Hide => s.asks = !s.asks, .Toggle => s.lasts = 0.0, _ => s.rev += 1 }
++    move cmds
++}
++
++fn aged(mut w: ui.Scene<Say>, mut s: Aged, at_ms: u64) -> f32 {
++    let sh = ui.FakeShell {}
++    w.input_with(mut s, .Tick { now_ns: at_ms * MS }, draw_aged, update_aged)
++    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_aged)
++    (side(w) - 1.0) / 100.0
++}
++
++test "an age counts seconds from the first ask, and asks for frames until it has lasted" {
++    let (w, s) = (opened(), Aged {})
++    assert aged(mut w, mut s, 1000) == 0.0 && w.wants_frame_now()
++    assert (aged(mut w, mut s, 1250) - 0.25).abs() < 0.001 && w.wants_frame_now()
++    assert aged(mut w, mut s, 1600) == 0.5 && !w.wants_frame_now()
++}
++
++test "an age starts over once a draw stopped asking, and stops at once when told to" {
++    let (w, s) = (opened(), Aged {})
++    let _ = aged(mut w, mut s, 1000)
++    let _ = aged(mut w, mut s, 1300)
++    ui.dispatch_with(mut w, mut s, .Toggle, draw_aged, update_aged)
++    assert (aged(mut w, mut s, 1300) - 0.3).abs() < 0.001 && !w.wants_frame_now()
++    assert (aged(mut w, mut s, 1900) - 0.3).abs() < 0.001
++    ui.dispatch_with(mut w, mut s, .Hide, draw_aged, update_aged)
++    let _ = aged(mut w, mut s, 2000)
++    s.lasts = 0.5
++    ui.dispatch_with(mut w, mut s, .Hide, draw_aged, update_aged)
++    assert aged(mut w, mut s, 2000) == 0.0 && w.wants_frame_now()
++}
++
++test "less motion goes straight to the end of an age" {
++    let (w, s) = (opened(), Aged {})
++    w.prefer(.Instant)
++    assert aged(mut w, mut s, 1000) == 0.5 && !w.wants_frame_now()
++}
+diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
+index bbcbc50..937c3ec 100644
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -2609,6 +2609,15 @@ pub fn View.spring<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.m
+     v.springs.at(scope_id(v).child(name), target, token, v.now_ns)
+ }
+ 
++/// How many seconds ago a draw first asked for `name`, up to `lasts`, for a movement worked out from its age.
++/// `draw` runs each frame until then. A `lasts` that is already past stops the count where it is. Like a
++/// spring it is forgotten once a draw stops asking, and less motion goes straight to `lasts`.
++pub fn View.age<Msg>(mut v: ui.View<Msg>, name: str, lasts: f32) -> f32 {
++    v.memo.recording = .None
++    v.memo_poisoned = true
++    v.springs.age(scope_id(v).child(name), lasts, v.now_ns)
++}
++
+ /// Interpolate the fixed width and/or height of the target node (open container, just-closed
+ /// container, or leaf) before placement. Fill and Hug remain constraints. Use the style's
+ /// transition, or REFLOW by default.

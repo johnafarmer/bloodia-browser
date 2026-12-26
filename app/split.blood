@@ -1,0 +1,208 @@
+/// Split view: two tabs side by side. They are neighbors in the list, the left one first, in the same group or in none,
+/// and move as one. The selected tab is the pane the person is in. Pins are never split.
+///
+/// The rules are those of Ardia 0.2.53, less more than two panes and panes above each other.
+namespace app
+
+/// A tab's place in its pair. Both halves have the same `share`.
+@derive(Copy, Eq, Show)
+pub struct Half {
+    pub other: TabId
+    pub right: bool = false
+    /// The left pane's part of the room, out of `WHOLE`.
+    pub share: u64 = EVEN
+}
+
+pub const WHOLE: u64 = 10000
+pub const EVEN: u64 = 5000
+/// No pane gets less, whatever a session file or a very wide window says.
+priv const LEAST: u64 = 500
+
+fn fair(share: u64) -> u64 { std.num.clamp(share, LEAST, WHOLE - LEAST) }
+
+fn Tab.is_right(t: Tab) -> bool { if t.split is .Some(h) { h.right } else { false } }
+
+/// The tab that shares the row with this one.
+pub fn TabList.other_half(l: TabList, tab: Option<TabId>) -> Option<TabId> {
+    let .Some(i) = l.index_of(tab) else { return .None }
+    if l.tabs[i].split is .Some(h) { .Some(h.other) } else { .None }
+}
+
+/// The half of `tab`'s row that a person goes back to: the selected one, else the one used last.
+fn TabList.front_half(l: TabList, tab: Tab) -> TabId {
+    let .Some(o) = l.index_of(l.other_half(.Some(tab.id))) else { return tab.id }
+    if l.selected == .Some(tab.id) { return tab.id }
+    if l.selected == .Some(l.tabs[o].id) || l.tabs[o].last_used > tab.last_used { l.tabs[o].id } else { tab.id }
+}
+
+/// Where the row of the tab at `t` ends.
+fn TabList.past_row(l: TabList, t: u64) -> u64 { if l.tabs[t].split is .Some(h) && !h.right { t + 2 } else { t + 1 } }
+
+/// Takes the tab at `t` out of the list, with its other half, in the order they stand in.
+fn TabList.lift(mut l: TabList, t: u64) -> Vec<Tab> {
+    let first = if l.tabs[t].is_right() { t - 1 } else { t }
+    let row: Vec<Tab> = []
+    for _ in first..l.past_row(first) { if l.tabs.try_remove(first) is .Some(tab) { row.push(move tab) } }
+    row
+}
+
+/// Ends each pair that is not whole any more, and puts each right half behind its left one.
+fn TabList.mend(mut l: TabList) {
+    for i in 0..l.tabs.len() {
+        let .Some(h) = l.tabs[i].split else { continue }
+        let whole = if l.index_of(.Some(h.other)) is .Some(o) {
+            let mine = Half { other: l.tabs[i].id, right: !h.right, ..h }
+            l.tabs[o].split == .Some(mine) && !l.tabs[i].pinned && !l.tabs[o].pinned && l.tabs[o].group == l.tabs[i].group
+        } else { false }
+        if !whole { l.tabs[i].split = .None }
+    }
+    for i in 0..l.tabs.len() {
+        let .Some(h) = l.tabs[i].split else { continue }
+        if h.right || (i + 1 < l.tabs.len() && l.tabs[i + 1].id == h.other) { continue }
+        let .Some(o) = l.index_of(.Some(h.other)) else { continue }
+        let .Some(right) = l.tabs.try_remove(o) else { continue }
+        l.put(if o < i { i } else { i + 1 }, [move right])
+    }
+}
+
+/// Makes the two tabs a pair where the anchor is, in its group.
+priv fn TabList.pair(mut l: TabList, tab: TabId, anchor: TabId, right: bool, share: u64) {
+    let .Some(from) = l.index_of(.Some(tab)) else { return }
+    let .Some(moved) = l.tabs.try_remove(from) else { return }
+    let .Some(a) = l.index_of(.Some(anchor)) else { return }
+    moved.group = l.tabs[a].group
+    moved.split = .Some(Half { other: anchor, right, share })
+    l.tabs[a].split = .Some(Half { other: tab, right: !right, share })
+    l.put(if right { a + 1 } else { a }, [move moved])
+    l.tidy()
+}
+
+/// Whether the tab can get another one beside it.
+pub fn Tab.can_split(t: Tab) -> bool { !t.pinned && t.split.is_none() && !t.is_own() }
+
+/// Opens `url` in a new pane right of the tab and goes there. Without `url` the pane is empty.
+pub fn Model.open_beside(mut m: Model, tab: TabId, url: str, now: u64) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    if !m.at(s).can_split() { return [] }
+    let id = TabId { n: m.mint() }
+    let new = Tab { id, opener: .Some(tab) }
+    new.aim(url)
+    m.windows[s.w].lists[s.l].put(s.t + 1, [move new])
+    m.windows[s.w].lists[s.l].pair(id, tab, true, EVEN)
+    if m.spot(id) is .Some(n) { m.activate(n, now) }
+    m.finish()
+}
+
+/// Puts a tab of the same list beside `anchor`, and goes to it.
+pub fn Model.put_beside(mut m: Model, tab: TabId, anchor: TabId, right: bool, now: u64) -> Vec<PageOp> {
+    let (.Some(s), .Some(a)) = (m.spot(tab), m.spot(anchor)) else { return [] }
+    if tab == anchor || s.w != a.w || s.l != a.l || !m.at(s).can_split() || !m.at(a).can_split() { return [] }
+    m.windows[s.w].lists[s.l].pair(tab, anchor, right, EVEN)
+    if m.spot(tab) is .Some(n) { m.activate(n, now) }
+    m.finish()
+}
+
+/// Puts a tab of the same list in the place of an empty pane, which goes. The tab leaves the pair it was in.
+pub fn Model.fill_pane(mut m: Model, empty: TabId, tab: TabId, now: u64) -> Vec<PageOp> {
+    let (.Some(e), .Some(s)) = (m.spot(empty), m.spot(tab)) else { return [] }
+    let .Some(h) = m.at(e).split else { return [] }
+    if e.w != s.w || e.l != s.l || h.other == tab || !m.at(e).is_new_tab_page() || m.at(s).pinned || m.at(s).is_settings() { return [] }
+    let _ = m.windows[e.w].lists[e.l].tabs.try_remove(e.t)
+    m.windows[e.w].lists[e.l].mend()
+    m.windows[e.w].lists[e.l].split_up(tab)
+    m.windows[e.w].lists[e.l].pair(tab, h.other, h.right, h.share)
+    m.forget_missing_openers(e.w, e.l)
+    if m.spot(tab) is .Some(n) { m.activate(n, now) }
+    m.finish()
+}
+
+/// Whether the tab is an empty pane beside another tab.
+pub fn Tab.is_empty_pane(t: Tab) -> bool { t.split.is_some() && t.is_new_tab_page() }
+
+priv fn TabList.split_up(mut l: TabList, tab: TabId) {
+    if l.index_of(.Some(tab)) is .Some(t) { l.tabs[t].split = .None }
+    l.mend()
+}
+
+/// Makes the pair two rows again.
+pub fn Model.separate(mut m: Model, tab: TabId) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    if m.at(s).split.is_none() { return [] }
+    m.windows[s.w].lists[s.l].split_up(tab)
+    m.finish()
+}
+
+/// The two panes change places, each with its own width.
+pub fn Model.flip(mut m: Model, tab: TabId) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    let .Some(h) = m.at(s).split else { return [] }
+    m.windows[s.w].lists[s.l].set_halves(tab, Half { right: !h.right, share: WHOLE - h.share, ..h })
+    m.finish()
+}
+
+/// Moves the tab's pane to the right or the left. The widths stay where they are.
+pub fn Model.move_pane(mut m: Model, tab: TabId, right: bool) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    let .Some(h) = m.at(s).split else { return [] }
+    if h.right == right { return [] }
+    m.windows[s.w].lists[s.l].set_halves(tab, Half { right, ..h })
+    m.finish()
+}
+
+/// Gives the left pane this much of the room, out of `WHOLE`.
+pub fn Model.share_room(mut m: Model, tab: TabId, share: u64) -> Vec<PageOp> {
+    let .Some(s) = m.spot(tab) else { return [] }
+    let .Some(h) = m.at(s).split else { return [] }
+    if h.share == fair(share) { return [] }
+    m.windows[s.w].lists[s.l].set_halves(tab, Half { share: fair(share), ..h })
+    m.finish()
+}
+
+priv fn TabList.set_halves(mut l: TabList, tab: TabId, half: Half) {
+    let (.Some(t), .Some(o)) = (l.index_of(.Some(tab)), l.index_of(.Some(half.other))) else { return }
+    l.tabs[t].split = .Some(half)
+    l.tabs[o].split = .Some(Half { other: tab, right: !half.right, ..half })
+    l.mend()
+}
+
+/// Puts a reopened tab, which is not in the list yet, back beside the half that stayed. False when that one is gone or
+/// has another.
+fn TabList.rejoin(mut l: TabList, tab: Tab) -> bool {
+    let .Some(h) = tab.split else { return false }
+    let .Some(o) = l.index_of(.Some(h.other)) else { return false }
+    if !l.tabs[o].can_split() && !(l.tabs[o].is_new_tab_page() && l.tabs[o].split.is_none()) { return false }
+    let back = tab.clone()
+    back.split = .None
+    l.put(o + 1, [move back])
+    l.pair(tab.id, h.other, h.right, h.share)
+    true
+}
+
+/// A tab that comes back has a new id. Its half, open or closed, has to know it.
+fn Model.renumber(mut m: Model, was: TabId, now: TabId) {
+    let old = std.mem.take(mut m.closed)
+    let entries: Vec<Closed> = []
+    for entry in move old {
+        entries.push(match move entry {
+            .Tab { tab, group, window, profile, at } => {
+                renumber_half(mut tab, was, now)
+                .Tab { tab: move tab, group, window, profile, at }
+            }
+            .Group { group, tabs, all, window, profile, at } => {
+                for tab in mut tabs { renumber_half(mut tab, was, now) }
+                renumber_place(mut all, was, now)
+                .Group { group, tabs: move tabs, all: move all, window, profile, at }
+            }
+            .Window { window } => .Window { window: move window }
+        })
+    }
+    m.closed = move entries
+}
+
+fn renumber_place(mut all: Vec<TabId>, was: TabId, now: TabId) {
+    for t in 0..all.len() { if all[t] == was { all[t] = now } }
+}
+
+fn renumber_half(mut tab: Tab, was: TabId, now: TabId) {
+    if tab.split is .Some(h) { if h.other == was { tab.split = .Some(Half { other: now, ..h }) } }
+}

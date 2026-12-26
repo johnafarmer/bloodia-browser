@@ -1,7 +1,7 @@
 /// The whole window drawn with no graphics and no real font, and what a person's input makes of it.
 namespace skin
 
-struct Desk { pub win: WindowView, pub did: Vec<Act> }
+struct Desk { pub win: WindowView, pub did: Vec<Act>, pub art: Art = Art {} }
 
 fn desk(frame: Frame, move body: Body) -> Desk {
     Desk {
@@ -22,7 +22,14 @@ fn desk(frame: Frame, move body: Body) -> Desk {
     }
 }
 
-fn paint_desk(d: Desk, mut v: ui.View<Act>) { draw(d.win, Art {}, mut v) }
+fn small_menu() -> MenuView {
+    MenuView {
+        kind: .Profile, x: 14.0, y: 126.0
+        items: [.Entry { id: 1, label: "Home", keys: "", enabled: true, checked: true }, .Line, .Entry { id: 2, label: "New profile", keys: "", enabled: true, checked: false }]
+    }
+}
+
+fn paint_desk(d: Desk, mut v: ui.View<Act>) { draw(d.win, d.art, mut v) }
 
 fn on_desk(mut d: Desk, move act: Act, move cmds: ui.Cmds<Act>) -> ui.Cmds<Act> {
     d.did.push(move act)
@@ -182,7 +189,7 @@ test "the new tab page takes typing, Enter and a recent page" {
     w.input_with(mut d, .Commit { text: "x" }, paint_desk, on_desk)
     w.input_with(mut d, .Key { key: .Enter }, paint_desk, on_desk)
     click(mut w, mut d, 360.0, 364.0)
-    assert d.did == [Act.Type { text: "x" }, Act.Go { mods: ui.Mods {} }, Act.PickRecent { id: 4 }]
+    assert d.did == [Act.EditHome, Act.Type { text: "x" }, Act.Go { mods: ui.Mods {} }, Act.PickRecent { id: 4 }]
 }
 
 test "a pin can be dragged, and a middle click closes it" {
@@ -199,7 +206,7 @@ test "the app's keys come through a menu and the command bar, and Tab with Contr
     for over in 0..3 {
         let d = desk(.Linux, .Page)
         d.win.keys = [hot]
-        if over == 1 { d.win.menu = .Some(theme_menu(.Linux, 280.0, .Dark, BLOOD)) }
+        if over == 1 { d.win.menu = .Some(small_menu()) }
         if over == 2 { d.win.command = .Some(CommandView { field: ui.TextField {}, rows: [] }) }
         let w = open(d)
         if over == 2 { w.input_with(mut d, .Focus { id: command_field() }, paint_desk, on_desk) }

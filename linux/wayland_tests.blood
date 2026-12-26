@@ -148,7 +148,7 @@ test "Wayland holds typing read with Escape until the keyboard returns from the 
         tell(handle, .Did { act: .CloseCommand })
         engine.fake.Fake.clear()
         // Ctrl+A has a name even in the headless window, where there is no layout for printable keys.
-        assert wayland_key(handle, 2, 30, 1, "a") == 0
+        assert wayland_key(handle, 2, 30, 1, "a") == 2
         assert engine.fake.Fake.log().to_str()? == "keyboard.claim {\"time\":2,\"key\":30} 0\n"
         // The next shortcut opens another field in this same dispatch.
         assert wayland_key(handle, 3, 38, 1, "l") == 0
@@ -165,4 +165,70 @@ test "Wayland holds typing read with Escape until the keyboard returns from the 
         assert engine.fake.Fake.log().to_str()? == ""
         close_app(handle)
     } }
+}
+
+test "Wayland gives the window what is typed in the address line of a new tab page that is still over its page" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let address = engine.fake.Fake.reset(2, 104, engine.SURFACE_WAYLAND, c"{\"tab\":1}")
+        engine.fake.Fake.share_display(71)
+        engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"73\"}")
+        let handle = desk(address, "https://1.test/")?
+        tell(handle, .Do { command: .NewTab })
+        engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"74\"}")
+        tell(handle, .Go { address: "https://slow.test/" })
+        let window = first_window(handle)
+        let _ = draw_window(handle, window)
+        let a = std.hot.box_take<App>(handle)
+        a.reading = window
+        assert a.browser.view(window).body is .NewTab(p) && p.over_page
+        let at = skin.new_tab_shape(800.0, 600.0, 280.0).line
+        let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0)
+        for input in [ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
+            a.windows[0].scene.input_with(mut a.browser, input,
+                { b, mut v => app.draw(b, window, skin.Art {}, mut v) },
+                { mut b, move msg, move cmds => app.on_message(mut b, window, move msg, move cmds) })
+        }
+        assert a.windows[0].scene.focused() == skin.address_field()
+        std.hot.box_put<App>(handle, move a)
+        flush(handle)
+        assert std.hot.with_box<App, bool>(handle) { a => a.windows[0].wayland.keyboard != .Page }
+        // 1 keeps a key from the page.
+        assert wayland_key(handle, 7, 30, 0, "a") == 1
+        assert !engine.fake.Fake.log().to_str()?.contains("focus")
+        close_app(handle)
+    } }
+}
+
+test "Wayland gives a page the editing keys typed during a switch in their order, and repeats the one that stays down" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let address = engine.fake.Fake.reset(2, 104, engine.SURFACE_WAYLAND, c"{\"tab\":1}")
+        engine.fake.Fake.share_display(71)
+        engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"73\"}")
+        let handle = desk(address, "https://1.test/")?
+        let window = first_window(handle)
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.reading = window }
+        begin_switch(handle, window)
+        engine.fake.Fake.clear()
+        assert wayland_key(handle, 1, 47, 1, "v") == 2
+        assert wayland_key(handle, 2, 105, 2, "Left") == 2
+        assert wayland_key(handle, 3, 14, 0, "BackSpace") == 2
+        repeat_typed(handle, window, 1)
+        assert typed_keys() == []
+        emit_tab(key_at(handle, 0), "navigation", "{\"committedUrl\":\"https://1.test/\",\"isLoading\":false}")
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.pages[0].ready_at = .Some(0) }
+        finish_wait(handle, window, false)
+        repeat_typed(handle, window, 1)
+        assert typed_keys() == ["v", "ArrowLeft", "Backspace", "Backspace", "Backspace"]
+        // The page has the keyboard to itself again, and Chromium repeats what it was given.
+        assert wayland_key(handle, 4, 30, 0, "a") == 0
+        repeat_typed(handle, window, 1)
+        assert typed_keys().len() == 5
+        close_app(handle)
+    } }
+}
+
+/// The keys pressed in pages so far, by the web's names.
+priv fn typed_keys() -> Vec<str> needs { engine.fake.Fake } {
+    let log = engine.fake.Fake.log().to_str() ?? ""
+    [(line.split("KeyDown\",\"key\":\"")[1]).split("\"")[0].clone() for line in log.lines() if line.contains("KeyDown\",\"key\"")]
 }

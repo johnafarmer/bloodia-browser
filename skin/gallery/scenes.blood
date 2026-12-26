@@ -16,6 +16,8 @@ pub struct Scene {
     pub page: bool = false
     /// Milliseconds after which the picture is taken, once the command bar has begun to close.
     pub closing: u64 = 0
+    /// What the window shows next, and for how many seconds. The picture is taken at the end of the last.
+    pub beats: Vec<(skin.WindowView, f32)> = []
     /// The command bar has no abbey.
     pub bare: bool = false
 }
@@ -41,6 +43,8 @@ const LEAF: u64 = 20
 const LETTERS: u64 = 21
 const PAPER: u64 = 22
 pub const SITES: u64 = 23
+/// After the strip.
+pub const INK: u64 = 23
 
 priv fn tab(id: u64, title: str, icon: ui.ImageId) -> skin.TabRow { skin.TabRow { id, title: title.clone(), icon } }
 
@@ -82,6 +86,22 @@ priv fn main_window(sites: [ui.ImageId], frame: skin.Frame, light: bool) -> skin
             profile: "Home", host: "nga.gov", pins: pins(sites, 4), rows: rows(sites, 0, true)
         }
     }
+}
+
+/// Two sites side by side, in the group's first row.
+fn split(sites: [ui.ImageId], frame: skin.Frame, light: bool) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    let all = rows(sites, 0, false)
+    win.sidebar.rows = [
+        .Group(skin.GroupRow { id: 100, title: "Weekend in Essex" })
+        .Pair(skin.PairRow {
+            left: skin.TabRow { in_group: true, selected: true, ..tab(1, "Wivenhoe Park, Essex", sites[PAINTING]) }
+            right: skin.TabRow { in_group: true, ..tab(4, "Frankenstein, chapter 5", sites[BOOK]) }
+        })
+    ]
+    for i in [2u64, 3u64, 5u64, 6u64, 7u64] { win.sidebar.rows.push(all[i].clone()) }
+    win.body = .Pair(skin.PairView { left: skin.PaneView { id: 1, host: "nga.gov" }, right: skin.PaneView { id: 4, host: "gutenberg.org" } })
+    win
 }
 
 priv fn new_tab(sites: [ui.ImageId], frame: skin.Frame, light: bool) -> skin.WindowView {
@@ -191,6 +211,8 @@ priv fn with_menu(move win: skin.WindowView, kind: skin.MenuKind) -> skin.Window
 pub fn scenes(sites: [ui.ImageId]) -> Vec<Scene> {
     let list: Vec<Scene> = [
         Scene { name: "liquid", w: 560.0, h: 326.0, win: main_window(sites, .Mac, false) }
+        Scene { name: "pool", w: 1440.0, h: 960.0, win: new_tab(sites, .Mac, false) }
+        Scene { name: "pool-light", w: 1440.0, h: 960.0, win: new_tab(sites, .Mac, true) }
         Scene { name: "main", w: 1440.0, h: 960.0, win: main_window(sites, .Mac, false) }
         Scene { name: "newtab", w: 1440.0, h: 960.0, win: new_tab(sites, .Mac, false) }
         Scene { name: "linux", w: 1440.0, h: 960.0, win: main_window(sites, .Linux, false) }
@@ -229,6 +251,14 @@ pub fn scenes(sites: [ui.ImageId]) -> Vec<Scene> {
     dragged.sidebar.held = .Some(skin.Held { id: 5, y: 452.0 })
     list.push(Scene { name: "dragged", w: 1000.0, h: 700.0, win: dragged })
     for light in [false, true] {
+        let end = if light { "-light" } else { "" }
+        list.push(Scene { name: "split$end", w: 1440.0, h: 960.0, win: split(sites, .Mac, light), page: true })
+        let bar = split(sites, .Linux, light)
+        bar.command = .Some(skin.CommandView { field: ui.TextField {}, rows: [] })
+        bar.body = .Pair(skin.PairView { left: skin.PaneView { id: 1, host: "nga.gov" }, right: skin.PaneView { id: 4, bare: true, empty: true }, on_right: true })
+        list.push(Scene { name: "split-empty$end", w: 1000.0, h: 700.0, win: bar, page: true })
+    }
+    for light in [false, true] {
         let win = main_window(sites, .Linux, light)
         win.focused = false
         list.push(Scene { name: if light { "unfocused-light" } else { "unfocused" }, w: 1000.0, h: 700.0, win })
@@ -240,5 +270,6 @@ pub fn scenes(sites: [ui.ImageId]) -> Vec<Scene> {
         }
     }
     more_scenes(sites, mut list)
+    moments(sites, mut list)
     list
 }

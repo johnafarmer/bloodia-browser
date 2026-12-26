@@ -21,27 +21,20 @@ case "$system" in
   *) echo "Bloodia does not run on $system yet" >&2; exit 1 ;;
 esac
 
-blood="$(tools/get-blood)"
-engine="$(tools/get-engine)"
 [ $# -eq 0 ] || export BLOODIA_URL="$1"
 
 if [ "$system" = Darwin ]; then
-  # The helpers live inside the signed framework, relative to the app executable.
-  contents="$PWD/build/Bloodia.app/Contents"
-  mkdir -p "$contents/MacOS"
-  cp mac/Info.plist "$contents/Info.plist"
-  ditto "$engine" "$contents/Frameworks"
-  mkdir -p "$contents/Resources/look"
-  cp -R look/fonts look/assets "$contents/Resources/look/"
-  "$blood/blood" build mac.main --dev -o "$contents/MacOS/Bloodia"
-
+  app="$(tools/mac-app)"
   profile="$(mktemp -d)"
   trap 'rm -rf "$profile"' EXIT
-  ARDIA_DATA_DIR="$profile" "$contents/MacOS/Bloodia" --user-data-dir="$profile/Chromium" \
+  ARDIA_DATA_DIR="$profile" "$app/Contents/MacOS/Bloodia" --user-data-dir="$profile/Chromium" \
     --profile-directory=Default --no-first-run --no-default-browser-check --use-mock-keychain \
     --disable-sync --disable-background-networking
   exit
 fi
+
+blood="$(tools/get-blood)"
+engine="$(tools/get-engine)"
 
 # The engine loads libardia_app.so from its own folder, which it finds through its real path. So Bloodia gets a folder of
 # hard links to the engine's files with its own library in place, and the download itself stays as it came.
@@ -71,13 +64,12 @@ fi
 export BREAKPAD_DUMP_LOCATION="$profile/Crash Reports"
 # Without this the engine uses the folder of an installed Ardia.
 export ARDIA_DATA_DIR="$profile"
-# Bloodia cannot ask the person yet, so the engine refuses what a page needs permission for (linux/refuse.blood).
-set -- "--ozone-platform=$platform" "--user-data-dir=$profile/Chromium" --no-first-run --deny-permission-prompts $store
+set -- "--ozone-platform=$platform" "--user-data-dir=$profile/Chromium" --no-first-run $store
 if [ "$platform" = wayland ]; then
   # Chromium's Wayland thread reads for both clients, including during Vulkan presentation.
   set -- --ardia-shared-wayland-display "$@"
 fi
-# The engine reads this before it loads Bloodia, and without it a page could put a file in the downloads folder.
+# The engine reads the profiles before it loads Bloodia. Without this a page could put a file in the downloads folder.
 BLOOD_CC="$PWD/tools/clang" "$blood/blood" build store.prepare.main -o build/prepare
 build/prepare "$profile"
 status=0

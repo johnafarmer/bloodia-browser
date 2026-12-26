@@ -10,7 +10,41 @@ fn host_of(url: str) -> str {
     authority[from..].clone()
 }
 
-/// Only `https:` counts as safe, and only when its page loaded.
-fn safety_of(url: str, failed: bool) -> skin.Safety {
-    if after_web_scheme(url) == 0 || failed { .Local } else if starts_with_fold(url, "https://") { .Secure } else { .Open }
+/// How the page came, as the engine says.
+@derive(Copy, Eq, Show)
+pub enum Link {
+    /// The engine has not said, or used a word Bloodia does not know.
+    Unknown
+    Secure
+    /// The page came safely, but parts of it did not.
+    Mixed
+    Open
+    /// The engine does not trust the site's certificate. The person may have let the page pass all the same.
+    BadCertificate
+}
+
+/// The origin of a web address, as the engine's services want it. Empty for any other address.
+fn origin_of(url: str) -> str {
+    let host = host_of(url)
+    if host.is_empty() { "" } else if starts_with_fold(url, "https://") { "https://$host" } else { "http://$host" }
+}
+
+/// How the page at `url` came. The engine tells this and the address apart, and either can be first, so what it said of
+/// another site is not taken for this one. A page that changes its own address stays on its site.
+fn Live.link_of(p: Live, url: str) -> Link { if p.linked == origin_of(url) { p.link } else { .Unknown } }
+
+/// What the sign beside the host says. An address that starts with `https:` proves nothing: only the engine's word closes
+/// the lock.
+fn safety_of(url: str, failed: bool, link: Link) -> skin.Safety {
+    if after_web_scheme(url) == 0 { return .Local }
+    if link == .BadCertificate { return .Open }
+    if failed { return .Local }
+    if !starts_with_fold(url, "https://") { return .Open }
+    match link { .Secure => .Secure, .Mixed | .Open => .Open, _ => .Local }
+}
+
+/// The sign for `t`, wherever its host is shown.
+fn Browser.safety(b: Browser, t: Tab) -> skin.Safety {
+    let link: Link = if b.live(t.page ?? PageId { n: 0 }) is .Some(p) { b.pages[p].link_of(t.url) } else { .Unknown }
+    safety_of(t.url, t.failed, link)
 }

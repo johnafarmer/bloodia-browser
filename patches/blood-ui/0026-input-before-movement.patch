@@ -1,0 +1,34 @@
+diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
+index 01980e5..c61b3b4 100644
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -287,6 +287,13 @@ pub fn Scene.prefer<Msg>(mut w: ui.Scene<Msg>, pref: ui.MotionPref) {
+ @budget(max_heap_allocs: 0)
+ pub fn Scene.clock<Msg>(w: ui.Scene<Msg>) -> ui.motion.Clock { w.clock }
+ 
++/// Internal to `pkg/ui`: moves the scene's time on without asking for a frame.
++@budget(max_heap_allocs: 0)
++fn Scene.reach<Msg>(mut w: ui.Scene<Msg>, now_ns: u64) {
++    w.now_ns = now_ns
++    let _ = w.clock.advance(now_ns)
++}
++
+ /// Pauses the scene's motion clock without jumping when resumed.
+ /// Affects only `Scene.clock()` (driven by `Input.Tick` / `rebase_clock` for app-owned
+ /// `ui.motion` tracks); internal `Tracks` (`w.motion`), `Cmds.after` timers, and scroll
+diff --git a/pkg/ui/window/core.blood b/pkg/ui/window/core.blood
+index 8808300..851f090 100644
+--- a/pkg/ui/window/core.blood
++++ b/pkg/ui/window/core.blood
+@@ -730,7 +730,10 @@ fn RouteDriver.begin_tick<Msg: std.Clone>(ev: HostEvent, mut w: ui.Scene<Msg>) -
+     if w.quit || ev.kind == EV_QUIT { return (RouteDriver {}, .Done) }
+     if ev.t_ns > w.now_ns {
+         if w.now_ns == 0u64 { w.rebase_clock(ev.t_ns) }
+-        if ev.kind != EV_TICK {
++        if ev.kind != EV_TICK && w.later.is_empty() {
++            // Movement waits for the next tick, or every key and pointer step would draw a frame of its own.
++            w.reach(ev.t_ns)
++        } else if ev.kind != EV_TICK {
+             let (idrv, pump) = InputDriver.begin_input(mut w, ui.Input.Tick { now_ns: ev.t_ns }, 0u64)
+             if !(pump is .Done) {
+                 return (RouteDriver { stage: .TickInput, input: move idrv, ev }, move pump)

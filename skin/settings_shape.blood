@@ -1,0 +1,137 @@
+/// Where the settings page's parts go, from the top left of the page's place in the window. Pure numbers from
+/// `look/README.md`.
+namespace skin
+
+const NAV_W: f32 = 220.0
+const NAV_ROW: f32 = 34.0
+const NAV_STEP: f32 = 37.0
+/// The list's title and the room around it.
+const NAV_TOP: f32 = 77.0
+const COLUMN_W: f32 = 770.0
+/// The least room beside the column.
+const GUTTER: f32 = 32.0
+/// How much of the page around a control scrolls into sight with it. Tab only goes to what is in sight at least in part, so
+/// this reaches past a heading and a line of words to the next control.
+const AROUND: f32 = 144.0
+/// A page narrower than this has its list above the column, and so has one too low for the whole list.
+const NAV_LEAST: f32 = 560.0
+/// A column narrower than this has one card to a row.
+const CARDS_LEAST: f32 = 400.0
+/// A card's picture in the widest column, its edge lines included.
+const THUMB_W: f32 = 229.33
+const THUMB_H: f32 = 148.0
+/// What a group's title takes, the room above and below it included, and what a note under it adds.
+const TITLED: f32 = 69.0
+const NOTED: f32 = 24.0
+/// A row with a note below its name, and one with the note beside it, the line above the row included.
+const TALL_ROW: f32 = 66.0
+const LOW_ROW: f32 = 42.0
+/// What a slider below its words adds to the row.
+const SLIDER_ROOM: f32 = 26.0
+const SLIDER_W: f32 = 280.0
+/// A column narrower than this has a slider below its words.
+const BESIDE_LEAST: f32 = 430.0
+
+pub struct SettingsShape {
+    pub area: ui.Rect
+    /// The list. Beside the column it stays while the column scrolls, above it the list scrolls along.
+    pub nav: ui.Rect
+    pub stacked: bool
+    /// From the page's title to the last group's foot.
+    pub column: ui.Rect
+    /// One for each group of the view.
+    pub groups: Vec<GroupShape>
+    /// The height of all of it.
+    pub tall: f32
+}
+
+@derive(Copy)
+pub struct GroupShape {
+    /// Where the title has its room.
+    pub top: f32
+    /// The box around the rows, or the first card.
+    pub at: ui.Rect
+    /// Cards in a row, and from one card to the next and to the one below.
+    pub across: u64 = 1
+    pub step_x: f32 = 0.0
+    pub step_y: f32 = 0.0
+    /// How much smaller than in the widest column a card's picture is.
+    pub thumb: f32 = 1.0
+    pub note_lines: f32 = 1.0
+}
+
+pub fn settings_shape(frame: Frame, w: f32, h: f32, side: f32, v: SettingsView) -> SettingsShape {
+    let area = page_area(frame, w, h, side)
+    let listed = NAV_TOP + (std.num.max(v.sections.len(), 1) - 1).to_f32() * NAV_STEP + NAV_ROW + 14.0
+    let stacked = area.w < NAV_LEAST || area.h < listed
+    let nav = if stacked { ui.Rect.new(0.0, 0.0, area.w, listed) } else { ui.Rect.new(0.0, 0.0, NAV_W, area.h) }
+    let left = if stacked { 0.0 } else { NAV_W }
+    let wide = std.num.max(std.num.min(COLUMN_W, area.w - left - GUTTER * 2.0), 0.0)
+    let x = (left + (area.w - left - wide) / 2.0).floor()
+    let top = if stacked { nav.h + 24.0 } else { 54.0 }
+    let y = top + 62.0
+    let groups: Vec<GroupShape> = []
+    for g in v.groups {
+        let from = y + TITLED + if g.note.is_empty() { 0.0 } else { NOTED }
+        match g.body {
+            .Cards { of, .. } => {
+                let c = cards_shape(y, ui.Rect.new(x, from, wide, 0.0))
+                let lines = (of.len() + c.across - 1) / c.across
+                y = c.at.y + lines.to_f32() * c.step_y - (c.step_y - c.at.h)
+                groups.push(c)
+            }
+            .Rows { of, low, .. } => {
+                groups.push(GroupShape { top: y, at: ui.Rect.new(x, from, wide, of.len().to_f32() * (if low { LOW_ROW } else { TALL_ROW }) + 1.0) })
+                y = groups[groups.len() - 1].at.bottom()
+            }
+            .Options { of } => {
+                let tall: f32 = 1.0
+                for o in of { tall += o.height(wide) }
+                groups.push(GroupShape { top: y, at: ui.Rect.new(x, from, wide, tall) })
+                y += from - y + tall
+            }
+        }
+    }
+    SettingsShape { area, nav, stacked, column: ui.Rect.new(x, top, wide, y - top), groups, tall: y + if stacked { 24.0 } else { 54.0 } }
+}
+
+priv fn cards_shape(top: f32, room: ui.Rect) -> GroupShape {
+    let across: u64 = if room.w >= CARDS_LEAST { 3 } else { 1 }
+    let gap: f32 = if room.w >= 700.0 { 20.0 } else { 10.0 }
+    let w = (room.w - gap * (across - 1).to_f32()) / across.to_f32()
+    let thumb = ui.clamp01((w - 14.0) / THUMB_W)
+    let note_lines: f32 = if w < 160.0 { 2.0 } else { 1.0 }
+    let at = ui.Rect.new(room.x, room.y, w, 58.0 + THUMB_H * thumb + 20.0 * note_lines)
+    GroupShape { top, at, across, step_x: w + gap, step_y: at.h + gap, thumb, note_lines }
+}
+
+/// Card `i`.
+pub fn GroupShape.card(g: GroupShape, i: u64) -> ui.Rect { g.at.offset((i % g.across).to_f32() * g.step_x, (i / g.across).to_f32() * g.step_y) }
+
+/// How high the option's row is in a column `w` wide, the line above it included.
+fn OptionRow.height(o: OptionRow, w: f32) -> f32 { if o.control is .Slider { .. } && w < BESIDE_LEAST { TALL_ROW + SLIDER_ROOM } else { TALL_ROW } }
+
+/// Option `i`'s row in the box around them, `at.w` wide.
+pub fn GroupShape.option(g: GroupShape, of: Vec<OptionRow>, i: u64) -> ui.Rect {
+    let y: f32 = 1.0
+    for k in 0..i { y += of[k].height(g.at.w) }
+    ui.Rect.new(1.0, y, g.at.w - 2.0, of[i].height(g.at.w) - 1.0)
+}
+
+/// The part of a slider that takes the pointer, in its option's row, which is `w` wide.
+pub fn slider_grip(w: f32) -> ui.Rect {
+    if w + 2.0 < BESIDE_LEAST { return ui.Rect.new(16.0 - GRIP_PAD, TALL_ROW - 6.0, w - 32.0 + GRIP_PAD * 2.0, GRIP_H) }
+    let wide = std.num.min(SLIDER_W, (w + 2.0) * 0.3) + GRIP_PAD * 2.0
+    ui.Rect.new(w - 16.0 + GRIP_PAD - wide, 22.0, wide, GRIP_H)
+}
+
+/// How far the page can scroll: 0 while it fits. The owner of `SettingsView.scroll` keeps it between 0 and this.
+pub fn SettingsShape.room(s: SettingsShape) -> f32 { std.num.max(s.tall - s.area.h, 0.0) }
+
+/// The scroll nearest to `scroll` that shows the page from `top` to `foot` and `AROUND` it. With too little room for that,
+/// what is below goes first, as long as `top` itself stays in sight.
+pub fn scroll_to_setting(h: f32, scroll: f32, top: f32, foot: f32) -> f32 {
+    let highest = std.num.max(top - AROUND, 0.0)
+    let lowest = foot + AROUND - h
+    if lowest > highest { std.num.min(lowest, top) } else { std.num.clamp(scroll, lowest, highest) }
+}

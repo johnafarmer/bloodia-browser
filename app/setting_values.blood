@@ -1,0 +1,109 @@
+/// The values a person has chosen, and reading them.
+///
+/// A value nobody chose is not kept, so a better usual one reaches everyone who never touched that setting. One this build
+/// does not know stays as it is, for the build that does.
+namespace app
+
+pub struct Settings {
+    /// Every setting this system has, in the order of the page.
+    pub list: Vec<Setting>
+    priv kept: Vec<Kept>
+}
+
+/// `number` is worked out once, when the value comes in, so that a read in the middle of drawing costs next to nothing. A
+/// value for one site, or of more than one part, has none.
+priv struct Kept { id: str, profile: ProfileId, of: str, value: Vec<str>, number: Option<u32> }
+
+/// What a read names when the setting is one for all of Bloodia.
+pub const ALL_PROFILES: ProfileId = ProfileId { n: 0xffff_ffff_ffff_ffff }
+
+/// One value in the file. This is all a setting can need, so that a new kind changes nothing here.
+@derive(Eq, Show, std.Json)
+priv struct SavedSetting {
+    id: str
+    /// The profile's number in 16 hex digits, or empty.
+    profile: str
+    /// The one site, command or other thing the value is for, or empty.
+    of: str
+    /// One text for most settings, or all entries of a list in their order.
+    value: Vec<str>
+}
+
+pub fn Settings.new() -> Settings { Settings.with(all_settings()) }
+
+/// `list` less what belongs to another system.
+fn Settings.with(move list: Vec<Setting>) -> Settings {
+    list.retain { s => if s.about.system is .Some(at) { at == System.current() } else { true } }
+    Settings { list: move list, kept: [] }
+}
+
+/// Whether this is what `to_saved` writes.
+pub fn is_saved_settings(body: str) -> bool { (try std.json.decode<Vec<SavedSetting>>(body)).is_ok() }
+
+/// Takes in what the store read, before `Browser.start`. Nothing is asked or heard for it.
+pub fn Settings.restore(mut s: Settings, body: str) {
+    let saved = try { std.json.decode<Vec<SavedSetting>>(body)? } catch { std.json.Bad { .. } => return }
+    for v in saved {
+        let profile = if v.profile.is_empty() { ALL_PROFILES } else { ProfileId.from_hex(v.profile) ?? continue }
+        s.keep(v.id, profile, v.of, v.value)
+    }
+}
+
+pub fn Settings.to_saved(s: Settings) -> str {
+    std.json.encode<Vec<SavedSetting>>([SavedSetting { id: k.id.clone(), profile: if k.profile == ALL_PROFILES { "" } else { k.profile.to_hex() }, of: k.of.clone(), value: k.value.clone() } for k in s.kept])
+}
+
+/// Keeps the one value a setting has, whether or not this build knows it.
+fn Settings.put(mut s: Settings, id: str, value: str, profile: ProfileId) { s.keep(id, profile, "", [value.clone()]) }
+
+priv fn Settings.keep(mut s: Settings, id: str, profile: ProfileId, of: str, value: Vec<str>) {
+    let number: Option<u32> = .None
+    if of.is_empty() && value.len() == 1 { if s.setting(id) is .Some(what) { number = what.number(value[0]) } }
+    let new = Kept { id: id.clone(), profile, of: of.clone(), value: value.clone(), number }
+    if s.kept.find_index({ k => k.id == id && k.profile == profile && k.of == of }) is .Some(i) { s.kept[i] = move new } else { s.kept.push(move new) }
+}
+
+fn Settings.setting(s: Settings, id: str) -> Option<view Setting> {
+    let .Some(i) = s.list.find_index { x => x.about.id == id } else { return .None }
+    s.list.get_view(i)
+}
+
+/// Whether a switch is on. A profile's own needs `profile`: without it this is the usual value.
+pub fn Settings.on(s: Settings, what: Switch, profile: ProfileId = ALL_PROFILES) -> bool {
+    if s.chosen(what.about.id, profile) is .Some(n) { n == 1 } else { what.usual }
+}
+
+/// An amount, always inside its range.
+pub fn Settings.amount(s: Settings, what: Amount, profile: ProfileId = ALL_PROFILES) -> u32 { s.chosen(what.about.id, profile) ?? what.usual }
+
+pub fn Settings.choice<T: std.arena.Ordinal>(s: Settings, what: Choice<T>, profile: ProfileId = ALL_PROFILES) -> T {
+    std.arena.Ordinal.of<T>(if s.chosen(what.about.id, profile) is .Some(n) { n.to_u64() } else { std.arena.Ordinal.index<T>(what.usual) })
+}
+
+priv fn Settings.chosen(s: Settings, id: str, profile: ProfileId) -> Option<u32> {
+    let .Some(i) = s.kept.find_index { k => k.id == id && k.profile == profile && k.of.is_empty() } else { return .None }
+    s.kept[i].number
+}
+
+/// The profile whose value counts when a person in `profile` looks at this setting.
+fn About.holder(a: About, profile: ProfileId) -> ProfileId { match a.whose { .App => ALL_PROFILES, .Profile => profile } }
+
+/// The number any setting has now, for a person in `profile`.
+fn Settings.now(s: Settings, what: Setting, profile: ProfileId) -> u32 { s.chosen(what.about.id, what.about.holder(profile)) ?? what.usual() }
+
+/// Whether the page shows this setting now. Its value is kept while it does not.
+fn Settings.shows(s: Settings, what: Setting, profile: ProfileId) -> bool {
+    let .Some(only) = what.about.only else { return true }
+    let .Some(other) = s.setting(only.id) else { return false }
+    other.number(only.is) == .Some(s.now(other, profile))
+}
+
+/// Whether the setting `id` can have this value.
+pub fn is_setting(id: str, value: str) -> bool { all_settings().any({ s => s.about.id == id && s.number(value).is_some() }) }
+
+/// Values for all of Bloodia, each with its setting's id, as `Settings.restore` reads them.
+pub fn settings_of(values: Vec<(str, str)>) -> str {
+    let s = Settings.new()
+    for (id, value) in values { s.put(id, value, ALL_PROFILES) }
+    s.to_saved()
+}

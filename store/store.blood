@@ -114,6 +114,9 @@ pub fn Store.take_all(mut s: Store, m: app.Model) -> Vec<Write> {
     out
 }
 
+/// See `let_ask`. For a profile made in this run.
+pub fn Store.let_ask(s: Store, name: str) needs { std.sys.Fs } fails { std.sys.IoError } { let_ask(s.root, name)? }
+
 /// See `refuse_downloads`. For a profile made in this run.
 pub fn Store.refuse_downloads(s: Store, name: str) needs { std.sys.Fs } fails { std.sys.IoError } { refuse_downloads(s.root, name)? }
 

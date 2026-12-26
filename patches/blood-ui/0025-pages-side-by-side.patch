@@ -1,0 +1,225 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index 50a8943..97d3cb4 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -534,10 +534,10 @@ pub extern service NativeWindowHost {
+     /// Dispatch pending events on our private queue. Before each press, ask the owner whether to
+     /// queue it for ui (1), skip it (0), queue only repeats (2) or only the press (3).
+     /// Pass context, Wayland time, key, modifiers and the XKB name.
+-    /// Report presses over the child in the same order, so the owner can move the keyboard.
++    /// Report presses over a child in the same order, with its surface, so the owner can move the keyboard.
+     fn wayland_dispatch(host: u64, context: u64,
+         filter: std.ffi.CFn<fn(u64, u32, u32, u32, std.ffi.CStr) -> i32>,
+-        child_press: std.ffi.CFn<fn(u64) -> ()>) = "blood_ui_wayland_dispatch"
++        child_press: std.ffi.CFn<fn(u64, u64) -> ()>) = "blood_ui_wayland_dispatch"
+     /// Cancel an unfinished compose sequence and key repeat when keyboard ownership changes.
+     fn wayland_reset_keys(host: u64) = "blood_ui_wayland_reset_keys"
+     /// Next key repeat on WindowHost.now_ns's clock, or zero if none.
+@@ -547,9 +547,11 @@ pub extern service NativeWindowHost {
+     fn wayland_child(host: u64, surface: u64, x: i32, y: i32) -> i32 = "blood_ui_wayland_child"
+     /// Take the role back, which unmaps the child. Call it before the surface's owner destroys the surface.
+     fn wayland_drop_child(host: u64, surface: u64) = "blood_ui_wayland_drop_child"
+-    /// The frame of the newest child followed by any covers, each x,y,width,height in surface coordinates. Empty when
+-    /// all input belongs to this window.
+-    fn wayland_region(host: u64, rects: [i32]) = "blood_ui_wayland_region"
++    /// Move a child, together with the next `wayland_region`.
++    fn wayland_move_child(host: u64, surface: u64, x: i32, y: i32) = "blood_ui_wayland_move_child"
++    /// The first `frames` boxes belong to children and the rest cover them, each x,y,width,height in surface
++    /// coordinates. Empty when all input belongs to this window.
++    fn wayland_region(host: u64, rects: [i32], frames: u64) = "blood_ui_wayland_region"
+     /// The X11 window id, or `0` for a window that is closed, headless or on Wayland.
+     fn native_window(host: u64) -> u64 = "blood_ui_native_window"
+     /// The X11 connection's file descriptor, or `-1` when `native_window` is `0`.
+@@ -558,7 +560,8 @@ pub extern service NativeWindowHost {
+     /// itself, which would blur the view on every click: `EV_FOCUS` arrives instead, and the program focuses the view.
+     /// Returns `1` when applied, `0` off X11.
+     fn leave_keyboard(host: u64) -> u64 = "blood_ui_leave_keyboard"
+-    /// Focus this X11 window's controls. A press handed back to a native child emits EV_BLUR with a = 1.
++    /// Focus this X11 window's controls. A press on a native child without the keyboard gives it the keyboard, and emits
++    /// EV_BLUR with mods = 1 and the point pressed.
+     fn take_keyboard(host: u64) -> u64 = "blood_ui_take_keyboard"
+     /// Before the owner maps another native child: put it above those here, and have the screen keep what it shows until
+     /// the child draws. `parked` is the x and y at which the owner keeps children that were never here on the root window.
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index d32a4cd..d0852ea 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2445,13 +2445,14 @@ void blood_ui_order_child_keys(uint64_t host) {
+     if (!tree) return;
+     xcb_window_t *children = xcb_query_tree_children(tree);
+     for (int i = 0; i < xcb_query_tree_children_length(tree); i++) {
+-        if (children[i] != s->x11_keyboard && !x11_is_strip(s, children[i]))
+-            xcb_grab_key(s->xcb, 0, children[i], XCB_MOD_MASK_ANY, XCB_GRAB_ANY,
+-                         XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_SYNC);
++        if (children[i] == s->x11_keyboard || x11_is_strip(s, children[i])) continue;
++        xcb_grab_key(s->xcb, 0, children[i], XCB_MOD_MASK_ANY, XCB_GRAB_ANY,
++                     XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_SYNC);
++        xcb_change_window_attributes(s->xcb, children[i], XCB_CW_EVENT_MASK, &(uint32_t){ XCB_EVENT_MASK_FOCUS_CHANGE });
+     }
+     free(tree);
+-    // A child mapped while the controls have the keyboard missed the grab made when they took it.
+-    if (s->x11_controls) x11_child_buttons(s, true);
++    // A child mapped since the keyboard last moved missed the grab made then.
++    x11_child_buttons(s);
+     xcb_flush(s->xcb);
+ }
+ uint64_t blood_ui_replay_child_key(uint64_t host) {
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 81c8255..b598952 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -144,8 +144,9 @@ typedef struct LinuxShell {
+     struct wl_subcompositor *wl_subcomp;
+     struct wl_subsurface *wl_child[8]; // the newest last
+     uint32_t wl_children;
+-    bool wl_resize_pending, wl_over_child;
+-    void (*wl_child_press)(uint64_t);
++    struct wl_surface *wl_over_child; // the one under the pointer
++    bool wl_resize_pending;
++    void (*wl_child_press)(uint64_t, uint64_t);
+     uint64_t wl_key_context;
+     int32_t (*wl_filter)(uint64_t, uint32_t, uint32_t, uint32_t, const char *);
+     struct wl_registry   *wl_reg;
+@@ -229,6 +230,7 @@ typedef struct LinuxShell {
+     // The press the keyboard is held at, while x11_held.
+     xcb_key_press_event_t x11_key;
+     bool x11_held, x11_controls;
++    xcb_window_t x11_child; // the native child that has the keyboard or had it last
+     uint32_t          x11_last_rel_time;
+     uint8_t           x11_last_rel_detail;
+     bool              x11_has_rel;
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index dc8e59a..d170080 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -554,7 +554,9 @@ UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind) {
+ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
+     (void)p;
+     LinuxShell *s = d;
+-    s->wl_over_child = sf && s->wl_children && wl_subsurface_get_user_data(s->wl_child[s->wl_children - 1]) == sf;
++    s->wl_over_child = NULL;
++    for (uint32_t i = 0; sf && i < s->wl_children; i++)
++        if (wl_subsurface_get_user_data(s->wl_child[i]) == sf) s->wl_over_child = sf;
+     if (sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
+     s->ptr_serial = ser;
+     s->ptr_inside = true;
+@@ -575,7 +577,7 @@ static void pointer_left(LinuxShell *s) {
+ static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf) {
+     (void)p; (void)ser;
+     LinuxShell *s = d;
+-    s->wl_over_child = false;
++    s->wl_over_child = NULL;
+     if (sf && sf != s->wl_surf) return;
+     pointer_left(s);
+ }
+@@ -601,7 +603,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+     LinuxShell *s = d;
+     if (!pointer_here(s)) {
+         if (s->wl_over_child && s->wl_child_press && state == WL_POINTER_BUTTON_STATE_PRESSED)
+-            s->wl_child_press(s->wl_key_context);
++            s->wl_child_press(s->wl_key_context, (uintptr_t)s->wl_over_child);
+         return;
+     }
+     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+@@ -1307,7 +1309,7 @@ uint32_t blood_ui_wayland_scalar(uint64_t host, uint32_t key) {
+ // The owner decides which presses belong to us before it replays the batch. Polling during
+ // the decision drains earlier input without dispatching the queue recursively.
+ void blood_ui_wayland_dispatch(uint64_t host, uint64_t context,
+-        int32_t (*filter)(uint64_t, uint32_t, uint32_t, uint32_t, const char *), void (*child_press)(uint64_t)) {
++        int32_t (*filter)(uint64_t, uint32_t, uint32_t, uint32_t, const char *), void (*child_press)(uint64_t, uint64_t)) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !s->wl_queue || s->wl_filter) return;
+     s->wl_key_context = context;
+@@ -1352,6 +1354,7 @@ void blood_ui_wayland_drop_child(uint64_t host, uint64_t surface) {
+     if (!s) return;
+     for (uint32_t i = 0; i < s->wl_children; i++) {
+         if ((uintptr_t)wl_subsurface_get_user_data(s->wl_child[i]) != surface) continue;
++        if ((uintptr_t)s->wl_over_child == surface) s->wl_over_child = NULL;
+         wl_subsurface_destroy(s->wl_child[i]);
+         s->wl_children--;
+         memmove(&s->wl_child[i], &s->wl_child[i + 1], (s->wl_children - i) * sizeof s->wl_child[0]);
+@@ -1360,19 +1363,23 @@ void blood_ui_wayland_drop_child(uint64_t host, uint64_t surface) {
+     }
+ }
+ 
+-// Surface coordinates stay logical at every buffer scale. Only the covers take input over the child.
+-void blood_ui_wayland_region(uint64_t host, const int32_t *rects, uint64_t count) {
++void blood_ui_wayland_move_child(uint64_t host, uint64_t surface, int32_t x, int32_t y) {
++    BORROW_SHELL(s, host);
++    for (uint32_t i = 0; s && i < s->wl_children; i++)
++        if ((uintptr_t)wl_subsurface_get_user_data(s->wl_child[i]) == surface) wl_subsurface_set_position(s->wl_child[i], x, y);
++}
++
++// Surface coordinates stay logical at every buffer scale. Only the covers take input over the children.
++void blood_ui_wayland_region(uint64_t host, const int32_t *rects, uint64_t count, uint64_t frames) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !s->wl_queue || !s->configured || count % 4 || (count && !rects)) return;
+     struct wl_region *region = wl_compositor_create_region(s->wl_comp);
+     if (!region) { shell_die(s); return; }
+     wl_region_add(region, 0, 0, s->w_pt, s->h_pt);
+-    if (count && s->wl_children) wl_subsurface_set_position(s->wl_child[s->wl_children - 1], rects[0], rects[1]);
+-    if (count && rects[2] > 0 && rects[3] > 0)
+-        wl_region_subtract(region, rects[0], rects[1], rects[2], rects[3]);
+-    for (uint64_t i = 4; i < count; i += 4) {
+-        if (rects[i+2] > 0 && rects[i+3] > 0)
+-            wl_region_add(region, rects[i], rects[i+1], rects[i+2], rects[i+3]);
++    for (uint64_t i = 0; i < count; i += 4) {
++        if (rects[i+2] <= 0 || rects[i+3] <= 0) continue;
++        if (i / 4 < frames) wl_region_subtract(region, rects[i], rects[i+1], rects[i+2], rects[i+3]);
++        else wl_region_add(region, rects[i], rects[i+1], rects[i+2], rects[i+3]);
+     }
+     // The edges stay ours to drag where the page reaches them.
+     if (s->own_frame && !s->desktop_frame && !s->maximized && !s->fullscreen) {
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index 2136551..58472c9 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1164,16 +1164,16 @@ static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state) {
+          | ((mods & XCB_MOD_MASK_4) ? MOD_SUPER : 0u);
+ }
+ 
+-// While Blood has the keyboard, see the first press on native children too. Window managers
++// See the first press on each native child that does not have the keyboard. Window managers
+ // may already own the corresponding grabs on the top-level window.
+-static void x11_child_buttons(LinuxShell *s, bool take) {
++static void x11_child_buttons(LinuxShell *s) {
+     xcb_query_tree_reply_t *tree = xcb_query_tree_reply(s->xcb, xcb_query_tree(s->xcb, s->xwin), NULL);
+     if (!tree) return;
+     xcb_window_t *children = xcb_query_tree_children(tree);
+     for (int i = 0; i < xcb_query_tree_children_length(tree); i++) {
+         if (children[i] == s->x11_keyboard || x11_is_strip(s, children[i])) continue;
+         for (uint8_t button = 1; button <= 3; button++) {
+-            if (take) xcb_grab_button(s->xcb, 0, children[i], XCB_EVENT_MASK_BUTTON_PRESS,
++            if (s->x11_controls || children[i] != s->x11_child) xcb_grab_button(s->xcb, 0, children[i], XCB_EVENT_MASK_BUTTON_PRESS,
+                 XCB_GRAB_MODE_SYNC, XCB_GRAB_MODE_SYNC, XCB_NONE, XCB_NONE, button, XCB_MOD_MASK_ANY);
+             else xcb_ungrab_button(s->xcb, button, children[i], XCB_MOD_MASK_ANY);
+         }
+@@ -1232,7 +1232,11 @@ drain:
+                 xcb_set_input_focus(s->xcb, XCB_INPUT_FOCUS_PARENT, bp->event, bp->time);
+                 xcb_allow_events(s->xcb, XCB_ALLOW_REPLAY_POINTER, bp->time);
+                 xcb_flush(s->xcb);
+-                ui_linux_push(s, (HostEvent){ .kind = EV_BLUR, .a = 1, .t_ns = mono_ns() });
++                xcb_translate_coordinates_reply_t *at = xcb_translate_coordinates_reply(s->xcb,
++                    xcb_translate_coordinates(s->xcb, bp->event, s->xwin, bp->event_x, bp->event_y), NULL);
++                double scale = effective_scale(s);
++                push_point(s, EV_BLUR, 1u, at ? at->dst_x / scale : -1.0, at ? at->dst_y / scale : -1.0);
++                free(at);
+                 free(ev);
+                 continue;
+             }
+@@ -1282,10 +1286,11 @@ drain:
+             if (fe->event == s->xwin && moved && fe->detail != XCB_NOTIFY_DETAIL_INFERIOR
+                 && fe->detail != XCB_NOTIFY_DETAIL_POINTER) s->active = type == XCB_FOCUS_IN;
+             if (!s->no_key && moved && fe->detail != XCB_NOTIFY_DETAIL_POINTER) {
+-                if (fe->event == s->x11_keyboard) {
+-                    s->x11_controls = type == XCB_FOCUS_IN;
+-                    x11_child_buttons(s, s->x11_controls);
+-                }
++                bool child = fe->event != s->xwin && fe->event != s->x11_keyboard;
++                if (child && type == XCB_FOCUS_IN) s->x11_child = fe->event;
++                if (fe->event == s->x11_keyboard) s->x11_controls = type == XCB_FOCUS_IN;
++                if (fe->event != s->xwin) x11_child_buttons(s);
++                if (child) { free(ev); continue; }
+                 set_focus(s, type == XCB_FOCUS_IN);
+             }
+         } else if (type == XCB_LEAVE_NOTIFY) {

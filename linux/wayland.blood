@@ -59,8 +59,9 @@ fn show_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs { Liv
     if oldest is .Some(r) { let_go(handle, window, r) }
     let found = std.hot.with_box_mut<App, Option<(u64, u64, u64, app.PageFrame, bool)>>(handle) { mut a =>
         let (.Some(w), .Some(p)) = (a.window_index(window), a.page_index(page)) else { return .None }
-        let .Some(frame) = a.windows[w].frame else { return .None }
+        let .Some(frame) = a.place_of(page) else { return .None }
         a.pages[p].generation += 1
+        a.pages[p].undrawn = true
         .Some((a.windows[w].window.host_handle(), a.pages[p].view, a.pages[p].generation, frame, a.windows[w].retiring.is_empty()))
     }
     let .Some((host, view, generation, frame, alone)) = found else { return }
@@ -73,7 +74,7 @@ fn show_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs { Liv
     let parent = parent_of(handle, page)
     request(handle, "page.attached", "{\"view\":\"$view\",\"generation\":\"$generation\",\"attached\":true}", parent, .Nothing)
     request(handle, "tab.show", "{\"key\":\"${page_key(page)}\",\"visible\":true,${bounds(frame)}}", parent, .Nothing)
-    place_wayland(handle, window)
+    place_wayland(handle, window, page)
     if !alone { return }
     let _ = table_of(handle).post_task(RETIRE_US, Callbacks.retire(), handle)
 }
@@ -103,12 +104,10 @@ fn drop_surface(handle: u64, page: app.PageId) needs { ui.NativeWindowHost } {
 }
 
 /// Has the engine size and draw the page for its place.
-fn place_wayland(handle: u64, window: app.WindowId) needs { Live } {
+fn place_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
     cover_wayland(handle, window)
     let found = std.hot.with_box_mut<App, Option<(u64, str)>>(handle) { mut a =>
-        let .Some(w) = a.window_index(window) else { return .None }
-        let (.Some(page), .Some(f)) = (a.windows[w].shown, a.windows[w].frame) else { return .None }
-        let .Some(p) = a.page_index(page) else { return .None }
+        let (.Some(w), .Some(p), .Some(f)) = (a.window_index(window), a.page_index(page), a.place_of(page)) else { return .None }
         a.placements += 1
         let clip = "\"clipX\":0,\"clipY\":0,\"clipWidth\":${f.width},\"clipHeight\":${f.height}"
         .Some((a.windows[w].parent, "{\"view\":\"${a.pages[p].view}\",${bounds(f)},$clip,\"seq\":\"${a.placements}\"}"))
@@ -116,19 +115,28 @@ fn place_wayland(handle: u64, window: app.WindowId) needs { Live } {
     if found is .Some(call) { request(handle, "page.place", call.1, call.0, .Nothing) }
 }
 
-/// Leaves the page's place out of the window's input, but for the covers. The whole window takes input without a page.
+/// Puts each page in its place and leaves it out of the window's input, but for the covers. The whole window takes input
+/// without a page.
 fn cover_wayland(handle: u64, window: app.WindowId) needs { Live } {
-    let (host, rects) = std.hot.with_box<App, (u64, Vec<i32>)>(handle) { a =>
-        let .Some(w) = a.window_index(window) else { return (0, []) }
-        let rects = if a.windows[w].shown.is_some() && a.windows[w].frame is .Some(f) { input_rects(f, a.windows[w].covers) } else { [] }
-        (a.windows[w].window.host_handle(), rects)
+    let (host, pages, covers) = std.hot.with_box<App, (u64, Vec<(u64, app.PageFrame)>, Vec<app.PageFrame>)>(handle) { a =>
+        let .Some(w) = a.window_index(window) else { return (0, [], []) }
+        let pages: Vec<(u64, app.PageFrame)> = []
+        for page in a.windows[w].shown {
+            if a.page_index(page) is .Some(p) && a.place_of(page) is .Some(f) { pages.push((a.pages[p].view, f)) }
+        }
+        (a.windows[w].window.host_handle(), pages, a.windows[w].covers.clone())
     }
-    if host != 0 { ui.NativeWindowHost.wayland_region(host, rects.view_of()) }
+    if host == 0 { return }
+    for (view, f) in pages { ui.NativeWindowHost.wayland_move_child(host, view, f.x.to_i32(), f.y.to_i32()) }
+    let rects = if pages.is_empty() { [] } else { input_rects([f for (_, f) in pages], covers) }
+    ui.NativeWindowHost.wayland_region(host, rects.view_of(), pages.len())
 }
 
-priv fn input_rects(frame: app.PageFrame, covers: Vec<app.PageFrame>) -> Vec<i32> {
-    let rects = [frame.x.to_i32(), frame.y.to_i32(), frame.width.to_i32(), frame.height.to_i32()]
-    for f in covers {
+priv fn input_rects(pages: Vec<app.PageFrame>, covers: Vec<app.PageFrame>) -> Vec<i32> {
+    let boxes = pages.clone()
+    for f in covers { boxes.push(f) }
+    let rects: Vec<i32> = []
+    for f in boxes {
         rects.push(f.x.to_i32())
         rects.push(f.y.to_i32())
         rects.push(f.width.to_i32())
@@ -150,6 +158,8 @@ struct Wayland {
     view: u64 = 0
     /// The new page cannot receive native keys already read for another page or the controls.
     moved: bool = false
+    /// The last press, if it waited for a page. Its repeats go there too.
+    typed: Option<Stroke> = .None
 }
 
 fn focus_page_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
@@ -157,7 +167,8 @@ fn focus_page_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs
     let reset = std.hot.with_box_mut<App, u64>(handle) { mut a =>
         let .Some(w) = a.window_index(window) else { return 0 }
         let had = a.windows[w].wayland.keyboard
-        if had == .Page && a.windows[w].wayland.view != view && a.windows[w].wayland.claimed { a.windows[w].wayland.moved = true }
+        // A click in the other pane moves it with no key claimed.
+        if had == .Page && a.windows[w].wayland.view != view && (a.inside || a.windows[w].wayland.claimed) { a.windows[w].wayland.moved = true }
         a.windows[w].wayland.view = view
         if had == .Page { return 0 }
         // Escape and the next letters can be in one batch that began with the controls.
@@ -228,6 +239,7 @@ priv fn chord_key(name: str) -> str {
         "Next" => "PageDown"
         "period" | "greater" => "."
         "comma" | "less" => ","
+        "backslash" | "bar" => "\\"
         "bracketleft" | "braceleft" => "["
         "bracketright" | "braceright" => "]"
         _ => name.clone()
@@ -253,6 +265,7 @@ fn wayland_key(handle: u64, time: u32, key: u32, mods: u32, name: str) -> i32 ne
     let (owner, claim, held) = std.hot.with_box_mut<App, (Keyboard, bool, bool)>(handle) { mut a =>
         let .Some(w) = a.window_index(window) else { return (.Page, false, false) }
         let owner = a.windows[w].wayland.keyboard
+        a.windows[w].wayland.typed = .None
         let holding = owner == .Page || (a.windows[w].waiting.is_some() && a.browser.keyboard_page(window).is_some())
         let held = holding && hold_wayland(mut a.windows[w], key, mods, name)
         let claim = (held && owner != .Window) || owner == .Taking || (owner == .Page && (a.windows[w].wayland.moved || a.browser.takes_key(window, chord)))
@@ -260,7 +273,8 @@ fn wayland_key(handle: u64, time: u32, key: u32, mods: u32, name: str) -> i32 ne
         (owner, claim, held)
     }
     if claim { request(handle, "keyboard.claim", "{\"time\":$time,\"key\":$key}", 0, .Nothing) }
-    if held { return 0 }
+    // The window repeats it while it is down, for `repeat_typed`.
+    if held { return 2 }
     let shortcut = app.shortcut_for(.Linux, chord)
     if owner != .Page {
         if shortcut is .Some(k) && !k.command.repeats() { return 3 }
@@ -293,29 +307,41 @@ fn schedule_repeat(handle: u64) needs { Live } {
     }
 }
 
-fn child_pressed(handle: u64) needs { Live } {
+fn child_pressed(handle: u64, surface: u64) needs { Live } {
     let window = reading(handle)
     drain_inputs(handle, window)
-    handle_events(handle, [app.Event.PagePressed { window }])
+    handle_events(handle, [app.Event.PagePressed { window, page: page_of_view(handle, surface) }])
+}
+
+/// The page on the screen that has this surface.
+priv fn page_of_view(handle: u64, view: u64) -> Option<app.PageId> {
+    std.hot.with_box<App, Option<app.PageId>>(handle) { a =>
+        let p = a.pages.find_index({ p => p.view == view && view != 0 })?
+        let w = a.window_index(a.pages[p].window)?
+        if a.windows[w].shown.contains(a.pages[p].id) { .Some(a.pages[p].id) } else { .None }
+    }
 }
 
 /// The watch answers once, possibly inline. Re-arm on the loop so a backlog cannot recurse.
 fn page_notice(handle: u64, text: str) needs { Live } {
     if refused(text) { return }
     let (event, view) = notice(text)
-    let window = std.hot.with_box<App, Option<app.WindowId>>(handle) { a =>
-        let .Some(p) = a.pages.find_index { p => p.view == view && view != 0 } else { return .None }
-        let .Some(w) = a.window_index(a.pages[p].window) else { return .None }
-        if a.windows[w].shown == .Some(a.pages[p].id) { .Some(a.windows[w].id) } else { .None }
-    }
-    if window is .Some(id) {
+    if page_of_view(handle, view) is .Some(page) {
+        let (id, drawn) = std.hot.with_box_mut<App, (app.WindowId, bool)>(handle) { mut a =>
+            let p = a.page_index(page) ?? 0
+            if event == "committed" { a.pages[p].undrawn = false }
+            let id = a.pages[p].window
+            let waits = if a.window_index(id) is .Some(w) { a.pages.find_index({ x => x.undrawn && a.windows[w].shown.contains(x.id) }).is_some() } else { false }
+            (id, !waits)
+        }
         match event {
             "focused" => {
-                handle_events(handle, [app.Event.PagePressed { window: id }])
+                handle_events(handle, [app.Event.PagePressed { window: id, page: .Some(page) }])
                 // The engine gives the page the keyboard only when Bloodia hands it over.
                 handle_events(handle, [app.Event.WindowFocused { window: id }])
             }
-            "committed" => retire(handle, id, true)
+            // An old page may still show where one of two new ones has not drawn.
+            "committed" => if drawn { retire(handle, id, true) }
             _ => {}
         }
     }
@@ -331,6 +357,6 @@ priv fn notice(text: str) -> (str, u64) {
 
 test "Wayland subtracts the page and adds covers in logical points" {
     let frame = app.PageFrame { x: 281.0, y: 36.0, width: 519.0, height: 564.0 }
-    assert input_rects(frame, []) == [281, 36, 519, 564]
-    assert input_rects(frame, [app.PageFrame { x: 300.0, y: 50.0, width: 360.0, height: 100.0 }]) == [281, 36, 519, 564, 300, 50, 360, 100]
+    assert input_rects([frame], []) == [281, 36, 519, 564]
+    assert input_rects([frame], [app.PageFrame { x: 300.0, y: 50.0, width: 360.0, height: 100.0 }]) == [281, 36, 519, 564, 300, 50, 360, 100]
 }

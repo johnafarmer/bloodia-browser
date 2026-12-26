@@ -1,0 +1,357 @@
+/// The blood that is not in the pool: the body that hangs over the address line, the loose drops around it, and the spray.
+/// Every one is a ball with a weight. Lengths are points, times seconds.
+namespace skin
+
+const BALLS: u64 = 32
+const CORE: u64 = 7
+/// Where the spray begins. From `CORE` to here are the loose drops.
+const SPRAY: u64 = 20
+
+const GRAVITY: f32 = 1500.0
+/// How long a drop gathers before it lets go.
+const HEAVY: f32 = 1.5
+/// How long a drop takes to go under.
+const SINK: f32 = 0.16
+
+@derive(Copy, Eq, Show)
+enum Fate {
+    /// Held by the body, on its slow way around it.
+    Held
+    /// Growing heavy, on its way to where it can fall.
+    Swelling
+    Falling
+    Sinking
+    /// Spray that is not there.
+    Gone
+}
+
+@derive(Copy)
+struct Ball {
+    pub fate: Fate = .Gone
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+    /// Its size at the usual scale.
+    pub r: f32 = 0.0
+    /// 0 to 1: a new drop grows out of the body.
+    pub grown: f32 = 1.0
+    /// Seconds since its fate changed.
+    pub age: f32 = 0.0
+    pub angle: f32 = 0.0
+    pub turn: f32 = 0.0
+    pub reach: f32 = 0.0
+}
+
+/// Its own dice, so the same start always gives the same movement.
+fn dice(mut seed: u64) -> f32 {
+    seed = seed * 16807 % 2_147_483_647
+    (seed.to_f64() / 2_147_483_647.0).to_f32()
+}
+
+fn first_balls(mut seed: u64) -> [Ball; 32] {
+    let list: [Ball; 32] = [Ball {}; 32]
+    for i in 0..BALLS {
+        let ball = Ball { fate: if i < SPRAY { .Held } else { .Gone }, angle: dice(mut seed) * std.f32.TAU }
+        let quick = 0.10 + dice(mut seed) * 0.17
+        ball.turn = if i % 3 == 0 { -quick } else { quick }
+        // The loose drops begin all around the body.
+        if i >= CORE { ball.angle = ((i - CORE).to_f32() + ball.angle / std.f32.TAU) / 13.0 * std.f32.TAU }
+        ball.reach = 0.15 + dice(mut seed) * 0.115
+        let a = dice(mut seed)
+        ball.r = if i < CORE { 52.0 + a * 24.0 } else if i < SPRAY { 7.0 + a * dice(mut seed) * 22.0 } else { 5.0 + a * 7.0 }
+        list[i] = ball
+    }
+    list
+}
+
+/// Where the body keeps ball `i`, `t` seconds in.
+fn Pool.home(p: Pool, i: u64) -> (f32, f32) {
+    let b = p.balls[i]
+    let s = p.scale
+    let (cx, cy) = p.heart()
+    if i < CORE {
+        let q = i.to_f32() / 3.0 - 1.0
+        let lean = around(p.time, 0.13) - 0.32
+        let x = std.f32.cos(lean) * q * 127.0 + std.f32.sin(around(p.time, 0.45) + b.angle) * 23.0
+        let y = std.f32.sin(lean) * q * 72.0 + std.f32.cos(around(p.time, 0.38) + b.angle) * 20.0
+        return (cx + x * s, cy + y * s)
+    }
+    let a = b.angle + around(p.time, b.turn)
+    (cx + std.f32.cos(a) * b.reach * 1800.0 * s, cy + (std.f32.sin(a) * b.reach * 450.0 - 8.0) * s)
+}
+
+/// The middle of the body.
+fn Pool.heart(p: Pool) -> (f32, f32) { (p.place.body.x + p.place.body.w * 0.5, p.place.body.bottom() - 149.0 * p.scale) }
+
+/// Hours in, a turn is still as smooth as at the start.
+priv fn around(t: f64, speed: f32) -> f32 { (t * speed.to_f64() % std.f64.TAU).to_f32() }
+
+/// How big ball `i` is now.
+fn Pool.radius(p: Pool, i: u64) -> f32 {
+    let b = p.balls[i]
+    if b.fate is .Gone { return 0.0 }
+    if i >= SPRAY || b.fate is .Falling { return b.r * p.thick * p.there * (if i < SPRAY { p.scale } else { 1.0 }) }
+    let there = if p.shown is .Page { p.there } else { 0.0 }
+    // The least blood has only some of the loose drops.
+    let some = if i < CORE { 1.0f32 } else { std.num.clamp(13.0 * (0.3 + 1.4 * p.blood) - (i - CORE).to_f32(), 0.0, 1.0) }
+    let g = b.grown * b.grown * (3.0 - 2.0 * b.grown)
+    let heavy = if b.fate is .Swelling { 1.0 + 0.14 * std.num.min(b.age / HEAVY, 1.0) } else { 1.0f32 }
+    b.r * p.scale * p.thick * there * some * g * heavy
+}
+
+fn Pool.step_balls(mut p: Pool, dt: f32, settle: f32) {
+    for i in 0..BALLS {
+        p.balls[i].age += dt
+        match p.balls[i].fate {
+            .Gone => {}
+            .Falling => p.fall(i, dt)
+            .Sinking => p.sink(i, dt)
+            _ => if p.shown is .Page { p.float(i, dt, settle) }
+        }
+    }
+    // A pool that is coming to rest gets no new drops.
+    p.next_fall -= dt
+    if p.next_fall <= 0.0 && settle == 0.0 && p.shown is .Page && p.rest_in() > 5.0 {
+        p.next_fall = 3.2 + dice(mut p.seed) * 3.4
+        p.let_one_go()
+    }
+}
+
+/// Picks a loose drop that has room to fall beside the text: a heavy one if there is any.
+priv fn Pool.let_one_go(mut p: Pool) {
+    let start = (dice(mut p.seed) * 13.0).to_u64()
+    for least in [11.0f32, 3.0f32] {
+        for k in 0u64..13u64 {
+            let i = CORE + (start + k) % 13
+            let b = p.balls[i]
+            if b.fate is .Held && b.grown > 0.95 && p.radius(i) > least && p.lane(i) is .Some(_) {
+                p.balls[i].fate = .Swelling
+                p.balls[i].age = 0.0
+                return
+            }
+        }
+    }
+}
+
+/// For the still picture: the heaviest loose drop hangs low beside the text, about to let go.
+fn Pool.hang_one(mut p: Pool) {
+    let best = CORE
+    for i in CORE..SPRAY { if p.radius(i) > p.radius(best) { best = i } }
+    let .Some(x) = p.lane(best) else { return }
+    p.balls[best].x = x
+    p.balls[best].y = p.heart().1 + 112.0 * p.scale
+}
+
+/// The nearest x where ball `i` can fall past the text. `None` when both sides are too narrow.
+priv fn Pool.lane(p: Pool, i: u64) -> Option<f32> {
+    let b = p.balls[i]
+    let text = p.place.text
+    let r = p.radius(i) * 1.2 + CLEAR + 2.0
+    let left = (p.place.body.x + r, text.x - r)
+    let right = (text.right() + r, p.place.body.right() - r)
+    let l = std.num.clamp(b.x, left.0, std.num.max(left.0, left.1))
+    let q = std.num.clamp(b.x, right.0, std.num.max(right.0, right.1))
+    if left.1 < left.0 { return if right.1 < right.0 { .None } else { .Some(q) } }
+    if right.1 < right.0 { return .Some(l) }
+    .Some(if (l - b.x).abs() < (q - b.x).abs() { l } else { q })
+}
+
+/// A ball the body holds: it is drawn home, leans to the pointer and keeps off the text.
+priv fn Pool.float(mut p: Pool, i: u64, dt: f32, settle: f32) {
+    let b = p.balls[i]
+    let (hx, hy) = p.home(i)
+    // Coming to rest it is held closer, so it gets home in time.
+    let firm = 1.0 + 3.0 * settle
+    let hold: f32 = (if i < CORE { 4.6 } else { 3.0 }) * firm
+    let drag: f32 = 1.7 + 5.2 * settle
+    b.grown = std.num.min(b.grown + 0.35 * dt, 1.0)
+    if b.fate is .Swelling {
+        let .Some(x) = p.lane(i) else {
+            p.balls[i].fate = .Held
+            return
+        }
+        // It sinks to the body's underside, slowly and then faster, and lets go there.
+        let heavy = std.num.min(b.age / HEAVY, 1.0)
+        hx = x
+        hy = p.heart().1 + (60.0 + 70.0 * heavy * heavy) * p.scale
+        hold = 14.0
+        drag = 6.0
+        if heavy >= 1.0 && (b.x - x).abs() < 1.5 {
+            b.fate = .Falling
+            b.age = 0.0
+            b.vx = 0.0
+        } else if b.age > 4.0 || settle > 0.0 {
+            b.fate = .Held
+        }
+    }
+    b.vx += (hx - b.x) * hold * dt
+    b.vy += (hy - b.y) * hold * dt
+    if p.hand is .Some(at) {
+        let dx = (at.0 - b.x) / 1440.0
+        let dy = (at.1 - b.y) / 1440.0
+        let near = dx * dx + dy * dy
+        let pull = (if p.down { 0.085f32 } else { 0.008f32 }) * 1440.0 * firm * dt / (near + 0.003)
+        b.vx += dx * pull
+        b.vy += dy * pull
+        // What the finger holds stops swinging.
+        if p.down { drag += 3.5 * std.f32.exp(-near / 0.006) }
+    }
+    if p.rest_in() <= 0.0 {
+        // The end: it only coasts, and stays where it stops.
+        b.vx = p.balls[i].vx
+        b.vy = p.balls[i].vy
+        drag = 14.0
+    }
+    let keep = std.f32.exp(-drag * dt)
+    b.vx *= keep
+    b.vy *= keep
+    b.x += b.vx * dt
+    b.y += b.vy * dt
+    let r = p.radius(i)
+    // The window's sides and top, and the pool, are soft: a ball leans on them.
+    let x = std.num.clamp(b.x, r * 0.5, std.num.max(p.place.w - r * 0.5, r * 0.5))
+    if x != b.x { b.vx *= -0.3 }
+    b.x = x
+    let low = p.level() - r - 40.0
+    if b.y > low {
+        b.y = low
+        b.vy = std.num.min(b.vy, 0.0)
+    }
+    let high = p.place.body.y + r * 0.6
+    if b.y < high && low > high {
+        b.y = high
+        b.vy = std.num.max(b.vy, 0.0)
+    }
+    keep_off(mut b, p.place.text, p.room(i), false)
+    p.balls[i] = b
+}
+
+/// The room between the text and the blood.
+const CLEAR: f32 = 7.0
+
+/// How far from the text ball `i` has to stay. Balls that lie together are drawn as one that is bigger than each, so what
+/// the others already reach of the text's nearest point counts.
+fn Pool.room(p: Pool, i: u64) -> f32 {
+    let b = p.balls[i]
+    let r = p.radius(i)
+    let text = p.place.text
+    let x = std.num.clamp(b.x, text.x, text.right())
+    let y = std.num.clamp(b.y, text.y, text.bottom())
+    if std.f32.hypot(b.x - x, b.y - y) > r * 2.2 + CLEAR * 2.0 { return r + CLEAR }
+    let others: f32 = 0.0
+    for j in 0..BALLS {
+        let size = if j == i { 0.0 } else { p.radius(j) }
+        if size <= 0.0 { continue }
+        let o = p.balls[j]
+        let near = size * size / ((x - o.x) * (x - o.x) + (y - o.y) * (y - o.y) + 0.22 * size * size)
+        others += near * near
+    }
+    r * std.f32.sqrt(1.0 / std.f32.sqrt(std.num.max(0.85 - others, 0.08)) - 0.22) + CLEAR
+}
+
+/// Moves a ball out of the text by the shortest way. A ball of the body never goes under the text, so it cannot get
+/// stuck there. A `loose` one may, and never lies on top of it.
+priv fn keep_off(mut b: Ball, text: ui.Rect, room: f32, loose: bool) {
+    let left = b.x - (text.x - room)
+    let right = text.right() + room - b.x
+    let top = b.y - (text.y - room)
+    let under = text.bottom() + room - b.y
+    if text.w <= 0.0 || left <= 0.0 || right <= 0.0 || (!loose && top <= 0.0) || (loose && under <= 0.0) { return }
+    if !loose && top <= left && top <= right {
+        b.y -= top
+        b.vy = std.num.min(b.vy, 0.0)
+    } else if loose && under <= left && under <= right {
+        b.y += under
+        b.vy = std.num.max(b.vy, 0.0)
+    } else if left <= right {
+        b.x -= left
+        b.vx = -b.vx.abs() * 0.25
+    } else {
+        b.x += right
+        b.vx = b.vx.abs() * 0.25
+    }
+}
+
+/// Moves every ball out of the text at once, after the text has moved.
+fn Pool.clear_text(mut p: Pool) {
+    for i in 0..BALLS {
+        if p.radius(i) <= 0.0 { continue }
+        let room = p.room(i)
+        keep_off(mut p.balls[i], p.place.text, room, !(p.balls[i].fate is .Held || p.balls[i].fate is .Swelling))
+    }
+}
+
+priv fn Pool.fall(mut p: Pool, i: u64, dt: f32) {
+    let b = p.balls[i]
+    let r = p.radius(i)
+    b.vy += GRAVITY * dt
+    b.x += b.vx * dt
+    b.y += b.vy * dt
+    if b.x < 0.0 || b.x > p.place.w {
+        b.x = std.num.clamp(b.x, 0.0, p.place.w)
+        b.vx *= -0.5
+    }
+    keep_off(mut b, p.place.text, p.room(i), true)
+    p.balls[i] = b
+    if b.vy <= 0.0 || b.y < p.level() - p.water.at(b.x) + r * 0.2 { return }
+    p.balls[i].fate = .Sinking
+    p.balls[i].age = 0.0
+    let drop = i < SPRAY
+    p.water.hit(b.x, std.num.min(b.vy * r * (if drop { 0.0072f32 } else { 0.0058f32 }), if drop { 130.0f32 } else { 62.0f32 }), 36.0 + r * 0.5)
+    // A heavy drop throws one bead back up.
+    if drop && r > 15.0 { p.spray(b.x, 1, 0.45) }
+}
+
+priv fn Pool.sink(mut p: Pool, i: u64, dt: f32) {
+    let b = p.balls[i]
+    if p.water.depth < 1.0 { b.age = SINK }
+    let keep = std.f32.exp(-16.0 * dt)
+    b.vx *= keep
+    b.vy *= keep
+    b.x += b.vx * dt
+    b.y += b.vy * dt
+    if b.age >= SINK {
+        if i < SPRAY {
+            // It grows again inside the body, where nobody sees it begin.
+            let (cx, cy) = p.heart()
+            b = Ball { fate: .Held, r: b.r, turn: b.turn, reach: b.reach, grown: 0.0, angle: dice(mut p.seed) * std.f32.TAU, ..Ball {} }
+            b.x = cx + (dice(mut p.seed) - 0.5) * 110.0 * p.scale
+            b.y = cy
+        } else {
+            b.fate = .Gone
+        }
+    }
+    p.balls[i] = b
+}
+
+/// Throws `count` beads out of the pool at `x`. None flies high enough to reach the text.
+fn Pool.spray(mut p: Pool, x: f32, count: u64, power: f32) {
+    if p.water.depth < 1.0 { return }
+    let top = p.level() - p.water.at(x)
+    let left = count
+    for i in SPRAY..BALLS {
+        if left == 0 { break }
+        if !(p.balls[i].fate is .Gone) { continue }
+        left -= 1
+        let r = p.balls[i].r * p.thick
+        let room = std.num.max(top - p.place.text.bottom() - r * 2.2 - CLEAR, 0.0)
+        let speed = std.num.min((290.0 + dice(mut p.seed) * 460.0) * power, std.f32.sqrt(2.0 * GRAVITY * room))
+        // They leave as a crown: each a step further round than the one before.
+        let round = if count > 1 { left.to_f32() / (count - 1).to_f32() - 0.5 } else { 0.0 }
+        let side = (round * 420.0 + (dice(mut p.seed) - 0.5) * 120.0) * power
+        p.balls[i] = Ball { fate: .Falling, x: x + side * 0.05, y: top + r * 0.5, vx: side, vy: -speed, r: p.balls[i].r, ..Ball {} }
+    }
+}
+
+/// Breaks the body up: everything it holds flies away from (x, y).
+fn Pool.scatter(mut p: Pool, x: f32, y: f32) {
+    for i in 0..SPRAY {
+        let dx = (p.balls[i].x - x) / 1440.0
+        let dy = (p.balls[i].y - y) / 1440.0
+        let far = std.f32.hypot(dx, dy) + 0.015
+        let push = 0.0036 / (far * far + 0.006) * 1440.0 / far
+        p.balls[i].vx += dx * push
+        p.balls[i].vy += dy * push
+    }
+}

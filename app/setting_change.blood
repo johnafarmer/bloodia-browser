@@ -1,0 +1,107 @@
+/// Changing a setting: who is asked before, and who hears after. Compare with the constants, `id == SEARCH_ENGINE.about.id`, so
+/// that a renamed setting does not go quiet.
+namespace app
+
+/// Asked when the person picks a value on the page, before it takes effect. On `false` nothing changes, is drawn or is
+/// saved. The feature then does what it needs and may call `change` later, which asks nobody:
+///
+///     if id == NEW_TAB.about.id && value == "picture" && b.picture == 0 { b.ask_picture(window); return false }
+///
+/// An amount is not asked about, and neither is what comes from the disk.
+fn Browser.may_change(mut b: Browser, _window: WindowId, _id: str, _value: str) -> bool { true }
+
+/// Hears each change after it took effect, for what has to act on it and not just look different. While an amount is
+/// dragged it hears every move.
+///
+/// For a setting with `by_engine` it is called once for each open profile the change is for, and also when a profile opens,
+/// for its value at that moment. So it says what holds now, and it does no harm to say it again:
+///
+///     if id == DOWNLOADS.about.id { b.out.push(.SetDownloads { profile, folder: b.settings.folder(DOWNLOADS) }) }
+///
+/// For any other `profile` is the one the change is for, or `ALL_PROFILES`.
+fn Browser.setting_changed(mut b: Browser, id: str, _profile: ProfileId) {
+    // What is typed in another window finds the new engine too.
+    if id == SEARCH_ENGINE.about.id { for s in 0..b.screens.len() { b.find_again(s) } }
+}
+
+/// What is on the button now.
+fn Browser.action_words(_b: Browser, does: Does) -> str { match does { .ChoosePicture => "Choose a picture\u{2026}" } }
+
+fn Browser.do_action(mut b: Browser, window: WindowId, does: Does) { match does { .ChoosePicture => b.ask_picture(window) } }
+
+/// Sets it from code, and asks nobody. A value it cannot have, or has already, does nothing.
+pub fn Browser.change(mut b: Browser, what: Setting, value: str, profile: ProfileId = ALL_PROFILES) {
+    if b.put(what, value, profile) { b.save_settings() }
+}
+
+/// The person picked `value` for the setting `id` on the page in `window`.
+fn Browser.pick_value(mut b: Browser, window: WindowId, id: str, value: str) {
+    b.pick_if(window, id, value) { mut b => b.may_change(window, id, value) }
+}
+
+/// `pick_value` with another one to ask.
+fn Browser.pick_if(mut b: Browser, window: WindowId, id: str, value: str, may: |mut Browser| -> bool) {
+    let (.Some(what), .Some(profile)) = (b.setting(id), b.profile_in(window)) else { return }
+    let .Some(n) = what.number(value) else { return }
+    if b.settings.now(what, profile) == n || !may(mut b) { return }
+    b.change(what, value, what.about.holder(profile))
+}
+
+/// The pointer holds the slider at `to`. The amount is written down when the pointer lets go.
+fn Browser.slide_setting(mut b: Browser, window: WindowId, id: str, to: u32) {
+    let (.Some(what), .Some(profile)) = (b.setting(id), b.profile_in(window)) else { return }
+    let .Amount { least, most, catch, .. } = what.kind else { return }
+    let at = std.num.clamp(to, least, most)
+    if catch is .Some(mark) { if std.num.max(at, mark) - std.num.min(at, mark) <= (most - least) / 50 { at = mark } }
+    let _ = b.put(what, "$at", what.about.holder(profile))
+}
+
+/// Left, Right, Home or End on a slider. Any other key does nothing.
+fn Browser.step_setting(mut b: Browser, window: WindowId, id: str, key: ui.KeyIn) {
+    let (.Some(what), .Some(profile)) = (b.setting(id), b.profile_in(window)) else { return }
+    let .Amount { least, most, .. } = what.kind else { return }
+    let now = b.settings.now(what, profile)
+    let step = std.num.max((most - least) / 20, 1)
+    let to = match key {
+        .Left => now - std.num.min(now - least, step)
+        .Right => now + std.num.min(most - now, step)
+        .Home => least
+        .End => most
+        _ => return
+    }
+    b.change(what, "$to", what.about.holder(profile))
+}
+
+/// Presses the button of the setting `id`.
+fn Browser.press_setting(mut b: Browser, window: WindowId, id: str) {
+    let .Some(what) = b.setting(id) else { return }
+    if what.kind is .Action { does } { b.do_action(window, does) }
+}
+
+priv fn Browser.setting(b: Browser, id: str) -> Option<Setting> { if b.settings.setting(id) is .Some(x) { .Some(x.to_owned()) } else { .None } }
+
+fn Browser.profile_in(b: Browser, window: WindowId) -> Option<ProfileId> { if b.model.window(window) is .Some(w) { .Some(w.shows) } else { .None } }
+
+priv fn Browser.put(mut b: Browser, what: Setting, value: str, profile: ProfileId) -> bool {
+    let .Some(n) = what.number(value) else { return false }
+    if b.settings.now(what, profile) == n { return false }
+    b.settings.put(what.about.id, value, profile)
+    b.settings_unsaved = true
+    if !what.about.by_engine { b.setting_changed(what.about.id, profile); return true }
+    for p in b.told.clone() { if profile == ALL_PROFILES || profile == p { b.setting_changed(what.about.id, p) } }
+    true
+}
+
+/// Has the settings written down, if any changed since the last time.
+fn Browser.save_settings(mut b: Browser) {
+    if !b.settings_unsaved { return }
+    b.settings_unsaved = false
+    b.out.push(.KeepSettings { body: b.settings.to_saved() })
+}
+
+/// The engine has opened a page of this profile. The first time, it learns every setting it carries out for it.
+fn Browser.tell_settings(mut b: Browser, profile: ProfileId) {
+    if b.told.contains(profile) { return }
+    b.told.push(profile)
+    for id in [s.about.id.clone() for s in b.settings.list if s.about.by_engine] { b.setting_changed(id, profile) }
+}

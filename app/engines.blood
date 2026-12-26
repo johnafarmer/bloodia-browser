@@ -1,0 +1,34 @@
+/// Where a search goes: the engines a person can choose from, a part of the built-in list of Ardia 0.2.53
+/// (`crates/ardia-omnibox/src/engines.rs`) in its order.
+/// Ported from Rust and changed. Apache-2.0, see NOTICE.
+namespace app
+
+/// `id` is the name it is saved under, and never changes. What is searched for goes at the end of `url`.
+pub struct SearchEngine { pub id: str, pub name: str, pub host: str, pub url: str }
+
+pub const ENGINES: [SearchEngine; 11] = [
+    SearchEngine { id: "google", name: "Google", host: "google.com", url: "https://www.google.com/search?q=" }
+    SearchEngine { id: "bing", name: "Bing", host: "bing.com", url: "https://www.bing.com/search?q=" }
+    SearchEngine { id: "duckduckgo", name: "DuckDuckGo", host: "duckduckgo.com", url: "https://duckduckgo.com/?q=" }
+    SearchEngine { id: "perplexity", name: "Perplexity", host: "perplexity.ai", url: "https://www.perplexity.ai/search?q=" }
+    SearchEngine { id: "chatgpt", name: "ChatGPT", host: "chatgpt.com", url: "https://chatgpt.com/?q=" }
+    SearchEngine { id: "claude", name: "Claude", host: "claude.ai", url: "https://claude.ai/new?q=" }
+    SearchEngine { id: "ecosia", name: "Ecosia", host: "ecosia.org", url: "https://www.ecosia.org/search?q=" }
+    SearchEngine { id: "brave", name: "Brave Search", host: "search.brave.com", url: "https://search.brave.com/search?q=" }
+    SearchEngine { id: "kagi", name: "Kagi", host: "kagi.com", url: "https://kagi.com/search?q=" }
+    SearchEngine { id: "startpage", name: "Startpage", host: "startpage.com", url: "https://www.startpage.com/do/search?q=" }
+    SearchEngine { id: "yahoo", name: "Yahoo", host: "yahoo.com", url: "https://search.yahoo.com/search?p=" }
+]
+
+/// Each stands for the row at its place in `ENGINES`.
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum SearchSite { Google, Bing, DuckDuckGo, Perplexity, ChatGpt, Claude, Ecosia, Brave, Kagi, Startpage, Yahoo }
+
+pub fn SearchSite.site(e: SearchSite) -> SearchEngine { ENGINES[std.arena.Ordinal.index<SearchSite>(e)].clone() }
+
+/// The address that searches for `text`.
+pub fn search_url(text: str, engine: SearchSite) -> str {
+    let url = engine.site().url.clone()
+    std.enc.push_percent(mut url, text, .Component)
+    url
+}

@@ -6,6 +6,7 @@ struct Desk {
     at: WindowId
     scene: ui.Scene<skin.Act>
     window: ui.Window
+    now_ns: u64 = 1000000000
 }
 
 fn Desk.new(tabs: u64) -> Desk {
@@ -19,7 +20,7 @@ fn Desk.new(tabs: u64) -> Desk {
 
 fn Desk.draw(mut d: Desk) {
     let at = d.at
-    d.browser.prepare(at, mut d.scene)
+    d.browser.prepare(at, mut d.scene, d.now_ns)
     d.scene.invalidate()
     let _ = d.scene.step_with(d.browser, mut d.window, ui.OutlineText {}, { b, mut v => draw(b, at, skin.Art {}, mut v) })
 }
@@ -32,7 +33,7 @@ fn Desk.input(mut d: Desk, input: ui.Input) -> str {
 }
 
 fn Desk.event(mut d: Desk, event: Event) -> str {
-    let ops = d.browser.on_event(mut d.scene, event)
+    let ops = d.browser.on_event(mut d.scene, event, d.now_ns)
     d.draw()
     brief(ops)
 }
@@ -58,7 +59,7 @@ fn linux_desk(tabs: u64) -> Desk {
     d
 }
 
-priv const COMMAND: ui.Mods = ui.Mods { cmd: true }
+const COMMAND: ui.Mods = ui.Mods { cmd: true }
 
 /// The parts of painted boxes that lie over the page, leaving out those with no color.
 fn Desk.paints_over_page(d: Desk) -> bool {
@@ -93,7 +94,7 @@ test "the keys work the same with the keyboard in Bloodia, over the bar and over
     assert d.press(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: true }) == "reload-fresh $one"
     assert d.press(.Char { ch: 'l' }, COMMAND) == "cover 1, focus-window"
     assert d.press(.Char { ch: '2' }, COMMAND) == "show $two, focus $two, hide $one, cover 0"
-    assert d.press(.Char { ch: ',' }, COMMAND).ends_with("focus-window")
+    assert d.press(.Char { ch: 'm' }, ui.Mods { cmd: true, shift: true }).ends_with("focus-window")
     assert d.browser.screens[0].chrome.menu is .Some(_)
     assert d.press(.Char { ch: '1' }, COMMAND).starts_with("show $one, focus $one, hide $two")
     assert d.browser.screens[0].chrome.menu is .None
@@ -120,6 +121,36 @@ test "Escape and a click beside the bar close it, and the page has the keyboard 
     assert d.press(.Escape, ui.Mods {}) == closed
     let _ = d.press(.Char { ch: 'l' }, COMMAND)
     assert d.click(400.0, 690.0) == closed
+}
+
+test "the search takes typing at once, steps with Enter, and gives the page its keys back" {
+    let d = linux_desk(1)
+    let one = d.browser.page_at(0).n
+    assert d.event(.KeyPressed { window: d.at, chord: Chord.command("f") }) == "cover 1, focus-window"
+    assert d.scene.focused() == skin.find_field()
+    d.kind("cat")
+    assert d.browser.finds(0).1 == "cat"
+    assert d.press(.Enter, ui.Mods {}).starts_with("find $one cat")
+    assert d.press(.Enter, ui.Mods { shift: true }).starts_with("find-back $one cat")
+    assert d.scene.focused() == skin.find_field()
+    assert d.press(.Char { ch: 'g' }, COMMAND).starts_with("find $one cat")
+    let _ = d.event(.Found { page: d.browser.page_at(0), count: 2, active: 1, done: true })
+    // Previous, next and close, at the panel's right.
+    let at = skin.find_box(skin.page_area(.Linux, 1000.0, 700.0, SIDEBAR))
+    assert d.click(at.right() - 88.0, at.y + 24.0).starts_with("find-back $one cat")
+    assert d.click(at.right() - 56.0, at.y + 24.0).starts_with("find $one cat")
+    d.kind("s")
+    assert d.browser.finds(0).1 == "cats"
+    // The page takes the keyboard, and a press on the text brings it back.
+    let _ = d.event(.PagePressed { window: d.at, page: .Some(d.browser.page_at(0)) })
+    assert d.scene.focused() == ui.Id.none()
+    let _ = d.click(at.x + 80.0, at.y + 24.0)
+    assert d.scene.focused() == skin.find_field()
+    let _ = d.event(.Found { page: d.browser.page_at(0), count: 2, active: 1, done: true })
+    assert d.press(.Escape, ui.Mods {}) == "stop-finding $one, cover 0, focus $one"
+    let _ = d.press(.Char { ch: 'f' }, COMMAND)
+    let _ = d.event(.Found { page: d.browser.page_at(0), count: 2, active: 1, done: true })
+    assert d.click(at.right() - 24.0, at.y + 24.0) == "stop-finding $one, cover 0, focus $one"
 }
 
 test "a new tab has the keyboard in its address line, which opens what is typed" {
@@ -229,4 +260,33 @@ test "Tab and the arrows with Control are shortcuts in the open bar too" {
     assert d.press(.Tab, control).starts_with("show $two")
     let _ = d.press(.Char { ch: 'l' }, COMMAND)
     assert d.press(.Up, ui.Mods { cmd: true, opt: true }).starts_with("show ")
+}
+
+/// How many bodies of blood the window shows.
+fn Desk.blood(d: Desk) -> u64 {
+    let n: u64 = 0
+    for i in d.scene.slab.v.decl.images { if i.slots > 0 { n += 1 } }
+    n
+}
+
+test "a tab opened by a key in the page after a long rest lets its blood run from the start, in a group too" {
+    for grouped in [false, true] {
+        let d = linux_desk(1)
+        if grouped {
+            let (_, ops) = d.browser.model.make_group([d.order()[0]], "Group")
+            d.browser.carry(ops)
+        }
+        // Everything that moved comes to rest.
+        for _ in 0..3 {
+            d.now_ns += 5000000000
+            let _ = d.input(.Tick { now_ns: d.now_ns })
+        }
+        d.now_ns += 7000000000
+        let _ = d.event(.Message { window: d.at, msg: .Do { command: if grouped { .NewTabInGroup } else { .NewTab } } })
+        assert d.browser.view(d.at).sidebar.on_new_tab.is_none() == grouped
+        let _ = d.input(.Tick { now_ns: d.now_ns + 600000000 })
+        let spreading = d.blood()
+        let _ = d.input(.Tick { now_ns: d.now_ns + 9000000000 })
+        assert spreading > d.blood()
+    }
 }

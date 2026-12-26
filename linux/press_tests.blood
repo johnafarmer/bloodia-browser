@@ -1,0 +1,33 @@
+/// A press on the controls on X11, which takes the keyboard from the page while the button is down.
+namespace linux
+
+/// How often the browser hears that the window has the keyboard, for these events in order.
+priv fn heard(kinds: Vec<u32>) -> i64 needs { ui.NativeWindowHost } {
+    let x = X11 { controls: false }
+    let seen: Vec<app.Event> = []
+    for kind in kinds { x.input(0, app.WindowId { n: 1 }, ui.engine.HostEvent { kind, mods: 0, a: 0, b: 0, t_ns: 0 }, app.Browser.new(app.Model.new()), mut seen) }
+    let times: i64 = 0
+    for event in seen { if event is .WindowFocused { times += 1 } }
+    times
+}
+
+test "the browser hears that a press brought the keyboard only once the button is up, or the page would take it and call the press off" {
+    provide { std.Unsafe } { provide { ui.NativeWindowHost } {
+        let (down, up, on, off) = (ui.engine.EV_DOWN, ui.engine.EV_UP, ui.engine.EV_FOCUS, ui.engine.EV_BLUR)
+        assert heard([down, on]) == 0
+        assert heard([down, on, up]) == 1
+        assert heard([down, on, up, down, up]) == 1
+        assert heard([down, up, on]) == 1
+        assert heard([down, on, off, up]) == 0
+        assert heard([on]) == 1
+    } }
+}
+
+test "a key held for the release has its full time again to wait for the page after it" {
+    provide { std.Unsafe } { provide { ui.NativeWindowHost } {
+        let x = X11 { pressed: true, focused: true, until: .Some(1) }
+        let seen: Vec<app.Event> = []
+        x.input(0, app.WindowId { n: 1 }, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0, a: 0, b: 0, t_ns: 0 }, app.Browser.new(app.Model.new()), mut seen)
+        assert x.until == .None
+    } }
+}

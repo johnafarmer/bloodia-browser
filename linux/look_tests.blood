@@ -1,0 +1,22 @@
+/// The desktop's settings, from a session bus that is not there for us.
+namespace linux
+
+extern service Env { fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, replace: i32) -> i32 = "setenv" }
+
+fn use_bus(address: str) needs { Env } fails { std.Malformed } {
+    provide { std.mem.Arena } { assert Env.setenv(c"DBUS_SESSION_BUS_ADDRESS", std.ffi.CStr.from_str(address)?, 1) == 0 }
+}
+
+test "a session bus that takes the connection and never answers holds nothing up" {
+    provide { std.Unsafe } { provide { Desktop, Env, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bus")?
+        defer dir.close_quiet()
+        let path = dir.join("bus")?
+        let silent = std.os.unix_listen(path, 4)?
+        defer std.os.close_quiet(silent)
+        use_bus("unix:path=$path")?
+        assert Desktop.open_look() >= 0
+        assert Desktop.read_look() == 0
+        Desktop.close_look()
+    } }
+}

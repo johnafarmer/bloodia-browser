@@ -1,0 +1,96 @@
+/// What fills the whole screen: the window, a page in it, or both.
+///
+/// The person puts the window there and back. A page that asks gets all of the window, and the window gets the screen for
+/// as long as the page wants it. The page leaves with Escape, by itself, or because the person does something that needs
+/// the rest of the window.
+namespace app
+
+@derive(Copy)
+struct Full {
+    /// Whether the window fills the screen, as the system last said, and whether it should.
+    on: bool = false
+    want: bool = false
+    /// The system has yet to do what `want` says. Until then it speaks of what came before.
+    waits: bool = false
+    /// The page that has all of the window.
+    page: Option<PageId> = .None
+    /// The window fills the screen for the page alone.
+    lent: bool = false
+}
+
+fn Browser.want_full(mut b: Browser, s: u64, on: bool) {
+    if b.screens[s].chrome.full.want == on { return }
+    b.screens[s].chrome.full.want = on
+    b.screens[s].chrome.full.waits = b.screens[s].chrome.full.on != on
+    b.out.push(.FillScreen { window: b.screens[s].id, on })
+}
+
+/// The engine says that a page asked for the whole screen, or left it.
+fn Browser.page_fills(mut b: Browser, page: PageId, on: bool) {
+    let .Some(p) = b.live(page) else { return }
+    let .Some(s) = b.screen(b.pages[p].window) else { return }
+    if !on {
+        if b.screens[s].chrome.full.page == .Some(page) { b.end_fill(s) }
+        return
+    }
+    if b.screens[s].shown != .Some(page) || b.pages[p].closing { b.out.push(.LeaveFullScreen { page }); return }
+    let held = b.holds_keyboard(s)
+    b.close_panels(s)
+    b.screens[s].chrome.finding = false
+    b.at_edge(s, false)
+    b.screens[s].chrome.full.page = .Some(page)
+    if !b.screens[s].chrome.full.want {
+        b.screens[s].chrome.full.lent = true
+        b.want_full(s, true)
+    }
+    if held { b.give_keyboard(b.screens[s].id) }
+}
+
+priv fn Browser.end_fill(mut b: Browser, s: u64) {
+    b.screens[s].chrome.full.page = .None
+    if b.screens[s].chrome.full.lent { b.want_full(s, false) }
+    b.screens[s].chrome.full.lent = false
+}
+
+/// Has the page give the rest of the window back, if one took it.
+fn Browser.leave_fill(mut b: Browser, s: u64) {
+    let .Some(page) = b.screens[s].chrome.full.page else { return }
+    if b.is_open(page) { b.out.push(.LeaveFullScreen { page }) }
+    b.end_fill(s)
+}
+
+/// A page that is not on the screen any more does not fill it.
+fn Browser.check_fill(mut b: Browser, s: u64) {
+    if b.screens[s].chrome.full.page.is_some() && b.screens[s].chrome.full.page != b.screens[s].shown { b.leave_fill(s) }
+}
+
+/// The system put the window over the whole screen, or took it back.
+fn Browser.window_fills(mut b: Browser, s: u64, on: bool) {
+    b.screens[s].chrome.full.on = on
+    if on == b.screens[s].chrome.full.want { b.screens[s].chrome.full.waits = false; return }
+    if b.screens[s].chrome.full.waits { return }
+    // The person did it, with the desktop's own means.
+    b.screens[s].chrome.full.want = on
+    b.screens[s].chrome.full.lent = false
+    if !on { b.leave_fill(s) }
+}
+
+fn Browser.toggle_full(mut b: Browser, s: u64) {
+    let on = !b.screens[s].chrome.full.want
+    b.screens[s].chrome.full.lent = false
+    if !on { b.leave_fill(s) }
+    b.want_full(s, on)
+}
+
+/// Whether this can be done while a page has all of the window. For anything else the page leaves first.
+fn Command.keeps_fill(c: Command) -> bool {
+    match c { .Back | .Forward | .Reload | .ForceReload | .Stop | .ToggleFullScreen | .Quit => true, _ => false }
+}
+
+/// Whether a page has all of the window. Then it sees every key first but the one that leaves the full screen.
+fn Screen.is_filled(s: Screen) -> bool { s.chrome.full.page.is_some() }
+
+/// Whose title bar the window has now. Ours is no use while the window fills the screen.
+fn Browser.frame_of(b: Browser, s: u64) -> skin.Frame {
+    if b.frame == .Linux && b.screens[s].chrome.full.on { .LinuxFramed } else { b.frame }
+}

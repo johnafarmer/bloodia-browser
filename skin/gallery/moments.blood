@@ -1,0 +1,119 @@
+/// The blood stopped at set ages, in a window of 1440 by 960 with one group of three and three tabs below it.
+namespace skin.gallery
+
+/// Six tabs, with `on` picked. Tab 7 is the one that is opened, or the new tab page while it is `blank`.
+priv fn window_of_six(sites: [ui.ImageId], on: u64, seven: Option<skin.Load>, blank: bool) -> skin.WindowView {
+    let win = if blank { new_tab(sites, .Mac, false) } else { main_window(sites, .Mac, false) }
+    let titles = ["Trains to Wivenhoe", "Walk: Wivenhoe to Colchester", "Night concert, live", "Frankenstein, chapter 5", "CSS subgrid, MDN", "Birds of the Colne estuary"]
+    let icons = [CLOCK, PIN, HEADPHONES, BOOK, CODE, BIRD]
+    win.sidebar.rows = [.Group(skin.GroupRow { id: 100, title: "Reading" })]
+    for i in 0..6 {
+        win.sidebar.rows.push(.Tab(skin.TabRow { in_group: i < 3, selected: on == i + 1, ..tab(i + 1, titles[i], sites[icons[i]]) }))
+    }
+    if seven is .Some(state) { win.sidebar.rows.push(.Tab(skin.TabRow { selected: on == 7, state, ..tab(7, "Tide tables for the Colne", if state == .Ready { sites[CHART] } else { ui.ImageId.none() }) })) }
+    win.sidebar.on_new_tab = if blank { .Some(7) } else { .None }
+    win.flow.picked = .Some(on)
+    win
+}
+
+priv fn quiet(sites: [ui.ImageId]) -> skin.WindowView { window_of_six(sites, 4, .None, false) }
+
+/// Tab 7 is opened from tab 4.
+priv fn opened(sites: [ui.ImageId]) -> skin.WindowView {
+    let win = window_of_six(sites, 7, .None, true)
+    win.flow.spread = .Some(skin.Spread { n: 1, id: 7, why: .Opened { from: .Some(4) } })
+    win
+}
+
+/// Tab 7 is closed, and tab 6 is picked in its place.
+priv fn closed(sites: [ui.ImageId]) -> skin.WindowView {
+    let win = window_of_six(sites, 6, .None, false)
+    win.flow.left = .Some(skin.Left { n: 2, x: 12.0, y: 264.0 })
+    win.flow.spread = .Some(skin.Spread { n: 3, id: 6, why: .Picked })
+    win
+}
+
+priv fn loads(sites: [ui.ImageId], part: u8) -> skin.WindowView {
+    let win = window_of_six(sites, 7, .Some(.Loading), false)
+    win.flow.pulls = [skin.Pull { n: 4, id: 7, part }]
+    win
+}
+
+priv fn ended(sites: [ui.ImageId], state: skin.PullState) -> skin.WindowView {
+    let win = window_of_six(sites, 7, .Some(if state == .Failed { .Failed } else { .Ready }), false)
+    win.flow.pulls = [skin.Pull { n: 4, id: 7, state, part: 90, seen: true }]
+    if state == .Ready { win.flow.spread = .Some(skin.Spread { n: 5, id: 7, why: .Ready }) }
+    win
+}
+
+/// The new tab page, waiting for the page it was asked for.
+priv fn asked(sites: [ui.ImageId], part: u8) -> skin.WindowView {
+    let win = window_of_six(sites, 7, .Some(.Loading), true)
+    win.sidebar.on_new_tab = .None
+    win.flow.pulls = [skin.Pull { n: 4, id: 7, part, fresh: true }]
+    if win.body is .NewTab(p) { win.body = .NewTab(skin.NewTabView { typed: "tidetables.org", recent: p.recent.clone() }) }
+    win
+}
+
+priv fn with(win: skin.WindowView, blood: u8, light: bool = false, side: f32 = 280.0) -> skin.WindowView {
+    let w = win.clone()
+    w.blood = blood
+    w.light = light
+    w.side = side
+    w
+}
+
+priv fn moment(mut list: Vec<Scene>, name: str, move beats: Vec<(skin.WindowView, f32)>) {
+    let page = !(beats[beats.len() - 1].0.body is .NewTab(_))
+    list.push(Scene { name: "blood-$name", w: 1440.0, h: 960.0, win: beats[0].0.clone(), beats: move beats, page })
+}
+
+fn moments(sites: [ui.ImageId], mut list: Vec<Scene>) {
+    let still = quiet(sites)
+    for ms in [80u64, 250, 330, 400, 500, 700, 1000] { moment(mut list, "open-$ms", [(still.clone(), 1.0), (opened(sites), ms.to_f32() / 1000.0)]) }
+    let seven = window_of_six(sites, 7, .Some(.Ready), false)
+    for ms in [30u64, 80, 160, 250, 450, 700, 1000] { moment(mut list, "close-$ms", [(seven.clone(), 1.0), (closed(sites), ms.to_f32() / 1000.0)]) }
+    for (part, ms) in [(10u8, 500u64), (30, 900), (60, 1600), (88, 2600)] { moment(mut list, "load-$part", [(still.clone(), 1.0), (loads(sites, part), ms.to_f32() / 1000.0)]) }
+    for ms in [60u64, 150, 300, 700, 1500, 3500] { moment(mut list, "ready-$ms", [(still.clone(), 1.0), (loads(sites, 90), 2.5), (ended(sites, .Ready), ms.to_f32() / 1000.0)]) }
+    for ms in [150u64, 700] { moment(mut list, "failed-$ms", [(still.clone(), 1.0), (loads(sites, 60), 2.0), (ended(sites, .Failed), ms.to_f32() / 1000.0)]) }
+    moment(mut list, "newtab-rest", [(opened(sites), 3.0)])
+    for (part, ms) in [(15u8, 800u64), (35, 1300), (50, 2200)] { moment(mut list, "newtab-$part", [(opened(sites), 3.0), (asked(sites, part), ms.to_f32() / 1000.0)]) }
+    for blood in [0u8, 15, 30, 75, 100] {
+        moment(mut list, "open-at-$blood", [(with(still, blood), 1.0), (with(opened(sites), blood), 0.55)])
+        moment(mut list, "fall-at-$blood", [(with(still, blood), 1.0), (with(opened(sites), blood), 0.29)])
+        moment(mut list, "close-at-$blood", [(with(seven, blood), 1.0), (with(closed(sites), blood), 0.5)])
+        moment(mut list, "load-at-$blood", [(with(still, blood), 1.0), (with(loads(sites, 80), blood), 2.4)])
+        moment(mut list, "ready-at-$blood", [(with(still, blood), 1.0), (with(loads(sites, 90), blood), 2.5), (with(ended(sites, .Ready), blood), 1.4)])
+        moment(mut list, "newtab-at-$blood", [(with(opened(sites), blood), 3.0), (with(asked(sites, 50), blood), 2.4)])
+    }
+    for (name, light, side) in [("light", true, 280.0f32), ("200", false, 200.0)] {
+        moment(mut list, "open-$name", [(with(still, 50, light, side), 1.0), (with(opened(sites), 50, light, side), 0.55)])
+        moment(mut list, "close-$name", [(with(seven, 50, light, side), 1.0), (with(closed(sites), 50, light, side), 0.5)])
+        moment(mut list, "load-$name", [(with(still, 50, light, side), 1.0), (with(loads(sites, 80), 50, light, side), 2.4)])
+        moment(mut list, "newtab-$name", [(with(opened(sites), 50, light, side), 3.0), (with(asked(sites, 50), 50, light, side), 2.4)])
+    }
+    // A title that fades out under the blood, a tab in a group, and a pin.
+    let long = window_of_six(sites, 5, .None, false)
+    long.sidebar.rows[5] = .Tab(skin.TabRow { selected: true, ..tab(5, "CSS subgrid, and how a grid inside a grid keeps its lines", sites[CODE]) })
+    long.flow.spread = .Some(skin.Spread { n: 6, id: 5, why: .Opened { from: .Some(4) } })
+    moment(mut list, "long-title", [(still.clone(), 1.0), (long, 0.75)])
+    let inside = window_of_six(sites, 3, .None, false)
+    inside.flow.spread = .Some(skin.Spread { n: 7, id: 3, why: .Opened { from: .Some(1) } })
+    moment(mut list, "group", [(still.clone(), 1.0), (inside, 0.42)])
+    let pinned = window_of_six(sites, 201, .None, false)
+    pinned.sidebar.pins[1].selected = true
+    pinned.flow.spread = .Some(skin.Spread { n: 8, id: 201, why: .Picked })
+    moment(mut list, "pin", [(still.clone(), 1.0), (pinned, 0.5)])
+    for blood in [50u8, 100] {
+        moment(mut list, "small-$blood", [(with(still, blood), 1.0), (with(loads(sites, 80), blood), 2.4)])
+        let last = list.len() - 1
+        list[last].w = 1000.0
+        list[last].h = 700.0
+    }
+    let calm = loads(sites, 50)
+    calm.flow.still = true
+    moment(mut list, "still-load", [(calm, 1.0)])
+    let dry = ended(sites, .Dry)
+    dry.flow.still = true
+    moment(mut list, "still-done", [(dry, 1.0)])
+}

@@ -149,7 +149,7 @@ test "a tab's menu does what it says, and its keys walk it" {
     let ids = b.ids()
     let open = skin.Act.AskTabMenu { id: ids[0], x: 50.0, y: 200.0 }
     let _ = b.act_on(open)
-    assert labels(b.menu()) == ["Pin", "Duplicate", "Mute", "New group with this tab", "Close", "Close others"]
+    assert labels(b.menu()) == ["Pin", "Duplicate", "Mute", "Open in split view", "New group with this tab", "Close", "Close others"]
     let one = b.page_at(0).n
     assert b.pick("Mute").starts_with("mute $one true")
     let _ = b.act_on(open)
@@ -183,14 +183,11 @@ test "a group's menu renames, ungroups and closes, and goes away with its group"
     assert b.view(b.window(0)).menu is .None
 }
 
-test "the gear and its key open the theme menu, and a choice is kept" {
+test "a chosen theme is kept, and Match system follows the desktop" {
     let b = browsing(1)
-    assert b.do(.OpenSettings).ends_with("focus-window")
-    assert labels(b.menu()) == ["Blood dark", "Blood light", "Match system"]
-    assert b.pick("Blood light").contains("theme Theme.Light")
+    assert b.act_on(.PickSetting { id: "theme", value: "light" }).contains("keep theme=light")
     assert b.view(b.window(0)).light
-    let _ = b.do(.OpenSettings)
-    let _ = b.pick("Match system")
+    let _ = b.act_on(.PickSetting { id: "theme", value: "system" })
     assert !b.view(b.window(0)).light
     let _ = b.on(.SystemLook { light: true, less_motion: true })
     assert b.view(b.window(0)).light
@@ -228,6 +225,7 @@ test "the host shown is the one the engine committed, whatever stands before it"
     assert b.view(w).sidebar.host == ""
     let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "https://bank.test@evil.test:8443/bank.test", failed: false } })
     assert b.view(w).sidebar.host == "evil.test:8443"
+    let _ = b.on(.PageChanged { page: b.page_at(0), change: .Linked { link: .Secure, url: "https://evil.test:8443/" } })
     assert b.view(w).sidebar.safety == .Secure
     let _ = b.send(.Go { address: "https://other.test/" })
     assert b.view(w).sidebar.host == "evil.test:8443"

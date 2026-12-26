@@ -1,65 +1,30 @@
-/// The blood slider in the gear's menu, drawn with no graphics.
+/// The slider on the settings page, drawn with no graphics.
 namespace skin
 
-/// The slider's grip in the window.
-priv fn grip_of(m: MenuView) -> ui.Rect {
-    let at = menu_box(m, 1000.0, 700.0)
-    let row = at.bottom() - MENU_PAD - MENU_SLIDER
-    slider_grip(at.w - MENU_PAD * 2.0).offset(at.x + MENU_PAD, row)
-}
-
-priv fn geared(frame: Frame, blood: u8) -> Desk {
-    let d = desk(frame, .Page)
-    d.win.menu = .Some(theme_menu(frame, 280.0, .Dark, blood))
-    d
-}
-
 test "every amount is read back from where its diamond stands, and past the ends is the end" {
-    let w = slider_grip(190.0).w
-    for value in 0u8..=100 { assert slider_value(slider_x(value, w), w) == value }
-    assert slider_value(-500.0, w) == 0
-    assert slider_value(5000.0, w) == 100
-}
-
-test "a press on the slider says where, a drag goes on past the menu, and letting go says so" {
-    let d = geared(.Linux, 50)
-    let w = open(d)
-    let grip = grip_of(theme_menu(.Linux, 280.0, .Dark, 50))
-    let y = grip.y + 10.0
-    let quarter = grip.x + slider_x(25, grip.w)
-    w.input_with(mut d, .Down { x: quarter, y }, paint_desk, on_desk)
-    w.input_with(mut d, .Move { x: grip.x + slider_x(80, grip.w), y }, paint_desk, on_desk)
-    w.input_with(mut d, .Move { x: 900.0, y: 600.0 }, paint_desk, on_desk)
-    w.input_with(mut d, .Up { x: 900.0, y: 600.0 }, paint_desk, on_desk)
-    assert d.did == [Act.SlideBlood { to: 25 }, Act.SlideBlood { to: 80 }, Act.SlideBlood { to: 100 }, Act.LetBloodGo]
-}
-
-test "a press on the slider's name does nothing, and one beside the menu closes it" {
-    let d = geared(.Linux, 50)
-    let w = open(d)
-    let grip = grip_of(theme_menu(.Linux, 280.0, .Dark, 50))
-    click(mut w, mut d, grip.x + 20.0, grip.y - 12.0)
-    assert d.did.is_empty()
-    click(mut w, mut d, 600.0, 600.0)
-    assert d.did == [Act.CloseMenu]
-}
-
-test "a page under the menu is covered down to the slider's foot" {
-    for tints in [true, false] {
-        let d = geared(.Linux, 100)
-        d.win.tints_page = tints
-        d.win.side = 200.0
-        d.win.menu = .Some(theme_menu(.Linux, 200.0, .Dark, 100))
-        let at = menu_box(theme_menu(.Linux, 200.0, .Dark, 100), 1000.0, 700.0)
-        assert at.h == 165.0
-        assert covers(d.win, 1000.0, 700.0) == [at]
-        let page = page_area(.Linux, 1000.0, 700.0, 200.0)
-        let w = open(d)
-        let shown = w.slab.shown
-        for i in 0..shown.id.len() {
-            let r = shown.presented[i]
-            let paints = shown.style[i].bg is .Some(c) && c.a > 0.0
-            if paints && r.w > 0.0 && r.h > 0.0 && r.right() > page.x + 0.01 && r.bottom() > page.y { assert r.right() <= at.right() && r.bottom() <= at.bottom() }
-        }
+    for (least, most) in [(0u32, 100u32), (0, 80), (10, 60), (1, 480)] {
+        let s = SliderAt { value: least, least, most, mark: .None }
+        for value in least..=most { assert s.value_at(s.x_of(value, 400.0), 400.0) == value }
+        assert s.value_at(-500.0, 400.0) == least && s.value_at(5000.0, 400.0) == most
     }
+}
+
+test "a press on the slider says where, a drag goes on past the page, and letting go says so" {
+    let d = desk(.Linux, .Settings(some_settings()))
+    let w = open(d)
+    let at = settings_shape(.Linux, 1000.0, 700.0, 280.0, some_settings())
+    let box = at.groups[1].at.offset(at.area.x, at.area.y)
+    let grip = slider_grip(box.w - 2.0).offset(box.x + 1.0, box.y + 1.0)
+    let s = SliderAt { value: 50, least: 0, most: 100, mark: .None }
+    let y = grip.y + 10.0
+    // The name beside it does nothing.
+    click(mut w, mut d, box.x + 40.0, y)
+    assert d.did.is_empty()
+    w.input_with(mut d, .Move { x: grip.x + s.x_of(25, grip.w), y }, paint_desk, on_desk)
+    step(mut w, d)
+    w.input_with(mut d, .Down { x: grip.x + s.x_of(25, grip.w), y }, paint_desk, on_desk)
+    w.input_with(mut d, .Move { x: grip.x + s.x_of(80, grip.w), y }, paint_desk, on_desk)
+    w.input_with(mut d, .Move { x: 990.0, y: 650.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Up { x: 990.0, y: 650.0 }, paint_desk, on_desk)
+    assert d.did == [Act.SlideSetting { id: "blood", to: 25 }, Act.SlideSetting { id: "blood", to: 80 }, Act.SlideSetting { id: "blood", to: 100 }, Act.LetSettingGo]
 }

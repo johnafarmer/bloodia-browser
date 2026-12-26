@@ -1,0 +1,99 @@
+/// The person's own picture for the new tab page: a copy that Bloodia makes, never the file they picked.
+///
+/// The copy is written anew from the pixels, so what else the file held, such as where the picture was taken, is not in it.
+/// Where the file was is not written down. There is one copy, and another picture takes its place.
+namespace store
+
+/// A bigger file is not read.
+pub const MOST_PICTURE_FILE: u64 = 40 * 1024 * 1024
+/// Loses nothing the eye can see on a screen.
+priv const QUALITY: u32 = 92
+priv const KIND: str = "picture"
+
+priv fn picture_path(root: str) -> str { std.path.join(state_folder(root), "picture") }
+
+/// Whether there is a copy. It may still turn out to be damaged.
+pub fn has_picture(root: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(picture_path(root)) catch { std.sys.IoError { .. } => false } }
+
+/// One thing to do with the picture, which takes too long for the thread of a window.
+pub struct PictureWork {
+    pub root: str
+    /// The file to copy, or `None` to read the copy there is.
+    pub file: Option<str>
+    /// What came of it. `None` when it failed, and then the copy there was is still there.
+    pub picture: Option<image.Image> = .None
+    /// The same picture, at most `SMALL_WIDTH` wide.
+    pub small: Option<image.Image> = .None
+    /// The file was a picture, and its copy could not be saved.
+    pub unsaved: bool = false
+}
+
+/// Twice as wide as the small picture in the settings, for screens of double density.
+priv const SMALL_WIDTH: u32 = 460
+
+pub fn PictureWork.run(mut w: PictureWork) needs { std.sys.Fs } {
+    let done: Option<image.Image> = .None
+    if w.file is .Some(file) {
+        let made: Option<(image.Image, Vec<u8>)> = try copy_of(file)
+        if move made is .Some((picture, copy)) {
+            w.unsaved = !save_copy(w.root, copy)
+            if !w.unsaved { done = .Some(move picture) }
+        }
+    } else { done = load_picture(w.root) }
+    if done is .Some(p) { w.small = try smaller(p) }
+    w.picture = move done
+}
+
+priv fn smaller(p: image.Image) -> image.Image fails { image.Error } {
+    let w = std.num.min(p.w, SMALL_WIDTH)
+    image.resize(p, w, std.num.max((p.h.to_u64() * w.to_u64() + p.w.to_u64() / 2) / p.w.to_u64(), 1).to_u32())?
+}
+
+/// The picture in `file` as it goes on the screen, and the file to keep of it.
+priv fn copy_of(file: str) -> (image.Image, Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    // It opens the file once, does not wait for a pipe, and takes only a plain file. A link to one is fine: the person picked it.
+    let bytes = std.sys.Fs.read_regular_bounded(file, MOST_PICTURE_FILE)?
+    let picture = read_photo(bytes.view_of())?
+    let clear = blank_clear(mut picture.pixels)
+    let copy = if clear { image.png_encode(picture)? } else { image.jpeg_encode(picture, QUALITY)? }
+    (move picture, move copy)
+}
+
+priv fn save_copy(root: str, copy: Vec<u8>) -> bool needs { std.sys.Fs } {
+    let path = picture_path(root)
+    try {
+        make_private_folder(root)?
+        make_private_folder(state_folder(root))?
+        put_in_place(path, seal_bytes(KIND, copy), .None)?
+        true
+    } catch {
+        std.sys.IoError { .. } => {
+            // What was written of it would only take room on a full disk.
+            let _ = try std.sys.Fs.remove("$path.new")
+            false
+        }
+    }
+}
+
+/// Whether anything shows through the picture. A pixel that cannot be seen can still carry a color, which goes.
+priv fn blank_clear(mut pixels: Vec<u8>) -> bool {
+    let clear = false
+    loop (at: u64 = 0) {
+        if at >= pixels.len() { break }
+        let alpha = pixels[at + 3]
+        if alpha != 255 { clear = true }
+        if alpha == 0 { for i in at..at + 3 { pixels[i] = 0 } }
+        continue(at + 4)
+    }
+    clear
+}
+
+/// The copy, under the limits it was made with, or `None` when it is missing or not as Bloodia wrote it.
+fn load_picture(root: str) -> Option<image.Image> needs { std.sys.Fs } {
+    try {
+        let file = std.sys.Fs.read_regular_bounded_nofollow(picture_path(root), MAX_FILE)?
+        let .Some(copy) = unseal_bytes(KIND, file.view_of()) else { return .None }
+        let _ = check(copy, [.Jpeg, .Png], PICTURE_SIDE)?
+        .Some(image.decode(copy, caps())?)
+    } catch { std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
+}

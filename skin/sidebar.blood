@@ -2,14 +2,14 @@
 namespace skin
 
 /// Draws into the open stack, whose left edge is the sidebar's. `shown` is false while it is only out over the page.
-fn sidebar(mut v: ui.View<Act>, frame: Frame, s: SidebarView, shown: bool, look: Look) {
+fn sidebar(mut v: ui.View<Act>, frame: Frame, s: SidebarView, shown: bool, b: Bleeding, look: Look) {
     let at = parts(frame, look.side, s.pins.len())
     shade(mut v, s, at.list, look)
     header(mut v, frame, s.header, shown, at, look)
     profile(mut v, s.profile, at.profile, look)
     address(mut v, s, at.address, look)
-    pins(mut v, s.pins, at.pins, look)
-    tabs(mut v, frame, s, at.list, look)
+    pins(mut v, s.pins, b, at.pins, look)
+    tabs(mut v, frame, s, b, at.list, look)
 }
 
 priv fn header(mut v: ui.View<Act>, frame: Frame, h: HeaderView, shown: bool, at: Parts, look: Look) {
@@ -27,7 +27,7 @@ priv fn header(mut v: ui.View<Act>, frame: Frame, h: HeaderView, shown: bool, at
     }
 }
 
-priv fn button_spot(x: f32, y: f32) -> ui.Rect { ui.Rect.new(x, y, 30.0, 30.0) }
+fn button_spot(x: f32, y: f32) -> ui.Rect { ui.Rect.new(x, y, 30.0, 30.0) }
 
 priv fn profile(mut v: ui.View<Act>, name: str, y: f32, look: Look) {
     let p = look.p
@@ -69,6 +69,7 @@ priv fn address(mut v: ui.View<Act>, s: SidebarView, y: f32, look: Look) {
         .Secure => (icons.LOCK, p.icon)
         .Open => (icons.UNLOCKED, p.amber)
         .Local => (icons.GLOBE, p.icon)
+        .Settings => (icons.SETTINGS, p.icon)
     }
     icon(mut v, "safety", sign, ui.Rect.new(x, y + 11.5, 13.0, 13.0), ink)
     let bright = Ink { color: if look.focused { p.bright } else { p.second }, under: back, under_end: back }
@@ -94,7 +95,7 @@ fn host(mut v: ui.View<Act>, name: str, at: ui.Rect, ink: Ink) {
     }
 }
 
-priv fn pins(mut v: ui.View<Act>, list: Vec<Pin>, y: f32, look: Look) {
+priv fn pins(mut v: ui.View<Act>, list: Vec<Pin>, b: Bleeding, y: f32, look: Look) {
     let p = look.p
     let n = list.len()
     let columns = pin_columns(look.side, n)
@@ -105,6 +106,7 @@ priv fn pins(mut v: ui.View<Act>, list: Vec<Pin>, y: f32, look: Look) {
         let at = ui.Rect.new(SIDE + cell.x, y + cell.y, cell.w, PIN_H - 1.0)
         place(mut v, "pin-$id", at, ui.StyleId.none()) { mut v =>
             if pin.selected { glow(mut v, at.w, at.h, look) }
+            if b.film is .Some(f) && f.id == id { film(mut v, f, at.w, at.h, b.dose, look) }
             press(mut v, pin.title, at.w, at.h, look, !pin.selected, .PickPin { id })
             drags(mut v, id)
             pin_menu(mut v, id)

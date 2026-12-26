@@ -10,8 +10,28 @@ test "ink is cut out of its paper, and paper is clear" {
     assert cut[7] > 128 && cut[7] < 255
 }
 
+test "a dark icon gets bone behind its clear part, and one that stands out is left alone" {
+    let dark: Vec<u8> = [0x1f, 0x23, 0x28, 255, 0, 0, 0, 0]
+    assert is_dim(dark)
+    assert backed(dark) == [0x1f, 0x23, 0x28, 255, 0xe3, 0xdc, 0xd4, 255]
+    // A small red drop on a black tile with clear corners.
+    let tile: Vec<u8> = [0xe0, 0x30, 0x40, 255, 0, 0, 0, 0]
+    for _ in 0u64..9 { for v in [0u8, 0, 0, 255] { tile.push(v) } }
+    assert !is_dim(tile)
+    assert !is_dim([0u8, 0, 0, 0])
+}
+
 test "a cut that is not all in the picture gives nothing" {
     let row: Vec<u8> = [0, 0, 0, 255]
     assert ink_of(row, 1, Cut { x: 0, w: 2, h: 1 }).is_empty()
     assert ink_of(row, 1, Cut { x: 0, w: 1, h: 2 }).is_empty()
+}
+
+priv fn plain(shade: u8) -> image.Image { image.Image { w: 10, h: 4, pixels: [shade for _i in 0u64..160u64] } }
+
+test "a slanted picture is night at the left and day at the right" {
+    let both = slanted(plain(10), plain(210))
+    for y in 0u64..4u64 { assert both.pixels[y * 40] == 10 && both.pixels[y * 40 + 36] == 210 }
+    // The slant leans to the left on its way down.
+    assert both.pixels[5 * 4] < both.pixels[3 * 40 + 5 * 4]
 }

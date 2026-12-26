@@ -1,0 +1,187 @@
+/// The settings page, by pointer and by keyboard.
+namespace app
+
+/// Opens the page at Appearance.
+priv fn Desk.open_settings(mut d: Desk) -> str {
+    d.browser.screens[0].chrome.section = .Appearance
+    d.press(.Char { ch: ',' }, COMMAND)
+}
+
+priv fn Desk.page(d: Desk) -> Option<skin.SettingsView> { if d.browser.view(d.at).body is .Settings(s) { .Some(s) } else { .None } }
+
+priv fn Desk.scrolled(d: Desk) -> f32 { d.browser.screens[0].chrome.settings_scroll }
+
+/// The middle of what `at` says of the page, in the window.
+priv fn Desk.spot(d: Desk, at: ui.Rect) -> (f32, f32) {
+    let area = d.browser.settings_shape(0).area
+    (area.x + at.x + at.w / 2.0, area.y + at.y + at.h / 2.0 - d.scrolled())
+}
+
+test "the key opens the page in a tab, once, and brings it forward after that" {
+    let d = linux_desk(2)
+    let two = d.browser.page_at(1).n
+    assert d.open_settings() == "focus-window, hide $two"
+    let v = d.browser.view(d.at)
+    assert v.body is .Settings(_) && v.title == "Settings"
+    assert v.sidebar.host == "bloodia://settings" && v.sidebar.safety == .Settings
+    assert v.sidebar.rows[2] is .Tab(t) && t.settings && t.selected && t.title == "Settings"
+    assert d.scene.focused() == skin.settings_section(.Appearance)
+    assert d.press(.Char { ch: '1' }, COMMAND).contains("focus ${d.browser.page_at(0).n}")
+    assert d.page() is .None
+    let _ = d.open_settings()
+    assert d.browser.count() == 3 && d.page() is .Some(_)
+    let _ = d.open_settings()
+    assert d.browser.count() == 3
+}
+
+test "the gear opens the page at once, and again only brings it forward" {
+    let d = linux_desk(1)
+    let _ = d.click(256.0, 101.0)
+    assert d.page() is .Some(_) && d.browser.screens[0].chrome.menu is .None
+    assert d.scene.focused() == skin.settings_section(.General)
+    let _ = d.click(256.0, 101.0)
+    assert d.browser.count() == 2 && d.page() is .Some(_)
+    let _ = d.press(.Char { ch: '1' }, COMMAND)
+    let _ = d.click(256.0, 101.0)
+    assert d.browser.count() == 2 && d.page() is .Some(_)
+}
+
+test "a theme card chooses its theme, and Tab and Enter do the same" {
+    let d = linux_desk(1)
+    let _ = d.open_settings()
+    let (x, y) = d.spot(d.browser.settings_shape(0).groups[0].card(1))
+    assert d.click(x, y) == "keep theme=light"
+    assert d.browser.view(d.at).light
+    let k = linux_desk(1)
+    let _ = k.open_settings()
+    // Past the rest of the list.
+    for _stop in 0..2 { let _ = k.press(.Tab, NONE) }
+    assert k.press(.Enter, NONE) == "keep theme=dark"
+    // The keyboard stays on the card, so the next one is one Tab away.
+    let _ = k.press(.Tab, NONE)
+    assert k.press(.Space, NONE) == "keep theme=light"
+}
+
+test "the slider moves the same blood, and its keys go on from the pointer" {
+    let d = linux_desk(1)
+    let _ = d.open_settings()
+    for _stop in 0..5 { let _ = d.press(.Tab, NONE) }
+    assert d.press(.Right, NONE) == "keep blood=55"
+    assert d.press(.Home, NONE) == "keep blood=0"
+    let area = d.browser.settings_shape(0).area
+    let o = d.browser.settings_shape(0).groups[1].at
+    let (x, y) = (area.x + o.right() - 40.0, area.y + o.y + 35.0)
+    let _ = d.input(.Down { x, y })
+    let _ = d.input(.Move { x: x + 200.0, y })
+    assert d.input(.Up { x: x + 200.0, y }).starts_with("keep blood=100")
+    assert d.press(.Left, NONE) == "keep blood=95"
+}
+
+test "the sidebar beside the page takes clicks as ever" {
+    let d = linux_desk(2)
+    let _ = d.open_settings()
+    let _ = d.click(60.0, 101.0)
+    assert d.browser.screens[0].chrome.menu is .Some(_)
+    let _ = d.press(.Escape, NONE)
+    assert d.click(100.0, row_y(0)).contains("focus ${d.browser.page_at(0).n}")
+    assert d.page() is .None
+}
+
+test "in a small window Tab reaches every control and back, each in sight" {
+    let d = linux_desk(1)
+    let _ = d.event(.WindowResized { window: d.at, width: 700.0, height: 460.0 })
+    d.scene = ui.Scene.open<skin.Act>(1024, 700.0, 460.0)
+    d.draw()
+    let _ = d.open_settings()
+    for _stop in 0..5 { let _ = d.press(.Tab, NONE) }
+    assert d.press(.Right, NONE) == "keep blood=55"
+    let shape = d.browser.settings_shape(0)
+    assert shape.groups[1].at.bottom() - d.scrolled() <= shape.area.h
+    for _stop in 0..4 { let _ = d.press(.Tab, ui.Mods { shift: true }) }
+    assert d.scene.focused() == skin.settings_section(.Appearance) && d.scrolled() < 60.0
+}
+
+test "a long page scrolls by wheel and keys, stays in range, and follows the keyboard" {
+    let d = linux_desk(1)
+    let _ = d.open_settings()
+    let _ = d.press(.Down, NONE)
+    assert d.scrolled() == 0.0
+    let _ = d.event(.WindowResized { window: d.at, width: 700.0, height: 500.0 })
+    d.scene = ui.Scene.open<skin.Act>(1024, 700.0, 500.0)
+    d.draw()
+    let room = d.browser.settings_shape(0).room()
+    assert room > 300.0
+    let _ = d.press(.Down, NONE)
+    assert d.scrolled() == 48.0
+    let _ = d.press(.End, NONE)
+    assert d.scrolled() == room
+    let _ = d.press(.Home, NONE)
+    assert d.scrolled() == 0.0
+    let _ = d.browser.act_on(.ScrollSettings { by: 100.0 })
+    assert d.scrolled() == 100.0
+    let shape = d.browser.settings_shape(0)
+    let _ = d.browser.act_on(.ShowSetting { top: shape.groups[1].at.y, foot: shape.groups[1].at.bottom() })
+    assert shape.groups[1].at.bottom() - d.scrolled() <= shape.area.h
+    // Made larger, the page has less to scroll.
+    let _ = d.event(.WindowResized { window: d.at, width: 1440.0, height: 960.0 })
+    assert d.scrolled() == 0.0
+}
+
+test "in full screen the page is measured without the title bar, as it is drawn" {
+    let d = linux_desk(1)
+    let _ = d.open_settings()
+    let top = d.browser.settings_shape(0).area.y
+    d.browser.screens[0].chrome.full.on = true
+    assert top == skin.TITLE_BAR && d.browser.settings_shape(0).area.y == 0.0
+}
+
+test "the page comes back after a restart, and no other page of that kind does" {
+    let d = linux_desk(1)
+    let _ = d.open_settings()
+    let m = Model.from_saved(d.browser.model.to_saved(), 9)
+    let list: view TabList = m.windows[0].lists[0]
+    assert list.tabs.len() == 2 && list.tabs[1].is_settings() && list.selected == .Some(list.tabs[1].id)
+    assert list.tabs[1].title == "Settings"
+    assert !can_restore("bloodia://settings/x") && !can_restore("bloodia://other")
+}
+
+test "the page's tab closes like any other and is never pinned or doubled" {
+    let d = linux_desk(1)
+    let _ = d.open_settings()
+    let tab = d.browser.tab_at(1)
+    let _ = d.browser.do(.TogglePin)
+    assert !(d.browser.model.tab(tab) is .Some(t) && t.pinned)
+    let _ = d.browser.act_on(.AskTabMenu { id: tab.n, x: 50.0, y: 200.0 })
+    for item in d.browser.menu().items { if item is .Entry { label, enabled, .. } { if label == "Duplicate" || label == "Pin" { assert !enabled } } }
+    let _ = d.browser.do(.CloseTab)
+    assert d.browser.count() == 1
+    let _ = d.browser.do(.OpenSettings)
+    let _ = d.browser.do(.ReopenClosedTab)
+    assert d.browser.count() == 2
+}
+
+test "the page keeps the window to itself" {
+    let d = linux_desk(1)
+    let _ = d.open_settings()
+    let (one, tab) = (d.browser.tab_at(0), d.browser.tab_at(1))
+    assert d.browser.model.open_beside(tab, "https://2.test/", 9).is_empty()
+    assert d.browser.model.put_beside(one, tab, true, 9).is_empty() && d.browser.model.put_beside(tab, one, true, 9).is_empty()
+    let _ = d.browser.model.open_beside(one, "", 9)
+    let .Some(empty) = d.browser.model.selected(d.at) else { assert false; return }
+    assert d.browser.model.fill_pane(empty, tab, 9).is_empty()
+}
+
+test "an address typed over the page leaves it, and its title goes too" {
+    let d = linux_desk(1)
+    let _ = d.open_settings()
+    let _ = d.browser.on(.Message { window: d.at, msg: .Go { address: "https://2.test/" } })
+    let .Some(t) = d.browser.model.tab(d.browser.tab_at(1)) else { assert false; return }
+    assert t.title.is_empty() && !t.is_settings() && t.page.is_some()
+}
+
+test "a website cannot open the page" {
+    let b = browsing(1)
+    let _ = b.on(.PageOffered { opener: .Some(b.page_at(0)), adopt: "a1", url: SETTINGS, background: false })
+    assert !(b.view(b.window(0)).body is .Settings(_))
+    for i in 0..b.count() { assert !(b.model.tab(b.tab_at(i)) is .Some(t) && t.is_settings()) }
+}

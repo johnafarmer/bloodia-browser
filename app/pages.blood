@@ -9,10 +9,14 @@ struct Screen {
     height: f32
     ready: bool = false
     chrome: Chrome = Chrome {}
-    /// The page the engine shows here.
+    /// The page the engine shows here. Of a split pair's two it is the one the person is in.
     shown: Option<PageId> = .None
     /// The page to show as soon as it is open. Until then the old one stays.
     next: Option<PageId> = .None
+    /// The page the engine shows in the other pane.
+    beside: Option<PageId> = .None
+    /// The page to show in the other pane as soon as it is open.
+    next_beside: Option<PageId> = .None
     pictures: Vec<Picture> = []
 }
 
@@ -33,6 +37,12 @@ struct Live {
     waits: Vec<PageOp>
     /// The tab is gone. The page closes once its window shows the next one.
     closing: bool = false
+    find: Find = Find {}
+    /// The place of its own that the platform was last told.
+    pane: Option<PageFrame> = .None
+    /// What the engine last said of how a page came, and the origin it said it of.
+    link: Link = .Unknown
+    linked: str = ""
 }
 
 fn Browser.screen(b: Browser, window: WindowId) -> Option<u64> { b.screens.find_index { s => s.id == window } }
@@ -58,9 +68,8 @@ fn Browser.carry(mut b: Browser, move ops: Vec<PageOp>) {
                 let .Some(p) = b.live(page) else { continue }
                 if b.pages[p].stage == .Open { b.out.push(.Page { op: op.clone() }) } else { b.pages[p].waits.push(op.clone()) }
             }
-            .Show { window, page } => {
-                let .Some(s) = b.screen(window) else { continue }
-                b.screens[s].next = .Some(page)
+            .Show { window, .. } => {
+                b.aim(window)
                 b.settle(window)
             }
             .Hide { page } => {
@@ -70,6 +79,11 @@ fn Browser.carry(mut b: Browser, move ops: Vec<PageOp>) {
             }
             .Close { page } => b.close_live(page)
         }
+    }
+    // Going to the other pane of a pair needs nothing of the engine, so no operation tells of it.
+    for window in [s.id for s in b.screens if !gone.contains(s.id)] {
+        b.aim(window)
+        b.settle(window)
     }
     for window in gone {
         b.screens.retain { s => s.id != window }
@@ -82,7 +96,24 @@ fn Browser.carry(mut b: Browser, move ops: Vec<PageOp>) {
 }
 
 priv fn Browser.stop_wanting(mut b: Browser, page: PageId) {
-    for s in mut b.screens { if s.next == .Some(page) { s.next = .None } }
+    for s in mut b.screens {
+        if s.next == .Some(page) { s.next = .None }
+        if s.next_beside == .Some(page) { s.next_beside = .None }
+    }
+}
+
+/// Reads from the model which pages the window is to show.
+fn Browser.aim(mut b: Browser, window: WindowId) {
+    let (.Some(s), .Some(list)) = (b.screen(window), b.model.shown_list(window)) else { return }
+    let (next, beside) = (b.page_in(list, list.selected), b.page_in(list, list.other_half(list.selected)))
+    b.screens[s].next = next
+    b.screens[s].next_beside = if b.screens[s].is_filled() { .None } else { beside }
+}
+
+/// The page of the tab, unless the engine lost it.
+priv fn Browser.page_in(b: Browser, list: TabList, tab: Option<TabId>) -> Option<PageId> {
+    let .Some(page) = list.tabs[list.index_of(tab)?].page else { return .None }
+    if b.live(page).is_some() { .Some(page) } else { .None }
 }
 
 priv fn Browser.close_live(mut b: Browser, page: PageId) {
@@ -92,7 +123,7 @@ priv fn Browser.close_live(mut b: Browser, page: PageId) {
     b.pages[p].closing = true
     b.settle(window)
     let .Some(at) = b.live(page) else { return }
-    let on_screen = (b.screens.find_index { s => s.shown == .Some(page) }).is_some()
+    let on_screen = (b.screens.find_index { s => s.shown == .Some(page) || s.beside == .Some(page) }).is_some()
     match b.pages[at].stage {
         .Held => { let _ = b.pages.try_remove(at) }
         // It is closed when the engine says it is there.
@@ -106,29 +137,80 @@ priv fn Browser.end(mut b: Browser, page: PageId) {
     b.out.push(.Page { op: .Close { page } })
 }
 
-/// Has the window show the page it should, if that page is there. The new page comes first and the old one goes after.
-priv fn Browser.settle(mut b: Browser, window: WindowId) {
+/// Has the window show the pages it should, those that are there. New pages come first and old ones go after.
+fn Browser.settle(mut b: Browser, window: WindowId) {
     let .Some(s) = b.screen(window) else { return }
+    let (had, had_beside) = (b.screens[s].shown, b.screens[s].beside)
     let want = b.screens[s].next
-    if want is .Some(page) {
-        let .Some(p) = b.live(page) else { return }
-        if b.pages[p].stage != .Open { return }
+    if want is .Some(page) && !b.is_open(page) {
+        // The old page stays meanwhile, unless it moves to the other pane.
+        if had.is_some() && had != b.screens[s].next_beside { return }
+        want = .None
     }
-    let had = b.screens[s].shown
-    if want == had { return }
+    let beside = b.screens[s].next_beside
+    if beside is .Some(page) && !b.is_open(page) { beside = .None }
+    if want == had && beside == had_beside { return }
     b.screens[s].shown = want
-    if want is .Some(page) { b.out.push(.Page { op: .Show { window, page } }) }
-    b.give_keyboard(window)
-    let .Some(old) = had else { return }
-    b.out.push(.Page { op: .Hide { page: old } })
-    if b.live(old) is .Some(p) { if b.pages[p].closing { b.end(old) } }
+    b.screens[s].beside = beside
+    // A page that comes up under the new tab page is covered before it shows, or it would flash.
+    if b.leaves_home(s) { b.cover(s, b.view(window)) }
+    if want != had { b.screens[s].chrome.finding = false }
+    for page in [want, beside] {
+        if page is .Some(p) && page != had && page != had_beside {
+            b.place_pane(s, p)
+            b.out.push(.Page { op: .Show { window, page: p } })
+        }
+    }
+    if want != had { b.give_keyboard(window) }
+    for page in [had, had_beside] {
+        if page is .Some(p) && page != want && page != beside {
+            b.out.push(.Page { op: .Hide { page: p } })
+            if b.live(p) is .Some(i) { if b.pages[i].closing { b.end(p) } }
+        }
+    }
+}
+
+/// Where a page of the window goes that does not have the whole place to itself.
+priv fn Browser.own_place(b: Browser, s: u64, page: PageId) -> Option<PageFrame> {
+    if b.screens[s].is_filled() { return .None }
+    let half = b.model.tab(b.model.tab_of_page(page)?)?.split?
+    let panes = skin.split_shape(b.page_room(s), half.share.to_f32() / WHOLE.to_f32())
+    .Some(boxed(if half.right { panes.right } else { panes.left }))
+}
+
+/// Tells the platform the page's own place when it changed.
+fn Browser.place_pane(mut b: Browser, s: u64, page: PageId) {
+    let .Some(p) = b.live(page) else { return }
+    let frame = b.own_place(s, page)
+    if b.pages[p].pane == frame { return }
+    b.pages[p].pane = frame
+    b.out.push(.PlacePane { page, frame })
+}
+
+/// The person pressed a mouse button in this page. In the other pane of a pair, that is where they are now.
+fn Browser.enter_pane(mut b: Browser, window: WindowId, page: PageId) {
+    let .Some(s) = b.screen(window) else { return }
+    if b.screens[s].beside != .Some(page) { return }
+    if b.model.tab_of_page(page) is .Some(tab) { b.carry(b.model.switch_to(tab, b.tick())) }
+}
+
+/// The page that the window shows at this point.
+pub fn Browser.page_under(b: Browser, window: WindowId, x: f32, y: f32) -> Option<PageId> {
+    let .Some(s) = b.screen(window) else { return .None }
+    for page in [b.screens[s].shown, b.screens[s].beside] {
+        if page is .Some(p) {
+            let f = b.own_place(s, p) ?? boxed(b.page_room(s))
+            if x >= f.x && x < f.x + f.width && y >= f.y && y < f.y + f.height { return page }
+        }
+    }
+    .None
 }
 
 /// Puts the keyboard where it belongs in this window, if the person is in it.
 fn Browser.give_keyboard(mut b: Browser, window: WindowId) {
     let .Some(s) = b.screen(window) else { return }
     if b.focus != .Some(window) || !b.screens[s].ready || b.screens[s].chrome.pressed { return }
-    let op = if b.screens[s].shown is .Some(page) && !b.screens[s].chrome.holds_keyboard() { EngineOp.FocusPage { window, page } } else { EngineOp.FocusWindow { window } }
+    let op = if b.screens[s].shown is .Some(page) && !b.holds_keyboard(s) { EngineOp.FocusPage { window, page } } else { EngineOp.FocusWindow { window } }
     // Asking twice in one turn would only make the keyboard jump.
     let i = b.out.len()
     while i > 0 {
@@ -159,6 +241,7 @@ fn Browser.page_opened(mut b: Browser, page: PageId) {
     b.pages[p].stage = .Open
     let waits = std.mem.take(mut b.pages[p].waits)
     if b.pages[p].closing { return b.end(page) }
+    if b.model.spot_of_page(page) is .Some(at) { b.tell_settings(b.model.windows[at.w].lists[at.l].profile) }
     for op in waits { b.out.push(.Page { op: op.clone() }) }
     b.settle(b.pages[p].window)
 }
@@ -168,7 +251,10 @@ fn Browser.forget_page(mut b: Browser, page: PageId) {
     let .Some(p) = b.live(page) else { return }
     let window = b.pages[p].window
     let _ = b.pages.try_remove(p)
-    for s in mut b.screens { if s.shown == .Some(page) { s.shown = .None } }
+    for s in mut b.screens {
+        if s.shown == .Some(page) { s.shown = .None; s.chrome.finding = false }
+        if s.beside == .Some(page) { s.beside = .None }
+    }
     b.stop_wanting(page)
     b.settle(window)
 }
@@ -177,15 +263,18 @@ fn Browser.is_open(b: Browser, page: PageId) -> bool {
     if b.live(page) is .Some(p) { b.pages[p].stage == .Open } else { false }
 }
 
-/// A press may still become a drag, or the selected page may still be opening.
-pub fn Browser.keyboard_pending(b: Browser, window: WindowId, shown: Option<PageId>) -> bool {
+/// A press may still become a drag, or the selected page may still be opening. `on_screen` is what the platform shows now.
+pub fn Browser.keyboard_pending(b: Browser, window: WindowId, on_screen: Vec<PageId>) -> bool {
     let .Some(s) = b.screen(window) else { return false }
     let screen: view Screen = b.screens[s]
-    !screen.chrome.holds_keyboard() && (screen.chrome.pressed || screen.next != shown)
+    if b.holds_keyboard(s) { return false }
+    if screen.chrome.pressed { return true }
+    if screen.next is .Some(page) { return !on_screen.contains(page) }
+    on_screen.find_index({ p => screen.next_beside != .Some(p) }).is_some()
 }
 
 /// Where a page key belongs once a press or a page switch is complete.
 pub fn Browser.keyboard_page(b: Browser, window: WindowId) -> Option<PageId> {
     let .Some(s) = b.screen(window) else { return .None }
-    if b.screens[s].chrome.holds_keyboard() { .None } else { b.screens[s].next }
+    if b.holds_keyboard(s) { .None } else { b.screens[s].next }
 }

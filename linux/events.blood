@@ -43,14 +43,17 @@ priv fn page_event(handle: u64, page: app.PageId, name: str, data: std.json.Curs
     let news: Vec<app.PageChange> = match name {
         "navigation" => navigated(handle, page, data)?
         "favicon" => [.Icon { address: data.str_or("url", "")? }]
+        "progress" => [.Progress { percent: percent_of(data.f64_or("progress", 0.0)?) }]
+        "security" => [.Linked { link: link_of(data.str_or("level", "")?), url: data.str_or("url", "")? }]
         "media" => [.Sound { playing: data.bool_or("audible", false)? }]
         "crashed" => [.Crashed]
         "loadError" => {
             std.hot.with_box_mut<App, ()>(handle) { mut a => if a.page_index(page) is .Some(p) { a.pages[p].failed = true } }
             return
         }
+        "find" => return handle_events(handle, [found(page, data)?])
         "fullscreen" => {
-            if data.bool_or("fullscreen", false)? { leave_full_screen(handle, page) }
+            handle_events(handle, [app.Event.PageFilled { page, on: data.bool_or("fullscreen", false)? }])
             return
         }
         "downloadNavigation" => {
@@ -67,6 +70,8 @@ priv fn page_event(handle: u64, page: app.PageId, name: str, data: std.json.Curs
     }
     handle_events(handle, [app.Event.PageChanged { page, change: c.clone() } for c in news])
 }
+
+priv fn percent_of(part: f64) -> u8 { if part > 0.0 { (std.num.min(part, 1.0) * 100.0).to_u8() } else { 0 } }
 
 /// The engine repeats all of this whenever any of it changes. The address goes first: it decides what a title names.
 priv fn navigated(handle: u64, page: app.PageId, data: std.json.Cursor) -> Vec<app.PageChange> needs { Live } fails { std.json.Bad } {
@@ -105,3 +110,6 @@ priv fn bridge_event(handle: u64, event: str, at: std.json.Cursor) needs { Live 
         _ => {}
     }
 }
+
+/// A word the engine may add later counts as not known, never as safe.
+fn link_of(level: str) -> app.Link { match level { "secure" => .Secure, "mixed" => .Mixed, "insecure" => .Open, "certificateError" => .BadCertificate, _ => .Unknown } }

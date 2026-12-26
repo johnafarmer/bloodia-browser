@@ -1,0 +1,59 @@
+/// The search engine: chosen in settings, named and used wherever a search begins.
+namespace app
+
+test "every engine has its own name and searches by https at its own site" {
+    let picks = Picks.picks<SearchSite>()
+    assert picks.len() == ENGINES.len
+    for p in picks {
+        let e = p.is.site()
+        assert e.id == p.id && host_of(search_url("a b", p.is)).ends_with(e.host) && e.url.starts_with("https://")
+        assert search_url("a b&c", p.is) == "${e.url}a%20b%26c"
+    }
+    // A name is never beside another one's site.
+    assert SearchSite.Kagi.site().id == "kagi" && SearchSite.ChatGpt.site().id == "chatgpt" && SearchSite.Yahoo.site().id == "yahoo"
+}
+
+test "a row in Search chooses the engine, by pointer and by keyboard, and it is written down once" {
+    let d = linux_desk(1)
+    let _ = d.press(.Char { ch: ',' }, COMMAND)
+    let _ = d.browser.act_on(.PickSection { section: .Search })
+    d.draw()
+    let at = d.browser.settings_shape(0)
+    let (x, y) = (at.area.x + at.groups[0].at.x + 60.0, at.area.y + at.groups[0].at.y + 42.0 * 2.5)
+    assert d.click(x, y) == "keep engine=duckduckgo"
+    assert d.click(x, y) == ""
+    // The keyboard went along with the pointer.
+    let _ = d.press(.Tab, NONE)
+    assert d.press(.Enter, NONE) == "keep engine=perplexity"
+}
+
+test "the command bar and the new tab line use the chosen engine and name it" {
+    let d = linux_desk(1)
+    d.browser.settings.put("engine", "duckduckgo", ALL_PROFILES)
+    let one = d.browser.page_at(0).n
+    let _ = d.press(.Char { ch: 'l' }, COMMAND)
+    d.kind("two words")
+    let .Some(c) = d.browser.view(d.at).command else { assert false; return }
+    assert c.rows[0] is .Search { engine, .. } && engine == "DuckDuckGo"
+    assert d.press(.Enter, NONE).starts_with("load $one https://duckduckgo.com/?q=two%20words")
+    // The key that searches for just what is typed.
+    let _ = d.press(.Char { ch: 'l' }, COMMAND)
+    d.kind("3.test")
+    let .Some(hot) = (Chord { key: "Enter", cmd: true, shift: true }).to_hot() else { assert false; return }
+    let _ = d.browser.act_on(.CommandKey { key: hot.key, mods: hot.mods })
+    assert d.browser.model.tab(d.browser.tab_at(0)) is .Some(t) && t.asked == "https://duckduckgo.com/?q=3.test"
+    let _ = d.press(.Char { ch: 't' }, COMMAND)
+    d.kind("two words")
+    assert d.browser.view(d.at).body is .NewTab(p) && p.recent[0].host == "Search DuckDuckGo"
+    let _ = d.press(.Enter, NONE)
+    assert d.browser.model.tab(d.browser.tab_at(1)) is .Some(t) && t.asked == "https://duckduckgo.com/?q=two%20words"
+}
+
+test "what is typed in another window goes to the engine it now names" {
+    let b = browsing(1)
+    let _ = b.do(.NewTab)
+    let _ = b.act_on(.Type { text: "two words" })
+    b.change(SEARCH_ENGINE.plain(), "kagi")
+    let _ = b.act_on(.Go { mods: ui.Mods {} })
+    assert b.model.tab(b.tab_at(1)) is .Some(t) && t.asked == "https://kagi.com/search?q=two%20words"
+}

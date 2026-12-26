@@ -1,0 +1,42 @@
+/// The person's own picture: read, made and kept on another thread, then uploaded to every window.
+namespace mac
+
+fn use_picture(handle: u64, file: Option<str>) needs { Live } {
+    let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return tell(handle, .PictureUnsaved) }
+    let work = std.hot.box_new_shared<store.PictureWork>(store.PictureWork { root, file: file.clone() })
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.work = work }
+    Mac.start_work(Mac.work(), work)
+}
+
+/// On the work's own thread.
+fn work_on(work: u64) needs { std.sys.Fs } { std.hot.with_box_mut<store.PictureWork, ()>(work) { mut w => w.run() } }
+
+fn picture_done(handle: u64) needs { Live } {
+    let .Some(done) = end_work(handle) else { return }
+    let .Some(picture) = done.picture else { return tell(handle, if done.unsaved { app.Event.PictureUnsaved } else { .PictureFailed }) }
+    std.hot.with_box_mut<App, ()>(handle) { mut a =>
+        for w in mut a.windows { if done.file.is_some() || w.art.picture.is_none() { w.hang(picture, done.small) } }
+    }
+    tell(handle, .PictureReady)
+}
+
+/// Waits for the work under way, if there is any, and returns what came of it.
+fn end_work(handle: u64) -> Option<store.PictureWork> needs { Mac } {
+    let work = std.hot.with_box_mut<App, u64>(handle) { mut a => std.mem.replace(mut a.work, 0) }
+    if work == 0 { return .None }
+    Mac.finish_work()
+    .Some(std.hot.box_into_inner<store.PictureWork>(work))
+}
+
+/// Uploads the picture and its small copy in place of those the window had.
+priv fn Win.hang(mut w: Win, picture: image.Image, small: Option<image.Image>) needs { ui.WindowHost } {
+    let fresh = w.window.replace_image(w.art.picture, picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
+    if fresh.is_none() { return }
+    w.art.picture = fresh
+    w.art.picture_size = ui.Size { w: picture.w.to_f32(), h: picture.h.to_f32() }
+    let had = w.art.picture_small
+    w.art.picture_small = if small is .Some(s) { w.window.replace_image(had, s.pixels.view_of(), s.w.to_u64(), s.h.to_u64()) } else { ui.ImageId.none() }
+    // The small copy of another picture must not stay.
+    if w.art.picture_small.is_none() { w.window.release_image(had) }
+    w.scene.invalidate()
+}

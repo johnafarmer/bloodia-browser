@@ -1,52 +1,55 @@
-/// The slider in a menu: its name over a thin square channel that fills with blood up to a diamond.
+/// A slider: a thin square channel that fills with blood up to a diamond.
 namespace skin
 
-const MENU_SLIDER: f32 = 50.0
-/// The channel starts under the names of the menu's entries.
-const CHANNEL_X: f32 = 31.0
 const CHANNEL_H: f32 = 5.0
 /// The part that takes the pointer reaches this far past the channel's ends, so the diamond can be held there.
 const GRIP_PAD: f32 = 8.0
 const GRIP_H: f32 = 24.0
 
-fn slider(mut v: ui.View<Act>, id: u64, label: str, value: u8, active: bool, at: ui.Rect, look: Look) {
+/// Where a slider stands, and between which ends.
+@derive(Copy)
+struct SliderAt { value: u32, least: u32, most: u32, mark: Option<u32> }
+
+/// `seen` is the row it belongs to, which scrolls into sight with it.
+fn slider(mut v: ui.View<Act>, o: OptionRow, s: SliderAt, grip: ui.Rect, seen: ui.Rect, look: Look) {
     let p = look.p
-    let key = "slider-$id"
-    let over = active || v.hover_within(v.scope_id().child(key).child("in"))
-    let under = if over { p.pressed } else { p.overlay }
-    let st = v.style(ui.Style { radius: 3.0, bg: .Some(under) })
-    place(mut v, key, at, st) { mut v =>
-        let ink = Ink { color: if over { p.bright } else { p.text }, under, under_end: under }
-        words(mut v, "label", label, ui.Rect.new(CHANNEL_X, 0.0, at.w - CHANNEL_X - 10.0, 28.0), ink)
-        let grip = slider_grip(at.w)
-        place(mut v, "grip", grip, ui.StyleId.none()) { mut v =>
-            press(mut v, label, grip.w, grip.h, look, false, .StepBlood { key: .Right })
-            // The toolkit has no slider for screen readers, so this is a button with a value.
-            v.describe_u64(0, value.to_u64())
-            v.on_drag() { e =>
-                match e.kind {
-                    .Start | .Move => .Some(.SlideBlood { to: slider_value(e.x - e.rect.x, e.rect.w) })
-                    .End | .Cancel => .Some(.LetBloodGo)
-                }
-            }
-            for step in [ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Home, ui.KeyIn.End] { v.on_key(step, ui.Mods {}, .StepBlood { key: step }) }
-            ring(mut v, grip.w, grip.h)
-            let mid_y: f32 = 10.5
-            let channel = ui.Rect.new(GRIP_PAD, mid_y - CHANNEL_H / 2.0, grip.w - GRIP_PAD * 2.0, CHANNEL_H)
-            let x = slider_x(value, grip.w)
-            place(mut v, "channel", channel, v.style(ui.Style { border_w: 1.0, border: .Some(p.frame) })) { mut _v => }
-            if value > 0 { fill(mut v, "blood", ui.Rect.new(channel.x + 1.0, channel.y + 1.0, x - channel.x - 1.0, CHANNEL_H - 2.0), p.crimson) }
-            fill(mut v, "mark", ui.Rect.new(slider_x(BLOOD, grip.w) - 0.5, channel.bottom() + 1.0, 1.0, 5.0), p.frame)
-            diamond(mut v, "handle", x, mid_y, 9.0, if over { p.bright } else { p.second }, under)
-        }
+    let id = o.id.clone()
+    let over = v.hover_within(v.scope_id().child("grip").child("in"))
+    place(mut v, "grip", grip, ui.StyleId.none()) { mut v =>
+        press(mut v, o.name, grip.w, grip.h, look, false, .StepSetting { id: id.clone(), key: .Right })
+        // The toolkit has no slider for screen readers, so this is a button with a value.
+        v.describe_u64(0, s.value.to_u64())
+        slides(mut v, id, s)
+        for step in [ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Home, ui.KeyIn.End] { v.on_key(step, ui.Mods {}, .StepSetting { id: id.clone(), key: step }) }
+        stays_in_sight(mut v, seen)
+        ring(mut v, grip.w, grip.h)
+        let mid_y: f32 = 10.5
+        let channel = ui.Rect.new(GRIP_PAD, mid_y - CHANNEL_H / 2.0, grip.w - GRIP_PAD * 2.0, CHANNEL_H)
+        let x = s.x_of(s.value, grip.w)
+        place(mut v, "channel", channel, v.style(ui.Style { border_w: 1.0, border: .Some(p.frame) })) { mut _v => }
+        if s.value > s.least { fill(mut v, "blood", ui.Rect.new(channel.x + 1.0, channel.y + 1.0, x - channel.x - 1.0, CHANNEL_H - 2.0), p.crimson) }
+        if s.mark is .Some(m) { fill(mut v, "mark", ui.Rect.new(s.x_of(m, grip.w) - 0.5, channel.bottom() + 1.0, 1.0, 5.0), p.frame) }
+        diamond(mut v, "handle", x, mid_y, 9.0, if over { p.bright } else { p.second }, p.raised)
     }
 }
 
-/// The part of a slider `w` wide that takes the pointer.
-fn slider_grip(w: f32) -> ui.Rect { ui.Rect.new(CHANNEL_X - GRIP_PAD, 24.0, w - CHANNEL_X - 12.0 + GRIP_PAD * 2.0, GRIP_H) }
+/// Lets the control just drawn be dragged along the slider.
+priv fn slides(mut v: ui.View<Act>, id: str, s: SliderAt) { v.on_drag() { e => slide_act(e, id, s) } }
 
-/// Where the diamond's middle stands in a grip `w` wide.
-fn slider_x(value: u8, w: f32) -> f32 { GRIP_PAD + 0.5 + (w - GRIP_PAD * 2.0 - 1.0) * value.to_f32() / 100.0 }
+priv fn slide_act(e: ui.DragEvent, id: str, s: SliderAt) -> Option<Act> {
+    match e.kind {
+        .Start | .Move => .Some(.SlideSetting { id: id.clone(), to: s.value_at(e.x - e.rect.x, e.rect.w) })
+        .End | .Cancel => .Some(.LetSettingGo)
+    }
+}
+
+/// Where the diamond's middle stands for `value` in a grip `w` wide.
+fn SliderAt.x_of(s: SliderAt, value: u32, w: f32) -> f32 {
+    GRIP_PAD + 0.5 + (w - GRIP_PAD * 2.0 - 1.0) * ((value - s.least).to_f64() / (s.most - s.least).to_f64()).to_f32()
+}
 
 /// The value at `x` in a grip `w` wide. Past an end it is that end's.
-fn slider_value(x: f32, w: f32) -> u8 { (ui.clamp01((x - slider_x(0, w)) / (slider_x(100, w) - slider_x(0, w))) * 100.0).round().to_u8() }
+fn SliderAt.value_at(s: SliderAt, x: f32, w: f32) -> u32 {
+    let (from, to) = (s.x_of(s.least, w), s.x_of(s.most, w))
+    s.least + (ui.clamp01((x - from) / (to - from)).to_f64() * (s.most - s.least).to_f64()).round().to_u32()
+}

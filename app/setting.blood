@@ -1,0 +1,133 @@
+/// What a setting is. Each one is declared once, as a constant in `setting_list.blood`. Saving, checking, its row on the
+/// settings page, its place in the keyboard's order and finding it by words all come from that declaration.
+///
+/// **To add a setting**, write its constant and put its name in `all_settings`, where the page has it:
+///
+///     pub const DIM: Amount = Amount {
+///         about: About { id: "dim", section: .Appearance, name: "Dim", note: "How dark your picture gets", words: "darker" }
+///         most: 80, usual: 30
+///     }
+///
+/// Then read it where it matters: `b.settings.amount(DIM)`. Every window reads it again for each frame, so a change shows
+/// everywhere at once. Only what has to act on a change, or to be asked before one, gets a line in `setting_change.blood`.
+///
+/// **To add a kind**, write its struct here with a `plain`, a case in `Kind`, a read in `setting_values.blood`, and its row
+/// in `skin.Control`. The file holds any text, any list, and a value for one site already. `Setting.number` is only for
+/// kinds that come down to a number: text and lists are read from `Kept.value`, and `Browser.put` has to compare that.
+namespace app
+
+/// What every kind of setting says about itself.
+pub struct About {
+    /// The name it is saved under. It never changes, and no other setting has it. Small letters and `-`.
+    pub id: str
+    pub section: skin.Section
+    /// The title above it. Without one it goes into the box of the setting before it. A choice has its name there.
+    pub title: str = ""
+    pub name: str
+    pub note: str = ""
+    /// More words to find it by, beside those a person sees.
+    pub words: str = ""
+    pub whose: Whose = .App
+    /// The one system that has it, or both.
+    pub system: Option<System> = .None
+    /// It shows only while another setting has this value.
+    pub only: Option<Only> = .None
+    /// The engine carries it out. What is saved here is the truth: `Browser.setting_changed` hears it for a profile when
+    /// that profile opens, and again at each change.
+    pub by_engine: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Whose {
+    /// One value for all of Bloodia.
+    App
+    /// Each profile has its own, and every read names the profile.
+    Profile
+}
+
+/// The choice `id` has its option `is`, or the switch `id` is "on" or "off".
+pub struct Only { pub id: str, pub is: str }
+
+/// On or off.
+pub struct Switch { pub about: About, pub usual: bool }
+
+/// A number on a slider. The pointer is caught close to `catch`, where a mark stands. A key moves it by a twentieth of the
+/// way.
+pub struct Amount { pub about: About, pub least: u32 = 0, pub most: u32, pub usual: u32, pub catch: Option<u32> = .None }
+
+/// One of several, each a value of the feature's own enum, which says in `Picks` what a person reads for it. That enum
+/// derives `std.arena.Ordinal`.
+pub struct Choice<T> {
+    pub about: About
+    pub usual: T
+    /// The notes stand beside the names, in low rows.
+    pub low: bool = false
+}
+
+pub trait Picks {
+    /// In the order of the page.
+    fn picks() -> Vec<Pick<Self>>
+}
+
+/// One option. With a `still` the choice shows as cards, each with that drawing. Without, as rows with a check.
+pub struct Pick<T> { pub is: T, pub id: str, pub name: str, pub note: str = "", pub still: Option<skin.Still> = .None }
+
+/// A button. It keeps no value: `Browser.do_action` does it, and `Browser.action_words` says what is on it now.
+pub struct Action { pub about: About, pub does: Does }
+
+/// What a button does.
+@derive(Copy, Eq, Show)
+pub enum Does { ChoosePicture }
+
+/// A setting as the page, the store and the search see it, whatever its type.
+pub struct Setting { pub about: About, pub kind: Kind }
+
+pub enum Kind {
+    Switch { usual: bool }
+    Amount { least: u32, most: u32, usual: u32, catch: Option<u32> }
+    /// `usual` and each `Pick.is` are the option's number in its enum.
+    Choice { usual: u32, of: Vec<Pick<u32>>, low: bool }
+    Action { does: Does }
+}
+
+pub fn Switch.plain(s: Switch) -> Setting { Setting { about: s.about.clone(), kind: .Switch { usual: s.usual } } }
+
+pub fn Amount.plain(a: Amount) -> Setting {
+    Setting { about: a.about.clone(), kind: .Amount { least: a.least, most: a.most, usual: a.usual, catch: a.catch } }
+}
+
+pub fn Choice.plain<T: std.arena.Ordinal + Picks>(c: Choice<T>) -> Setting {
+    let of: Vec<Pick<u32>> = []
+    for p in Picks.picks<T>() {
+        of.push(Pick { is: std.arena.Ordinal.index<T>(p.is).to_u32(), id: p.id.clone(), name: p.name.clone(), note: p.note.clone(), still: p.still })
+    }
+    Setting { about: c.about.clone(), kind: .Choice { usual: std.arena.Ordinal.index<T>(c.usual).to_u32(), of, low: c.low } }
+}
+
+pub fn Action.plain(a: Action) -> Setting { Setting { about: a.about.clone(), kind: .Action { does: a.does } } }
+
+/// The number a saved text stands for: 0 or 1 for a switch, the option's for a choice. `None` when this setting cannot have
+/// that value.
+fn Setting.number(s: Setting, text: str) -> Option<u32> {
+    match s.kind {
+        .Switch { .. } => match text { "on" => .Some(1), "off" => .Some(0), _ => .None }
+        .Amount { least, most, .. } => {
+            let n = std.num.parse_u64(text) ?? return .None
+            if n < least.to_u64() || n > most.to_u64() || text != "$n" { .None } else { .Some(n.to_u32()) }
+        }
+        .Choice { of, .. } => {
+            let .Some(i) = of.find_index { p => p.id == text } else { return .None }
+            .Some(of[i].is)
+        }
+        .Action { .. } => .None
+    }
+}
+
+/// The number it has while nobody has chosen one.
+fn Setting.usual(s: Setting) -> u32 {
+    match s.kind {
+        .Switch { usual } => if usual { 1 } else { 0 }
+        .Amount { usual, .. } | .Choice { usual, .. } => usual
+        .Action { .. } => 0
+    }
+}

@@ -1,0 +1,36 @@
+namespace skin
+
+fn listed(pins: u64, folded: bool) -> SidebarView {
+    SidebarView {
+        profile: "Home", host: "a.test", pins: [Pin { id: i, title: "" } for i in 0..pins]
+        rows: [
+            .Group(GroupRow { id: 1, title: "g", folded })
+            .Tab(TabRow { id: 2, title: "a", in_group: true })
+            .Tab(TabRow { id: 3, title: "b" })
+        ]
+    }
+}
+
+test "a hanging panel keeps clear of the window's far edges" {
+    assert hung_box(1440.0, 960.0, 92.0, 400.0, 473.0) == ui.Rect.new(12.0, 92.0, 400.0, 473.0)
+    assert hung_box(380.0, 300.0, 92.0, 400.0, 473.0) == ui.Rect.new(12.0, 92.0, 353.0, 193.0)
+    assert hung_box(10.0, 50.0, 92.0, 400.0, 473.0).w == 0.0
+}
+
+test "a pin strip or a row that a panel's foot cuts through is covered whole, and nothing else is" {
+    let s = listed(4, false)
+    let at = parts(.Mac, 280.0, 4)
+    assert cut_row(.Mac, 280.0, s, at.pins).is_none()
+    assert cut_row(.Mac, 280.0, s, at.pins + 10.0) == .Some(ui.Rect.new(0.0, at.pins + 10.0, 280.0, 31.0))
+    assert cut_row(.Mac, 280.0, listed(0, false), at.pins + 2.0).is_none()
+    let first = at.list + LIST_TOP
+    // The group's name, its tab, the tab below it, and New tab.
+    for (y, cuts) in [(10.0f32, true), (35.0, false), (47.0, true), (89.0, true), (126.0, true), (160.0, false)] {
+        assert cut_row(.Mac, 280.0, s, first + y).is_some() == cuts
+    }
+    assert cut_row(.Mac, 280.0, s, first + 10.0) == .Some(ui.Rect.new(0.0, first + 10.0, 280.0, 27.0))
+    // A folded group's tab is not there to be cut.
+    assert cut_row(.Mac, 280.0, listed(4, true), first + 47.0) == .Some(ui.Rect.new(0.0, first + 47.0, 280.0, 32.0))
+    s.scroll = 20.0
+    assert cut_row(.Mac, 280.0, s, first + 30.0).is_some()
+}

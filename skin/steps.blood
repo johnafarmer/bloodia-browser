@@ -1,0 +1,237 @@
+/// The blood on the abbey's steps while a page loads, as numbers: how far it has come goes in, bodies of liquid come out.
+/// It is worked out for a 1440 by 960 window and then laid on the engraving wherever that is.
+namespace skin
+
+/// The engraving's scale in that window.
+const DRAWN_AT: f32 = 1.0247
+
+/// The way down the steps past the walker, in the engraving's own points: a flat along each tread, then the fall at its
+/// lip.
+const FOOT: [(f32, f32); 13] = [
+    (453.8, 884.2), (401.1, 884.9), (397.6, 896.1), (362.1, 897.2), (358.5, 908.6), (336.7, 909.5), (333.6, 918.9)
+    (299.6, 920.1), (296.9, 932.2), (272.3, 933.5), (269.9, 942.7), (260.6, 943.9), (258.6, 952.1)
+]
+
+/// The way down the long stair of the new tab page, from the abbey to the walker.
+const STAIR: [(f32, f32); 34] = [
+    (938.5, 709.8), (917.3, 712.4), (915.7, 718.9), (887.1, 721.2), (885.8, 730.3), (865.3, 732.9), (863.7, 740.1)
+    (841.5, 742.3), (840.2, 748.8), (805.1, 754.0), (802.5, 761.2), (767.7, 764.5), (765.4, 773.6), (720.5, 776.8)
+    (718.6, 784.0), (675.0, 786.2), (673.4, 796.3), (642.5, 798.3), (641.2, 807.4), (613.2, 808.7), (611.2, 819.1)
+    (583.9, 821.1), (581.9, 828.5), (554.6, 830.8), (552.7, 838.3), (527.0, 840.6), (524.7, 848.4), (500.0, 850.3)
+    (498.0, 857.8), (479.8, 859.4), (477.9, 867.9), (468.7, 869.2), (466.8, 877.0), (457.0, 883.8)
+]
+
+/// The middle of the pool at the foot.
+const POOL: (f32, f32) = (258.3, 952.5)
+
+/// How much of a load that begins on the new tab page the long stair takes. The steps past the walker take the rest.
+const STAIR_PART: f32 = 0.6
+
+/// One body holds 48 strokes. A longer run is drawn in pieces that lie over each other a little.
+const PIECE: u64 = 40
+
+/// What the steps show in one frame.
+@derive(Copy)
+struct Trickle {
+    /// How far it has come down the long stair and the steps past the walker, from 0 to 1.
+    pub stair: f32 = 0.0
+    pub foot: f32 = 0.0
+    /// How far down the steps are clear of it again.
+    pub tail: f32 = 0.0
+    /// How much of the drop at its head is left.
+    pub head: f32 = 1.0
+    /// How far it has dried up, for a page that did not load.
+    pub dried: f32 = 0.0
+    pub alpha: f32 = 1.0
+    pub pool: f32 = 0.0
+    pub pool_wet: f32 = 1.0
+    pub pool_alpha: f32 = 1.0
+}
+
+/// How long the pool takes to dry.
+const DRIES: f32 = 3.4
+/// How long the dry pool takes to show after a load that was too quick for anything to move.
+const STAINS: f32 = 1.2
+/// How long the steps take to clear after a page that did not load.
+const CLEARS: f32 = 1.4
+/// How long the pool of the last load stays before a new load washes it away. A load that is over by then moves nothing.
+pub const QUICK_MS: u64 = 400
+
+/// The steps for one load. `foot` is how far it is past the walker and `stair` how far on the long stair. `age` counts
+/// from the load's beginning and `end` from its end.
+fn trickle(pull: Pull, stair: f32, foot: f32, age: f32, end: f32) -> Trickle {
+    let old = if pull.again { ui.clamp01(1.0 - 1.5 * std.num.max(age - QUICK_MS.to_f32() / 1000.0, 0.0)) } else { 0.0 }
+    match pull.state {
+        .Running => Trickle { stair, foot, pool: old, pool_wet: 0.0 }
+        .Failed => Trickle { stair, foot, dried: smooth(0.1, 1.2, end), alpha: 1.0 - smooth(0.4, CLEARS, end), pool: old * (1.0 - smooth(0.4, CLEARS, end)), pool_wet: 0.0 }
+        .Ready if pull.quick => Trickle { pool: 1.0, pool_wet: 0.0, pool_alpha: if pull.again { 1.0 } else { smooth(0.0, STAINS, end) } }
+        .Ready if pull.seen => {
+            let wet = 1.0 - smooth(1.6, DRIES, end)
+            Trickle {
+                foot, tail: smooth(0.2, 1.7, end), head: 1.0 - smooth(0.0, 0.4, end)
+                pool: std.num.max(old, smooth(0.15, 1.3, end)), pool_wet: wet
+            }
+        }
+        .Ready | .Dry => Trickle { pool: 1.0, pool_wet: 0.0 }
+    }
+}
+
+/// The same with nothing moving: blood standing halfway down is loading, and the dry pool is done.
+fn still_trickle(state: PullState) -> Trickle {
+    match state {
+        .Running => Trickle { foot: 0.56 }
+        .Failed => Trickle {}
+        .Ready | .Dry => Trickle { pool: 1.0, pool_wet: 0.0 }
+    }
+}
+
+/// How a run of blood is drawn.
+@derive(Copy)
+struct Run { pub thin: f32 = 1.0, pub head: f32 = 1.0, pub size: f32 = 1.0, pub more: f32 = 0.0 }
+
+priv fn point(path: [(f32, f32)], i: u64) -> ui.canvas.Pt { ui.canvas.Pt.new(path[i].0 * DRAWN_AT, path[i].1 * DRAWN_AT) }
+
+priv fn along(path: [(f32, f32)], f: f32) -> ui.canvas.Pt {
+    let i = std.num.min(f.to_u64(), path.len() - 2)
+    let (a, b) = (point(path, i), point(path, i + 1))
+    let u = f - i.to_f32()
+    ui.canvas.Pt.new(mix(a.x, b.x, u), mix(a.y, b.y, u))
+}
+
+/// It rests at each lip until enough has gathered.
+priv fn rests(p: f32, n: f32) -> f32 {
+    let f = ui.clamp01(p) * n / 2.0
+    let i = std.f32.floor(f)
+    let u = f - i
+    let g = if u < 0.55 { smooth(0.0, 0.55, u) } else if u < 0.72 { 1.0 } else { 1.0 + smooth(0.72, 1.0, u) }
+    std.num.min(i * 2.0 + g, n)
+}
+
+/// Blood going down a path of flats and falls. `head` and `tail` go from 0 to 1.
+fn run_strokes(path: [(f32, f32)], head: f32, tail: f32, how: Run) -> Vec<ui.canvas.LiquidStroke> {
+    let list: Vec<ui.canvas.LiquidStroke> = []
+    let last = path.len() - 1
+    let n = last.to_f32()
+    let to = rests(head, n)
+    let from = ui.clamp01(tail) * n
+    if to <= from { return list }
+    let i = from.to_u64()
+    while i < last && i.to_f32() < to {
+        let (u, v) = (std.num.max(from, i.to_f32()), std.num.min(to, (i + 1).to_f32()))
+        let (a, b) = (along(path, u), along(path, v))
+        // Where it has passed it drains: the flats keep a little, and only a thread joins them.
+        let wide = drained(to, v) * how.thin * how.size
+        let early = drained(to, u) * how.thin * how.size
+        let r = wave(i * 3 + path.len())
+        if i % 2 == 0 {
+            let m = mix(0.45, 0.7, r)
+            let (x, y) = (mix(a.x, b.x, m), mix(a.y, b.y, m))
+            let mid = (0.62 + 0.3 * r) * wide
+            list.push(stroke(a.x + 1.2, a.y, 0.5 * early, x, y, mid))
+            list.push(stroke(x, y, mid, b.x, b.y, 1.35 * wide, 0.3))
+            // It stands thickest at the lip and creeps on past it.
+            if v < to {
+                list.push(stroke(b.x, b.y, 1.5 * wide, b.x - 2.2 - 3.0 * r, b.y + 0.4, 0.35 * wide))
+                list.push(stroke(b.x, b.y, 1.3 * wide, b.x + 4.0 + 3.0 * r, b.y - 0.1, 0.5 * wide))
+            }
+        } else {
+            let m = 0.38 + 0.3 * r
+            let (x, y) = (mix(a.x, b.x, m) + (r - 0.4) * 1.8, mix(a.y, b.y, m))
+            list.push(stroke(a.x, a.y, 1.1 * wide, x, y, 0.42 * wide))
+            list.push(stroke(x, y, 0.42 * wide, b.x, b.y - 0.6, 0.72 * wide, 0.4))
+            if r > 0.45 && b.dist(a) > 9.0 && to - i.to_f32() > 1.6 { list.push(stroke(x, y + 1.0, 0.95 * wide, x, y - 1.6, 0.35 * wide)) }
+        }
+        i += 1
+    }
+    let end = along(path, std.num.min(to, n))
+    let full = 2.0 * how.size * how.head
+    if full > 0.05 { list.push(stroke(end.x, end.y, full, end.x + 1.4, end.y - 1.6, full * 0.5)) }
+    list
+}
+
+priv fn drained(head: f32, at: f32) -> f32 { mix(1.0, 0.52, ui.clamp01((head - at) / 6.0)) }
+
+/// Above the usual amount the treads run over: drips hang from their edges, each as long as it likes, and the longest
+/// reach the next tread and stand there.
+fn drip_strokes(path: [(f32, f32)], head: f32, tail: f32, how: Run) -> Vec<ui.canvas.LiquidStroke> {
+    let list: Vec<ui.canvas.LiquidStroke> = []
+    let last = path.len() - 1
+    let to = rests(head, last.to_f32())
+    let from = ui.clamp01(tail) * last.to_f32()
+    let k: u64 = 0
+    while k + 2 <= last {
+        let (back, lip, next) = (point(path, k), point(path, k + 1), point(path, k + 2))
+        let places = std.num.clamp((back.dist(lip) / 7.0).to_u64(), 1, 6)
+        for i in 0..places {
+            let (a, b) = (wave(k * 7 + i + 40), wave(k * 11 + i * 3 + 71))
+            let at = (i.to_f32() + 0.15 + 0.6 * a) / places.to_f32()
+            // The more there is, the more places run over. Each begins once the head has gone by, and goes with the tail.
+            let grown = smooth(0.0, 0.3, how.more - 0.7 * b) * smooth(0.0, 2.5, to - k.to_f32() - at - 0.3) * (1.0 - smooth(0.0, 1.0, from - k.to_f32() - at + 0.5))
+            if grown < 0.05 { continue }
+            let wide = (0.55 + 0.4 * a) * how.thin * how.size
+            let far = (0.38 + 0.67 * wave(k * 5 + i * 13 + 9)) * grown
+            let reach = std.num.min(far, 1.0) * (next.y - lip.y)
+            let (x, y) = (mix(back.x, lip.x, at), mix(back.y, lip.y, at))
+            let lean = (next.x - lip.x) * 0.5 * far
+            list.push(stroke(x + 2.4, y, 0.4 * wide, x - 2.4, y + 0.1, 0.5 * wide))
+            list.push(stroke(x, y, 1.0 * wide, x + lean, y + reach, 0.42 * wide))
+            if far >= 0.96 { list.push(stroke(x + lean + 2.6, y + reach, 0.5 * wide, x + lean - 4.0, y + reach + 0.2, 0.9 * wide)) }
+            else { list.push(stroke(x + lean, y + reach, 1.05 * wide, x + lean, y + std.num.max(reach - 2.2, 0.0), 0.45 * wide)) }
+        }
+        k += 2
+    }
+    list
+}
+
+fn pool_strokes(size: f32, more: f32) -> Vec<ui.canvas.LiquidStroke> {
+    let g = size
+    let (x, y) = (POOL.0 * DRAWN_AT, POOL.1 * DRAWN_AT)
+    let deep = std.f32.sqrt(std.num.max(g, 0.0)) * std.num.min(g, 1.0)
+    let list = [
+        stroke(x - 20.0 * g, y + 1.3, 0.7 * deep, x, y, 2.3 * deep)
+        stroke(x, y, 2.3 * deep, x + 13.0 * g, y - 0.7, 1.0 * deep)
+        stroke(x - 30.0 * g, y + 1.9, 0.25 * deep, x - 14.0 * g, y + 1.2, 1.2 * deep)
+    ]
+    if more > 0.0 {
+        // It finds the joints of the stones to the right, and stands deeper in the middle.
+        list.push(stroke(x + 8.0 * g, y - 0.4, 1.6 * deep * more, x + 26.0 * g, y - 1.4, 0.5 * deep * more))
+        list.push(stroke(x - 9.0 * g, y + 0.6, 2.4 * deep * more, x + 5.0 * g, y + 0.2, 2.6 * deep * more))
+    }
+    list
+}
+
+/// Everything on the steps, laid on the engraving at `at`, and never outside `cut`.
+fn step_bodies(t: Trickle, at: Plate, d: Dose, cut: ui.Rect) -> Vec<Blot> {
+    let list: Vec<Blot> = []
+    let size = d.thread
+    if t.stair > 0.0 {
+        let how = Run { size: 1.45 * size, head: if t.stair < 1.0 { 1.0 } else { 0.3 }, thin: 1.0 - 0.4 * t.dried, more: d.more }
+        lay(mut list, run_strokes(STAIR, t.stair, 0.0, how), at, cut, d.ink * t.alpha, 1.0 - t.dried)
+        if d.more > 0.0 { lay(mut list, drip_strokes(STAIR, t.stair, 0.0, how), at, cut, d.ink * t.alpha, 1.0 - t.dried) }
+    }
+    if t.foot > 0.0 {
+        let how = Run { size, head: t.head, thin: 1.0 - 0.4 * t.dried, more: d.more }
+        lay(mut list, run_strokes(FOOT, t.foot, t.tail, how), at, cut, d.ink * t.alpha, 1.0 - t.dried)
+        if d.more > 0.0 { lay(mut list, drip_strokes(FOOT, t.foot, t.tail, how), at, cut, d.ink * t.alpha, 1.0 - t.dried) }
+    }
+    if t.pool > 0.0 { lay(mut list, pool_strokes(t.pool * d.pool, d.more), at, cut, d.ink * t.pool_alpha * mix(0.88, 1.0, t.pool_wet), t.pool_wet) }
+    list
+}
+
+/// Puts strokes of that size where the engraving is. In a small window they shrink less than the picture, or the
+/// threads would be too thin to see.
+priv fn lay(mut list: Vec<Blot>, strokes: Vec<ui.canvas.LiquidStroke>, at: Plate, cut: ui.Rect, alpha: f32, wet: f32) {
+    if strokes.is_empty() || alpha <= 0.004 { return }
+    let s = at.s / DRAWN_AT
+    let thick = std.num.max(s, 0.85)
+    let from: u64 = 0
+    while from < strokes.len() {
+        let start = if from > 3 { from - 3 } else { 0 }
+        let piece = [ui.canvas.LiquidStroke {
+            a: ui.canvas.Pt.new(at.at.x + k.a.x * s, at.at.y + k.a.y * s), ra: k.ra * thick
+            b: ui.canvas.Pt.new(at.at.x + k.b.x * s, at.at.y + k.b.y * s), rb: k.rb * thick, melt: k.melt
+        } for k in strokes.slice(start, std.num.min(from + PIECE, strokes.len()))]
+        list.push(Blot { liquid: ui.canvas.Liquid { stone: 1.0, alpha, wet, plate_at: at.at, ..liquid(move piece, NO_DROP, 2.2 * thick) }, cut })
+        from += PIECE
+    }
+}

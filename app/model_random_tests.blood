@@ -41,12 +41,14 @@ fn check_whole(m: Model, e: Engine) {
     assert m.windows.len() == e.windows.len()
     for w in m.windows {
         assert w.list_index(w.shows).is_some()
-        if w.visible is .Some(page) { visible.push(page) }
+        for page in w.visible { visible.push(page) }
         for l in w.lists {
             check_list(l)
             if l.profile == w.shows {
                 assert !l.tabs.is_empty()
-                if l.index_of(l.selected) is .Some(t) { assert l.tabs[t].page == w.visible }
+                let pages: Vec<PageId> = []
+                for tab in [l.selected, l.other_half(l.selected)] { if l.index_of(tab) is .Some(t) { if l.tabs[t].page is .Some(page) { pages.push(page) } } }
+                assert pages == w.visible
             }
             for t in l.tabs {
                 assert !tabs.contains(t.id)
@@ -73,6 +75,12 @@ fn check_list(l: TabList) {
     let unpinned = false
     let ended: Vec<GroupId> = []
     let last: Option<GroupId> = .None
+    for i in 0..l.tabs.len() {
+        let .Some(h) = l.tabs[i].split else { continue }
+        let o = if h.right { i - 1 } else { i + 1 }
+        assert l.tabs[o].id == h.other && l.tabs[o].split == .Some(Half { other: l.tabs[i].id, right: !h.right, ..h })
+        assert !l.tabs[i].pinned && l.tabs[o].group == l.tabs[i].group
+    }
     for t in l.tabs {
         assert !(t.pinned && (unpinned || t.group.is_some()))
         if !t.pinned { unpinned = true }
@@ -115,6 +123,7 @@ fn pins(m: Model) -> u64 {
     n
 }
 
+const KINDS: u64 = 28
 const PIN: u64 = 16
 const UNPIN: u64 = 17
 const JOIN: u64 = 13
@@ -155,6 +164,14 @@ fn change(mut m: Model, mut t: std.Tape, kind: u64, now: u64) -> Vec<PageOp> {
         20 => m.switch_profile(window, m.profiles[t.pick(m.profiles.len())].id, now)
         21 => if t.bool() { m.close_window(window) } else { m.open_window(m.profiles[t.pick(m.profiles.len())].id, some_address(mut t), now) }
         22 => m.mute(tab, t.bool())
+        23 | 24 => m.put_beside(tab, some_tab(m, mut t), t.bool(), now)
+        25 => if t.bool() { m.open_beside(tab, some_address(mut t), now) } else { m.fill_pane(tab, some_tab(m, mut t), now) }
+        26 => match t.pick(4) {
+            0 => m.separate(tab)
+            1 => m.flip(tab)
+            2 => m.move_pane(tab, t.bool())
+            _ => m.share_room(tab, t.pick(WHOLE))
+        }
         _ => {
             m.page_changed(some_page(m, mut t), .Committed { url: some_address(mut t), failed: t.pick(4) == 0 }, now)
             []
@@ -169,7 +186,7 @@ test "any sequence of changes keeps every rule" (seed: u64) {
     let e = Engine {}
     for now in 1..600 {
         // Now and then two changes share a moment.
-        let kind = t.pick(24)
+        let kind = t.pick(KINDS)
         let before = pins(m)
         let ops = change(mut m, mut t, kind, now / 2 + 1)
         // Only a person unpins.

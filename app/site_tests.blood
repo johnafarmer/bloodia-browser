@@ -1,0 +1,61 @@
+namespace app
+
+test "only the engine's word closes the lock" {
+    let page = "https://a.test/"
+    assert safety_of(page, false, .Secure) == .Secure
+    for link in [Link.Mixed, .Open, .BadCertificate] { assert safety_of(page, false, link) == .Open }
+    assert safety_of(page, false, .Unknown) == .Local
+    assert safety_of(page, true, .Secure) == .Local && safety_of(page, true, .BadCertificate) == .Open
+    // An open address stays open, whatever the engine last said.
+    for link in [Link.Secure, .Unknown, .Open] { assert safety_of("http://a.test/", false, link) == .Open }
+    assert safety_of("about:blank", false, .Secure) == .Local
+}
+
+/// The lock of the one page of `b`, after the engine has said `link` of `url` and after it has said that `url` is there, in
+/// the order asked for.
+priv fn Browser.locks(mut b: Browser, url: str, link: Link, word_first: bool) -> [skin.Safety; 2] {
+    let page = b.page_at(0)
+    let seen = [skin.Safety.Local, .Local]
+    for i in 0..2 {
+        let change: PageChange = if word_first == (i == 0) { .Linked { link, url: url.clone() } } else { .Committed { url: url.clone(), failed: false } }
+        let _ = b.on(.PageChanged { page, change })
+        seen[i] = b.view(b.window(0)).sidebar.safety
+    }
+    seen
+}
+
+const GOOD: str = "https://good.test/"
+const BAD: str = "https://bad.test/"
+
+test "a page let past a bad certificate never has a closed lock, on the way to a good one either" {
+    for word_first in [true, false] {
+        let b = browsing(1)
+        assert b.locks(BAD, .BadCertificate, word_first)[1] == .Open
+        assert b.locks(GOOD, .Secure, word_first) == [.Local, .Secure]
+        // And back again. The good page's lock does not go along, and the open one is not lost.
+        assert b.locks(BAD, .BadCertificate, word_first) == [.Local, .Open]
+        assert b.locks(GOOD, .Mixed, word_first)[1] == .Open
+    }
+}
+
+test "the same host at another port or in the open is another site" {
+    let b = browsing(1)
+    let _ = b.locks(GOOD, .Secure, true)
+    for url in ["https://good.test:8443/", "https://good.test.evil.test/"] {
+        let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: url.clone(), failed: false } })
+        assert b.view(b.window(0)).sidebar.safety == .Local
+    }
+    let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "http://good.test/", failed: false } })
+    assert b.view(b.window(0)).sidebar.safety == .Open
+}
+
+test "a page that changes its own address keeps its lock, closed or open" {
+    for (link, lock) in [(Link.Secure, skin.Safety.Secure), (.BadCertificate, .Open)] {
+        let b = browsing(1)
+        let _ = b.locks(GOOD, link, true)
+        for url in ["https://good.test/#part", "https://good.test/other?q=1"] {
+            let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: url.clone(), failed: false } })
+            assert b.view(b.window(0)).sidebar.safety == lock
+        }
+    }
+}

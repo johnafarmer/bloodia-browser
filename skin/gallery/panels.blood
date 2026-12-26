@@ -1,4 +1,4 @@
-/// The command bar, the hidden sidebar, the theme menu and the notice, in every state.
+/// The command bar, the hidden sidebar, the settings page and the notice, in every state.
 namespace skin.gallery
 
 priv fn rows_found(sites: [ui.ImageId], keys: Vec<str>) -> Vec<skin.Found> {
@@ -57,12 +57,68 @@ priv fn hidden(sites: [ui.ImageId], frame: skin.Frame, light: bool, peek: bool) 
     win
 }
 
-/// The gear's menu, open on this much blood.
-priv fn with_gear(sites: [ui.ImageId], frame: skin.Frame, light: bool, side: f32, blood: u8) -> skin.WindowView {
+priv const ENGINE_ROWS: [(str, str); 11] = [
+    ("Google", "google.com"), ("Bing", "bing.com"), ("DuckDuckGo", "duckduckgo.com"), ("Perplexity", "perplexity.ai"), ("ChatGPT", "chatgpt.com")
+    ("Claude", "claude.ai"), ("Ecosia", "ecosia.org"), ("Brave Search", "search.brave.com"), ("Kagi", "kagi.com"), ("Startpage", "startpage.com")
+    ("Yahoo", "yahoo.com")
+]
+
+priv fn page_of(section: skin.Section, move groups: Vec<skin.SettingGroup>) -> skin.SettingsView {
+    skin.SettingsView { section, sections: [.General, .Appearance, .Search], groups: move groups }
+}
+
+priv fn appearance(light: bool, blood: u32) -> skin.SettingsView {
+    let cards: Vec<skin.Card> = [
+        skin.Card { value: "dark", name: "Blood dark", note: "Near-black stone", still: .WindowDark }
+        skin.Card { value: "light", name: "Blood light", note: "Ink on bone paper", still: .WindowLight }
+        skin.Card { value: "system", name: "Match system", note: "Follows day and night", still: .WindowBoth }
+    ]
+    let slider = skin.OptionRow { id: "blood", name: "How much blood the window shows", note: "The mark is the usual amount", control: .Slider { value: blood, least: 0, most: 100, mark: .Some(50) } }
+    page_of(.Appearance, [
+        skin.SettingGroup { title: "Theme", body: .Cards { id: "theme", chosen: if light { 1 } else { 0 }, of: cards } }
+        skin.SettingGroup { title: "Blood", body: .Options { of: [move slider] } }
+    ])
+}
+
+priv fn general() -> skin.SettingsView {
+    let ways: Vec<skin.ChoiceRow> = [
+        skin.ChoiceRow { value: "last", name: "Open the windows and tabs from last time", note: "Each window's page loads again" }
+        skin.ChoiceRow { value: "asleep", name: "Open them, but load no pages", note: "A page loads when you pick its tab" }
+        skin.ChoiceRow { value: "fresh", name: "Start fresh", note: "One window with a new tab" }
+    ]
+    page_of(.General, [skin.SettingGroup { title: "When Bloodia starts", body: .Rows { id: "start", chosen: 0, of: ways, low: false } }])
+}
+
+priv fn search() -> skin.SettingsView {
+    let of = [skin.ChoiceRow { value: e.0.clone(), name: e.0.clone(), note: e.1.clone() } for e in ENGINE_ROWS]
+    page_of(.Search, [skin.SettingGroup { title: "Search engine", note: "Gets what you type when it is not an address.", body: .Rows { id: "engine", chosen: 0, of, low: true } }])
+}
+
+/// One of each control. No page has these.
+priv fn controls() -> skin.SettingsView {
+    page_of(.General, [skin.SettingGroup { title: "Each control", body: .Options { of: [
+        skin.OptionRow { id: "a", name: "A switch that is on", note: "With a note below its name", control: .Switch { on: true } }
+        skin.OptionRow { id: "b", name: "A switch that is off", note: "", control: .Switch { on: false } }
+        skin.OptionRow { id: "c", name: "A slider without a mark", note: "From 0 to 80", control: .Slider { value: 30, least: 0, most: 80, mark: .None } }
+        skin.OptionRow { id: "d", name: "A button", note: "Its words can change", control: .Button { words: "Choose a picture\u{2026}" } }
+    ] } }])
+}
+
+priv fn with_settings(sites: [ui.ImageId], frame: skin.Frame, light: bool) -> skin.WindowView {
     let win = main_window(sites, frame, light)
-    win.side = side
-    win.blood = blood
-    win.menu = .Some(skin.theme_menu(frame, side, if light { .Light } else { .Dark }, blood))
+    win.title = "Settings"
+    win.sidebar.header = skin.HeaderView {}
+    win.sidebar.host = "bloodia://settings"
+    win.sidebar.safety = .Settings
+    win.sidebar.rows = rows(sites, 0, false)
+    win.sidebar.rows.push(.Tab(skin.TabRow { selected: true, settings: true, ..tab(50, "Settings", ui.ImageId.none()) }))
+    win.body = .Settings(appearance(light, skin.BLOOD.to_u32()))
+    win
+}
+
+priv fn with_find(sites: [ui.ImageId], frame: skin.Frame, light: bool, text: str, found: Option<(u64, u64)>) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    win.find = .Some(skin.FindView { field: typed_field(text, text.len()), found, typing: true })
     win
 }
 
@@ -89,6 +145,12 @@ fn more_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
         on_new.command = .Some(skin.CommandView { field: ui.TextField {}, rows: rows_found(sites, []) })
         list.push(Scene { name: "command-newtab$end", w: 1440.0, h: 960.0, win: on_new, typing: true })
 
+        // One site's icon in all the places that show one.
+        let inked: Vec<ui.ImageId> = [s for s in sites]
+        for i in [WEATHER, CLOCK, CODE, PIN] { inked[i] = sites[INK] }
+        list.push(Scene { name: "ink-icons$end", w: 1440.0, h: 960.0, win: new_tab(inked, .Mac, light) })
+        list.push(Scene { name: "ink-icons-command$end", w: 1440.0, h: 960.0, win: with_command(inked, .Mac, light), typing: true, page: true })
+
         let holes = with_command(sites, .Linux, light)
         holes.tints_page = false
         list.push(Scene { name: "command-x11$end", w: 1440.0, h: 960.0, win: holes, typing: true, page: true })
@@ -98,13 +160,51 @@ fn more_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
         list.push(Scene { name: "peek$end", w: 1440.0, h: 960.0, win: hidden(sites, .Mac, light, true), page: true })
         list.push(Scene { name: "peek-linux$end", w: 1000.0, h: 700.0, win: hidden(sites, .Linux, light, true), page: true })
 
-        list.push(Scene { name: "theme-menu$end", w: 1000.0, h: 700.0, win: with_gear(sites, .Mac, light, 280.0, skin.BLOOD), over: .Some((160.0, 175.0)), page: true })
-        for blood in [0u8, 50u8, 100u8] {
-            list.push(Scene { name: "blood-$blood$end", w: 1000.0, h: 700.0, win: with_gear(sites, .Mac, light, 280.0, blood), page: true })
+        for blood in [0u32, 100u32] {
+            let win = with_settings(sites, .Linux, light)
+            win.body = .Settings(appearance(light, blood))
+            list.push(Scene { name: "settings-blood-$blood$end", w: 1000.0, h: 700.0, win })
         }
-        let narrow = with_gear(sites, .Linux, light, 200.0, 75)
-        narrow.menu = .Some(skin.MenuView { active: .Some(skin.BLOOD_SLIDER), ..skin.theme_menu(.Linux, 200.0, if light { .Light } else { .Dark }, 75) })
-        list.push(Scene { name: "blood-narrow$end", w: 1000.0, h: 700.0, win: narrow, page: true })
+        for (name, frame, w, h) in [("settings", skin.Frame.Mac, 1440.0f32, 960.0f32), ("settings-linux", .Linux, 1440.0, 960.0), ("settings-small", .Linux, 1000.0, 700.0), ("settings-low", .Linux, 1000.0, 500.0), ("settings-narrow", .Linux, 700.0, 700.0)] {
+            list.push(Scene { name: "$name$end", w, h, win: with_settings(sites, frame, light) })
+        }
+        for (name, w, h) in [("search", 1440.0f32, 960.0f32), ("search-small", 1000.0, 700.0)] {
+            let win = with_settings(sites, if w > 1200.0 { .Mac } else { .Linux }, light)
+            win.body = .Settings(search())
+            list.push(Scene { name: "settings-$name$end", w, h, win })
+            let first = with_settings(sites, if w > 1200.0 { .Mac } else { .Linux }, light)
+            first.body = .Settings(general())
+            list.push(Scene { name: if w > 1200.0 { "settings-general$end" } else { "settings-general-small$end" }, w, h, win: first })
+        }
+        for (name, w) in [("controls", 1440.0f32), ("controls-narrow", 700.0)] {
+            let win = with_settings(sites, .Linux, light)
+            win.body = .Settings(controls())
+            list.push(Scene { name: "settings-$name$end", w, h: 800.0, win })
+        }
+        // As it is once every section has something in it.
+        for (name, h) in [("sections", 960.0f32), ("sections-low", 500.0)] {
+            let win = with_settings(sites, .Linux, light)
+            win.body = .Settings(skin.SettingsView { sections: [x.is for x in skin.SECTIONS], ..appearance(light, 50) })
+            list.push(Scene { name: "settings-$name$end", w: 1440.0, h, win })
+        }
+        list.push(Scene { name: "settings-focus$end", w: 1000.0, h: 700.0, win: with_settings(sites, .Linux, light), tabs: 25 })
+
+        list.push(Scene { name: "find$end", w: 1440.0, h: 960.0, win: with_find(sites, .Mac, light, "fast", .Some((17, 3))), typing: true, page: true })
+        list.push(Scene { name: "find-none$end", w: 1440.0, h: 960.0, win: with_find(sites, .Mac, light, "moonlight", .Some((0, 0))), typing: true, page: true })
+        list.push(Scene { name: "find-empty$end", w: 1000.0, h: 700.0, win: with_find(sites, .Linux, light, "", .None), typing: true, page: true })
+        let read = with_find(sites, .Linux, light, "a search much longer than the room its field has for it", .Some((1204, 1187)))
+        if read.find is .Some(f) { read.find = .Some(skin.FindView { field: f.field.clone(), found: f.found }) }
+        list.push(Scene { name: "find-page$end", w: 1000.0, h: 700.0, win: read, over: .Some((914.0, 76.0)), page: true })
+        list.push(Scene { name: "find-narrow$end", w: 620.0, h: 500.0, win: with_find(sites, .Linux, light, "fast", .Some((17, 3))), typing: true, page: true })
+
+        for (name, share, on_right, text, found) in [
+            ("split-find", 0.5f32, true, "fast", (17u64, 3u64)), ("split-find-narrow", 0.25, false, "fast", (17, 3)), ("split-find-none", 0.31, false, "moonlight", (0, 0))
+        ] {
+            let win = split(sites, .Linux, light)
+            win.body = .Pair(skin.PairView { left: skin.PaneView { id: 1, host: "nga.gov" }, right: skin.PaneView { id: 4, host: "gutenberg.org" }, share, on_right })
+            win.find = .Some(skin.FindView { field: typed_field(text, text.len()), found: .Some(found), typing: true })
+            list.push(Scene { name: "$name$end", w: 1200.0, h: 800.0, win, typing: true, page: true })
+        }
 
         let refused = main_window(sites, .Linux, light)
         refused.notice = "Bloodia can't do this yet"

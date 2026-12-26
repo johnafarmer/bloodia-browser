@@ -1,0 +1,62 @@
+/// The desktop's file picker, which its portal shows. `picker.c` does the asking.
+namespace linux
+
+@derive(Copy)
+struct Picker { window: app.WindowId, kind: app.FileKind, watch: u64 }
+
+/// The answers of `Desktop.read_picker`.
+priv const WAITING: u32 = 0
+priv const PICKED: u32 = 1
+priv const CALLED_OFF: u32 = 2
+
+fn ask_file(handle: u64, window: app.WindowId, kind: app.FileKind) needs { Live } {
+    // On Wayland the portal wants a name for the window that only xdg-foreign gives, so the picker belongs to none there.
+    let parent = if is_x11(handle) { if window_of(handle, window) is .Some(w) { w.parent } else { 0 } } else { 0 }
+    let fd = Desktop.open_picker(parent, kind == .Folder)
+    if fd < 0 { return answer_file(handle, window, kind, .None, true) }
+    let watch = table_of(handle).watch_readable(fd, Callbacks.picked(), handle)
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.picker = .Some(Picker { window, kind, watch }) }
+}
+
+fn read_picker(handle: u64) needs { Live } {
+    let how = Desktop.read_picker()
+    if how == WAITING { return }
+    let path: Option<str> = if how == PICKED { path_of(Desktop.picked_address().to_str() ?? "") } else { .None }
+    let .Some(p) = put_picker_away(handle) else { return }
+    if p.kind == .Folder && path is .Some(at) { if !is_folder(at) { path = .None } }
+    let failed = path.is_none() && how != CALLED_OFF
+    answer_file(handle, p.window, p.kind, move path, failed)
+}
+
+/// The window is gone, and so is its picker.
+fn call_picker_off(handle: u64, window: app.WindowId) needs { Live } {
+    let open = std.hot.with_box<App, bool>(handle) { a => if a.picker is .Some(p) { p.window == window } else { false } }
+    if !open { return }
+    if put_picker_away(handle) is .Some(p) { answer_file(handle, window, p.kind, .None, false) }
+}
+
+/// Whatever the picker still says is not heard any more.
+fn put_picker_away(handle: u64) -> Option<Picker> needs { Live } {
+    let open = std.hot.with_box_mut<App, Option<Picker>>(handle) { mut a => std.mem.take(mut a.picker) }
+    if open is .Some(p) { table_of(handle).unwatch(p.watch) }
+    Desktop.close_picker()
+    open
+}
+
+priv fn answer_file(handle: u64, window: app.WindowId, kind: app.FileKind, move path: Option<str>, failed: bool) needs { Live } {
+    if failed { handle_events(handle, [app.Event.PickerFailed { window }]) }
+    handle_events(handle, [app.Event.FilePicked { window, kind, path: move path }])
+}
+
+/// The path in a `file:` address on this computer. A path that is not UTF-8 has none, as Bloodia could not name it.
+fn path_of(address: str) -> Option<str> {
+    let rest = if address.starts_with("file:///") { address[7..address.len()] }
+        else if address.starts_with("file://localhost/") { address[16..address.len()] }
+        else { return .None }
+    let path = ""
+    std.enc.push_percent_decode(mut path, rest) catch { std.Malformed { .. } => return .None }
+    if path.contains("\0") { .None } else { .Some(path) }
+}
+
+/// An old portal can answer with a file although a folder was asked for.
+fn is_folder(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.stat(path)?.kind == .Dir catch { std.sys.IoError { .. } => false } }

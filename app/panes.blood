@@ -1,0 +1,89 @@
+/// What a person does with split view. The rules of the pairs themselves are in `split.blood`.
+namespace app
+
+/// Opens an empty pane beside the tab, with the command bar to fill it.
+fn Browser.split(mut b: Browser, tab: TabId) {
+    let now = b.tick()
+    if !b.can_split(tab) { return }
+    b.carry(b.model.switch_to(tab, now))
+    b.carry(b.model.open_beside(tab, "", now))
+    let .Some(window) = b.model.window_of(tab) else { return }
+    if b.screen(window) is .Some(s) { b.open_bar(s) }
+}
+
+priv fn Browser.can_split(b: Browser, tab: TabId) -> bool { if b.model.tab(tab) is .Some(t) { t.can_split() } else { false } }
+
+fn Browser.other_pane(mut b: Browser, window: WindowId) {
+    let other: Option<TabId> = if b.model.shown_list(window) is .Some(list) { list.other_half(list.selected) } else { .None }
+    if other is .Some(tab) { b.carry(b.model.switch_to(tab, b.tick())) }
+}
+
+/// A click on a pane's header goes to that pane. An empty one asks again what to put there.
+fn Browser.enter_header(mut b: Browser, s: u64, tab: TabId) {
+    b.close_bar(s)
+    b.carry(b.model.switch_to(tab, b.tick()))
+    if b.model.tab(tab) is .Some(t) { if t.is_empty_pane() { b.open_bar(s) } }
+}
+
+/// Puts the command bar away with nothing chosen. An empty pane goes with it.
+fn Browser.give_up_bar(mut b: Browser, s: u64) {
+    let open = b.screens[s].chrome.bar.open && b.screens[s].chrome.bar.asks.is_none()
+    b.close_bar(s)
+    if !open { return }
+    let .Some(id) = b.model.selected(b.screens[s].id) else { return }
+    if b.model.tab(id) is .Some(t) { if t.is_empty_pane() { b.carry(b.model.close(id, b.tick())) } }
+}
+
+/// Goes to a tab that was picked in the command bar. Over an empty pane the tab comes to that pane, and a pin, which stays
+/// where it is, lends it its address.
+fn Browser.bring_tab(mut b: Browser, window: WindowId, tab: TabId) {
+    let now = b.tick()
+    let .Some(here) = b.model.selected(window) else { return }
+    let empty = if b.model.tab(here) is .Some(t) { t.is_empty_pane() } else { false }
+    if !empty || here == tab { b.carry(b.model.switch_to(tab, now)); return }
+    let pinned = if b.model.tab(tab) is .Some(t) && t.pinned { t.address() } else { "" }
+    if !pinned.is_empty() { b.carry(b.model.navigate(here, pinned)); return }
+    let ops = b.model.fill_pane(here, tab, now)
+    if b.model.tab(here).is_none() { b.carry(ops); return }
+    // It is the page in the other pane already, or the settings page, which is never in a pane.
+    b.carry(b.model.close(here, now))
+    b.carry(b.model.switch_to(tab, now))
+}
+
+/// Opens the address in a pane beside the page, or in a tab when there is no room for another pane.
+fn Browser.open_right(mut b: Browser, window: WindowId, url: str) {
+    let now = b.tick()
+    let .Some(tab) = b.model.selected(window) else { return }
+    if b.can_split(tab) { b.carry(b.model.open_beside(tab, url, now)) }
+    else { b.carry(b.model.open(window, NewTab { url: url.clone() }, now)) }
+}
+
+/// Each page is asked, and one that stays keeps its tab.
+fn Browser.close_pair(mut b: Browser, tab: TabId) {
+    let other: Option<TabId> = if b.model.tab(tab) is .Some(t) { if t.split is .Some(h) { .Some(h.other) } else { .None } } else { .None }
+    b.close_tab(other ?? return)
+    b.close_tab(tab)
+}
+
+/// The pointer holds the gap between the panes at `x`.
+fn Browser.drag_split(mut b: Browser, s: u64, x: f32) {
+    let .Some(tab) = b.model.selected(b.screens[s].id) else { return }
+    let share = (skin.share_at(b.page_room(s), x) * WHOLE.to_f32()).round().to_u64()
+    b.carry(b.model.share_room(tab, share))
+}
+
+/// The two panes, when the window shows a pair. A pair that was just chosen waits for its page like any other tab.
+fn Browser.pair_view(b: Browser, window: WindowId, s: Screen) -> Option<skin.PairView> {
+    let selected = b.model.selected(window)
+    let front = if b.shown_tab(window) is .Some(on) { on } else { selected? }
+    let half = b.model.tab(front)?.split?
+    let (left, right) = if half.right { (half.other, front) } else { (front, half.other) }
+    let on_right = selected == .Some(right) || (half.right && selected != .Some(left))
+    .Some(skin.PairView { left: b.pane_view(left, s)?, right: b.pane_view(right, s)?, share: half.share.to_f32() / WHOLE.to_f32(), on_right })
+}
+
+priv fn Browser.pane_view(b: Browser, tab: TabId, s: Screen) -> Option<skin.PaneView> {
+    let t = b.model.tab(tab)?
+    let there = t.page.is_some() && (s.shown == t.page || s.beside == t.page)
+    .Some(skin.PaneView { id: tab.n, host: host_of(t.url), safety: b.safety(t), bare: !there, empty: t.is_new_tab_page() })
+}

@@ -23,8 +23,9 @@ bool routeEvent(NSEvent *event, uint32_t stage) {
 
 static NSEvent *pressed(BloodiaWindow *window, NSEvent *event) {
     NSPoint p = [window.canvas convertPoint:event.locationInWindow fromView:nil];
-    if ([window pageTakes:p]) {
-        tell((Notice){.kind = NoticePressed, .page = window.shown.ident, .window = window.ident}, nil);
+    BloodiaPage *page = [window pageAt:p];
+    if (page) {
+        tell((Notice){.kind = NoticePressed, .page = page.ident, .window = window.ident}, nil);
         drain();
         return event;
     }

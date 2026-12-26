@@ -1,0 +1,83 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index 50a8943..a2a80ae 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -581,13 +581,15 @@ pub extern service NativeWindowHost {
+     /// child, and those presses never reach the scene.
+     fn stage_own_frame(on: u64) = "blood_ui_stage_own_frame"
+     /// Bits: 1 the desktop put its own title bar on the window anyway, 2 the window or a child of it is in use, 4 it is
+-    /// maximized. Read it after each poll.
++    /// maximized, 8 it fills the whole screen. Read it after each poll.
+     fn frame_state(host: u64) -> u64 = "blood_ui_frame_state"
+     /// If the press that has just come in turns into a drag, the desktop moves the window with the pointer.
+     fn move_window(host: u64) = "blood_ui_move_window"
+     fn minimize_window(host: u64) = "blood_ui_minimize_window"
+     /// Or puts it back.
+     fn maximize_window(host: u64) = "blood_ui_maximize_window"
++    /// Asks the desktop for the whole screen, or gives it back.
++    fn fill_screen(host: u64, on: u64) = "blood_ui_fill_screen"
+     /// Straight-alpha RGBA, at most 512 by 512, for X11's task lists. Wayland desktops look the icon up by app id.
+     fn window_icon(host: u64, rgba: [u8], w: u64, h: u64) = "blood_ui_window_icon"
+ }
+diff --git a/pkg/ui/linux/frame_linux.c b/pkg/ui/linux/frame_linux.c
+index 2a27797..a21ac03 100644
+--- a/pkg/ui/linux/frame_linux.c
++++ b/pkg/ui/linux/frame_linux.c
+@@ -127,16 +127,18 @@ UI_LINUX_INTERNAL bool frame_press(LinuxShell *s, double x, double y) {
+ 
+ // The state the window manager says the window is in, and whether it added a title bar.
+ UI_LINUX_INTERNAL void x11_frame_state(LinuxShell *s) {
+-    bool tall = false, wide = false;
++    bool tall = false, wide = false, full = false;
+     xcb_get_property_reply_t *r = xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 0, s->xwin, s->net_state, XCB_ATOM_ATOM, 0, 32), NULL);
+     xcb_atom_t vert = intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_VERT"), horz = intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_HORZ");
+     for (int i = 0; r && i < xcb_get_property_value_length(r) / 4; i++) {
+         xcb_atom_t a = ((xcb_atom_t *)xcb_get_property_value(r))[i];
+         tall |= a == vert;
+         wide |= a == horz;
++        full |= a == s->net_full;
+     }
+     free(r);
+     s->maximized = tall && wide;
++    s->fullscreen = full;
+     r = xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 0, s->xwin, s->net_frame, XCB_ATOM_CARDINAL, 0, 4), NULL);
+     // Left, right, top, bottom. A thin border is no title bar.
+     s->desktop_frame = r && xcb_get_property_value_length(r) == 16 && ((uint32_t *)xcb_get_property_value(r))[2] > 12;
+@@ -158,7 +160,7 @@ UI_LINUX_INTERNAL void x11_frame_init(LinuxShell *s) {
+ uint64_t blood_ui_frame_state(uint64_t host) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead) return 0;
+-    return (s->desktop_frame ? 1u : 0u) | (s->active ? 2u : 0u) | (s->maximized ? 4u : 0u);
++    return (s->desktop_frame ? 1u : 0u) | (s->active ? 2u : 0u) | (s->maximized ? 4u : 0u) | (s->fullscreen ? 8u : 0u);
+ }
+ 
+ // Only a press that turns into a drag moves the window. A window manager told to move it for a click that is over by then
+@@ -206,6 +208,16 @@ void blood_ui_maximize_window(uint64_t host) {
+     }
+ }
+ 
++void blood_ui_fill_screen(uint64_t host, uint64_t on) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead) return;
++    if (s->kind == UI_SURFACE_XCB) x11_frame_message(s, s->net_state, (uint32_t[5]){ on ? 1 : 0, s->net_full, 0, 1 });
++    else if (s->kind == UI_SURFACE_WAYLAND && s->xdg_top) {
++        if (on) xdg_toplevel_set_fullscreen(s->xdg_top, NULL); else xdg_toplevel_unset_fullscreen(s->xdg_top);
++        (void)wl_display_flush(s->wl_dpy);
++    }
++}
++
+ // X11 alone takes a picture. Wayland desktops look one up by the app id.
+ void blood_ui_window_icon(uint64_t host, const uint8_t *rgba, uint64_t len, uint64_t w, uint64_t h) {
+     BORROW_SHELL(s, host);
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index d32a4cd..f6ba11c 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2864,6 +2864,7 @@ uint64_t blood_ui_frame_state(uint64_t host) { (void)host; return 0u; }
+ void blood_ui_move_window(uint64_t host) { (void)host; }
+ void blood_ui_minimize_window(uint64_t host) { (void)host; }
+ void blood_ui_maximize_window(uint64_t host) { (void)host; }
++void blood_ui_fill_screen(uint64_t host, uint64_t on) { (void)host; (void)on; }
+ void blood_ui_window_icon(uint64_t host, const uint8_t *rgba, uint64_t len, uint64_t w, uint64_t h) {
+     (void)host; (void)rgba; (void)len; (void)w; (void)h;
+ }

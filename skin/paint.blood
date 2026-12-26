@@ -2,7 +2,7 @@
 namespace skin
 
 /// What every part needs to draw itself.
-priv struct Look {
+struct Look {
     pub p: Palette
     pub art: Art
     /// 0 dark, 1 light.
@@ -116,6 +116,8 @@ priv struct Ink {
     pub color: ui.Color
     pub under: ui.Color
     pub under_end: ui.Color
+    /// What lies under it is more than a color, so nothing may cover that: the text itself gets thinner at its end.
+    pub bare: bool = false
 }
 
 /// Wider than any title, so the text system never cuts one with an ellipsis: the box around it clips, and a fade ends it.
@@ -126,6 +128,7 @@ fn font_of(ink: Ink) -> ui.Font { ui.Font.sized(ink.size, if ink.bold { FACE_BOL
 /// One line from the outside world, in the middle of `at`'s height. Too long, it fades out over its last 16 points.
 fn words(mut v: ui.View<Act>, key: str, text: str, at: ui.Rect, ink: Ink) {
     if !(at.w > 0.0) { return }
+    if ink.bare && at.w > FADES && words_width(mut v, text, ink) > at.w - FADES { return thinning(mut v, key, text, at, ink) }
     let safe = one_line(text)
     let style = v.style(ui.Style { font: font_of(ink), color: .Some(ink.color) })
     let clip = v.style(ui.Style { clip_children: true })
@@ -135,12 +138,39 @@ fn words(mut v: ui.View<Act>, key: str, text: str, at: ui.Rect, ink: Ink) {
         place(mut v, "line", ui.Rect.new(0.0, (at.h - line) / 2.0, ENDLESS, line), ui.StyleId.none()) { mut v =>
             v.text_box("text", safe, .Fixed { pt: ENDLESS }, .Fixed { pt: line }, style)
         }
-        let fade = std.num.min(16.0, at.w)
+        let fade = std.num.min(FADES, at.w)
+        if ink.bare { return }
         sketch(mut v, "fade", ui.Rect.new(at.w - fade, (at.h - line) / 2.0, fade, line)) { mut c =>
             ramp(mut c, ui.Rect.new(0.0, 0.0, fade, line), .Right) { t =>
                 let cover = ui.Color.mix_srgb(ink.under, ink.under_end, 1.0 - (1.0 - t) * fade / at.w)
                 cover.with_alpha(cover_alpha(cover, ink.color, t))
             }
+        }
+    }
+}
+
+/// How much of its end a title fades over, and in how many slices one thins out.
+const FADES: f32 = 16.0
+const SLICES: u64 = 8
+
+/// `words` with nothing painted over what lies under them. It draws the text once for each slice, so it is for a moment only.
+priv fn thinning(mut v: ui.View<Act>, key: str, text: str, at: ui.Rect, ink: Ink) {
+    let whole = at.w - FADES
+    let wide = FADES / SLICES.to_f32()
+    let clip = v.style(ui.Style { clip_children: true })
+    let line = (ink.size * 1.6).ceil()
+    // The first is all of it up to where it thins.
+    for i in 0..=SLICES {
+        let (from, w, opacity) = if i == 0 { (0.0f32, whole, 1.0f32) } else {
+            let x = (i - 1).to_f32() * wide
+            (whole + x, wide, 1.0 - cover_alpha(ink.under_end, ink.color, (x + wide / 2.0) / FADES))
+        }
+        let style = v.style(ui.Style { font: font_of(ink), color: .Some(ink.color), opacity })
+        place(mut v, "$key-$i", ui.Rect.new(at.x + from, at.y, w, at.h), clip) { mut v =>
+            place(mut v, "line", ui.Rect.new(-from, (at.h - line) / 2.0, ENDLESS, line), ui.StyleId.none()) { mut v =>
+                v.text_box("text", one_line(text), .Fixed { pt: ENDLESS }, .Fixed { pt: line }, style)
+            }
+            v.decorative()
         }
     }
 }

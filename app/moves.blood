@@ -1,11 +1,12 @@
 /// What the keys and menus do to tabs beyond the model's own steps.
 namespace app
 
-/// The tab used last before the selected one, or with `back` the one unused for longest.
+/// The tab used last before the selected row, or with `back` the one unused for longest.
 pub fn TabList.recent(l: TabList, back: bool) -> Option<TabId> {
     let best: Option<u64> = .None
+    let beside = l.other_half(l.selected)
     for i in 0..l.tabs.len() {
-        if l.selected == .Some(l.tabs[i].id) || l.tabs[i].is_closed_pin() { continue }
+        if beside == .Some(l.tabs[i].id) || l.selected == .Some(l.tabs[i].id) || l.tabs[i].is_closed_pin() { continue }
         if best is .Some(b) {
             let later = l.tabs[i].last_used > l.tabs[b].last_used
             if later == back { continue }
@@ -15,11 +16,16 @@ pub fn TabList.recent(l: TabList, back: bool) -> Option<TabId> {
     if best is .Some(b) { .Some(l.tabs[b].id) } else { .None }
 }
 
-/// Moves the tab one place up or down. At a group's edge it goes in or out, and past a folded group in one step. Pins move
+/// Moves the tab's row one place up or down. At a group's edge it goes in or out, and past a folded group in one step. Pins move
 /// among pins.
 pub fn Model.move_by_one(mut m: Model, tab: TabId, down: bool) -> Vec<PageOp> {
     let .Some(s) = m.spot(tab) else { return [] }
-    let .Some(to) = m.windows[s.w].lists[s.l].one_step(s.t, down) else { return [] }
+    let list: view TabList = m.windows[s.w].lists[s.l]
+    let left = if list.tabs[s.t].is_right() { list.tabs[s.t - 1].id } else { tab }
+    // Each row is one place, so a pair stands here as its left half.
+    let rows = list.to_owned()
+    rows.tabs.retain { t => !t.is_right() }
+    let .Some(to) = rows.one_step(rows.index_of(.Some(left)) ?? 0, down) else { return [] }
     m.drop_tab(tab, to)
 }
 
@@ -45,9 +51,9 @@ priv fn TabList.one_step(l: TabList, i: u64, down: bool) -> Option<Landing> {
     .Some(.List { before: l.id_at(past), group: .None })
 }
 
-/// The new tab page that the New tab row stands for: the first one outside every group.
+/// The new tab page that the New tab row stands for: the first one outside every group and pair.
 fn TabList.spare(l: TabList) -> Option<TabId> {
-    for t in l.tabs { if t.is_new_tab_page() && t.group.is_none() && !t.pinned { return .Some(t.id) } }
+    for t in l.tabs { if t.is_new_tab_page() && t.group.is_none() && !t.pinned && t.split.is_none() { return .Some(t.id) } }
     .None
 }
 
@@ -58,5 +64,5 @@ fn Browser.open_new_tab(mut b: Browser, window: WindowId) {
     if spare is .Some(tab) { b.carry(b.model.switch_to(tab, now)) } else { b.carry(b.model.open(window, NewTab {}, now)) }
 }
 
-/// The tabs that "close others" and "close all" go through: all but the pins and `except`.
-fn TabList.unpinned_but(l: TabList, except: Option<TabId>) -> Vec<TabId> { [t.id for t in l.tabs if !t.pinned && except != .Some(t.id)] }
+/// The tabs that "close others" and "close all" go through: all but the pins and the row of `except`.
+fn TabList.unpinned_but(l: TabList, except: Option<TabId>) -> Vec<TabId> { [t.id for t in l.tabs if !t.pinned && except != .Some(t.id) && (except.is_none() || l.other_half(except) != .Some(t.id))] }

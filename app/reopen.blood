@@ -11,7 +11,7 @@ pub fn Model.reopen(mut m: Model, window: Option<WindowId>, now: u64) -> Vec<Pag
         let .Some(entry) = m.closed.try_remove(i) else { return [] }
         match move entry {
             .Tab { tab, group, window: from, profile, at } => m.reopen_tab(move tab, group, m.landing(from, window, profile), from, at, now)
-            .Group { group, tabs, window: from, profile, at } => m.reopen_group(group, move tabs, m.landing(from, window, profile), from, at, now)
+            .Group { group, tabs, all, window: from, profile, at } => m.reopen_group(group, move tabs, move all, m.landing(from, window, profile), from, at, now)
             .Window { window: old } => m.reopen_window(move old, now)
         }
         return m.finish()
@@ -56,9 +56,14 @@ fn Model.reopen_tab(mut m: Model, move tab: Tab, group: Option<Group>, to: (u64,
         tab.unpin()
     }
     let id = TabId { n: m.mint() }
+    m.renumber(tab.id, id)
     tab.id = id
     tab.opener = .None
     tab.group = .None
+    if m.windows[w].lists[l].rejoin(tab) {
+        if m.spot(id) is .Some(s) { m.activate(s, now) }
+        return
+    }
     if group is .Some(g) {
         tab.group = .Some(g.id)
         // The group may have ended with this tab, or live on in another window.
@@ -74,7 +79,7 @@ fn Model.reopen_tab(mut m: Model, move tab: Tab, group: Option<Group>, to: (u64,
     if m.spot(id) is .Some(s) { m.activate(s, now) }
 }
 
-fn Model.reopen_group(mut m: Model, old: Group, move tabs: Vec<Tab>, to: (u64, u64), from: WindowId, at: u64, now: u64) {
+fn Model.reopen_group(mut m: Model, old: Group, move tabs: Vec<Tab>, move all: Vec<TabId>, to: (u64, u64), from: WindowId, at: u64, now: u64) {
     let (w, l) = to
     let profile = m.windows[w].lists[l].profile
     m.windows[w].emptied.retain { p => p != profile }
@@ -82,17 +87,37 @@ fn Model.reopen_group(mut m: Model, old: Group, move tabs: Vec<Tab>, to: (u64, u
     let here = if m.group_spot(old.id) is .Some(s) { s.w == w && s.l == l } else { true }
     let group = if here { old.id } else { GroupId { n: m.mint() } }
     let first: Option<TabId> = .None
-    for tab in mut tabs {
-        tab.id = TabId { n: m.mint() }
-        tab.opener = .None
-        tab.group = .Some(group)
-        if first == .None { first = .Some(tab.id) }
+    for t in 0..tabs.len() {
+        let (was, id) = (tabs[t].id, TabId { n: m.mint() })
+        m.renumber(was, id)
+        for tab in mut tabs { renumber_half(mut tab, was, id) }
+        renumber_place(mut all, was, id)
+        tabs[t].id = id
     }
     if (m.windows[w].lists[l].groups.find_index { g => g.id == group }).is_none() { m.windows[w].lists[l].groups.push(Group { id: group, name: old.name.clone() }) }
     let place = if m.windows[w].id == from { at } else { m.windows[w].lists[l].tabs.len() }
-    m.windows[w].lists[l].put(place, move tabs)
+    for tab in move tabs {
+        let spot = m.windows[w].lists[l].place_in(group, tab.id, all) ?? place
+        tab.opener = .None
+        tab.group = .Some(group)
+        if first == .None { first = .Some(tab.id) }
+        m.windows[w].lists[l].put(spot, [move tab])
+    }
     m.windows[w].lists[l].tidy()
     if m.windows[w].lists[l].index_of(first) is .Some(t) { m.activate(Spot { w, l, t }, now) }
+}
+
+/// Where a tab goes back among those left of its group: above the first that came after it in `all`, else below them.
+/// `None` when the group has no tab here.
+fn TabList.place_in(l: TabList, group: GroupId, tab: TabId, all: Vec<TabId>) -> Option<u64> {
+    let rank = all.find_index { t => t == tab } ?? all.len()
+    let below: Option<u64> = .None
+    for i in 0..l.tabs.len() {
+        if l.tabs[i].group != .Some(group) { continue }
+        if all.find_index({ t => t == l.tabs[i].id }) is .Some(r) { if r > rank { return .Some(i) } }
+        below = .Some(i + 1)
+    }
+    below
 }
 
 /// Opens the window again with new ids for all it holds, so nothing in it can be taken for a tab that is open.
@@ -102,11 +127,13 @@ fn Model.reopen_window(mut m: Model, move old: Window, now: u64) {
     for list in move old.lists {
         let l = m.list_for(w, list.profile)
         let groups: Vec<Group> = []
-        for tab in mut list.tabs {
-            let was = tab.id
-            tab.id = TabId { n: m.mint() }
-            tab.opener = .None
-            if list.selected == .Some(was) { list.selected = .Some(tab.id) }
+        for t in 0..list.tabs.len() {
+            let (was, id) = (list.tabs[t].id, TabId { n: m.mint() })
+            m.renumber(was, id)
+            for tab in mut list.tabs { renumber_half(mut tab, was, id) }
+            list.tabs[t].id = id
+            list.tabs[t].opener = .None
+            if list.selected == .Some(was) { list.selected = .Some(id) }
         }
         for g in list.groups {
             let id = GroupId { n: m.mint() }

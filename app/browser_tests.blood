@@ -15,6 +15,7 @@ fn EngineOp.brief(op: EngineOp) -> str {
             .Close { page: p } => "close ${p.n}"
         }
         .PlacePage { .. } => "place"
+        .PlacePane { page, frame } => "${if frame.is_some() { "pane" } else { "whole" }} ${page.n}"
         .CoverPage { areas, .. } => "cover ${areas.len()}"
         .FocusPage { page, .. } => "focus ${page.n}"
         .FocusWindow { .. } => "focus-window"
@@ -22,16 +23,33 @@ fn EngineOp.brief(op: EngineOp) -> str {
         .Forward { page } => "forward ${page.n}"
         .Reload { page, fresh } => if fresh { "reload-fresh ${page.n}" } else { "reload ${page.n}" }
         .Stop { page } => "stop ${page.n}"
+        .Find { page, text, forward } => "${if forward { "find" } else { "find-back" }} ${page.n} $text"
+        .StopFinding { page } => "stop-finding ${page.n}"
         .AskToClose { page } => "ask ${page.n}"
         .FetchIcon { address, .. } => "fetch $address"
         .RefuseOffer { adopt } => "refuse $adopt"
         .MoveWindow { .. } => "move-window"
         .Minimize { .. } => "minimize"
         .Maximize { .. } => "maximize"
-        .KeepTheme { theme } => "theme $theme"
-        .KeepBlood { blood } => "blood $blood"
+        .FillScreen { on, .. } => if on { "fill" } else { "unfill" }
+        .LeaveFullScreen { page } => "leave ${page.n}"
+        .AskFile { kind, .. } => if kind == .Image { "pick a picture" } else { "pick a folder" }
+        .UsePicture { file } => if file is .Some(path) { "copy $path" } else { "read the picture" }
+        .KeepSettings { body } => "keep ${values_in(body)}"
         .Quit => "quit"
     }
+}
+
+/// What a saved body says about the settings of all profiles, as "theme=dark blood=5".
+fn values_in(body: str) -> str {
+    let out = ""
+    for part in body.split("{\"id\":\"") {
+        let bits = part.split("\"")
+        if bits.len() < 13 { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push("${bits[0]}=${bits[12]}")
+    }
+    out
 }
 
 fn brief(ops: Vec<EngineOp>) -> str { std.text.join([op.brief() for op in ops], ", ") }
@@ -47,6 +65,7 @@ fn browsing(count: u64) -> Browser {
         let _ = b.on(.Message { window: w, msg: .Do { command: .NewTab } })
         let _ = b.on(.Message { window: w, msg: .Go { address: "https://${i + 1}.test/" } })
         b.open_all()
+        let _ = b.on(.PageChanged { page: b.page_at(i), change: .Committed { url: "https://${i + 1}.test/", failed: false } })
     }
     b
 }
@@ -107,7 +126,7 @@ test "what is asked of a page before it is open is done as soon as it is" {
     let two = b.page_at(1)
     assert b.send(.MuteTab { tab: b.tab_at(1), muted: true }) == ""
     assert b.send(.Go { address: "https://3.test/" }) == ""
-    assert brief(b.on(.PageOpened { page: two })) == "mute ${two.n} true, load ${two.n} https://3.test/, show ${two.n}, focus ${two.n}"
+    assert brief(b.on(.PageOpened { page: two })) == "mute ${two.n} true, load ${two.n} https://3.test/, cover 1, show ${two.n}, focus ${two.n}"
 }
 
 test "a tab closed before its page is open has the page closed as soon as it is" {
@@ -178,6 +197,8 @@ fn two_windows() -> (Browser, WindowId, PageId, PageId) {
         if i > 0 { let _ = b.on(.Message { window: w, msg: .Do { command: .NewTab } }) }
         let _ = b.on(.Message { window: w, msg: .Go { address: "https://w$i.test/" } })
         b.open_all()
+        let page = b.model.windows[1].lists[0].tabs[i].page ?? PageId { n: 0 }
+        let _ = b.on(.PageChanged { page, change: .Committed { url: "https://w$i.test/", failed: false } })
     }
     let pages = [t.page ?? PageId { n: 0 } for t in b.model.windows[1].lists[0].tabs]
     (b, w, pages[0], pages[1])
@@ -279,9 +300,13 @@ test "a crashed page is marked until it is loaded again" {
     let _ = b.on(.PageChanged { page: one, change: .Committed { url: "https://1.test/", failed: false } })
     let _ = b.on(.PageChanged { page: one, change: .Crashed })
     assert b.model.windows[0].lists[0].tabs[0].failed
+    // It cannot answer for its own keys, so Bloodia takes the reload at once.
+    assert b.takes_key(b.window(0), Chord.command("r"))
+    assert !b.takes_key(b.window(0), Chord.command("c"))
     assert b.send(.Do { command: .ForceReload }) == "reload-fresh ${one.n}"
     let _ = b.on(.PageChanged { page: one, change: .Committed { url: "https://1.test/", failed: false } })
     assert !b.model.windows[0].lists[0].tabs[0].failed
+    assert !b.takes_key(b.window(0), Chord.command("r"))
 }
 
 test "back, forward and stop go to the shown page, and to none on a new tab" {
@@ -339,7 +364,7 @@ test "the command bar covers the page and holds the keyboard until it closes" {
     let open = Event.KeyPressed { window: w, chord: Chord.command("l") }
     assert brief(b.on(open)) == "cover 1, focus-window"
     assert brief(b.on(.WindowFocused { window: w })) == "focus-window"
-    for event in [Event.KeyPressed { window: w, chord: Chord { key: "Escape" } }, Event.PagePressed { window: w }, Event.Message { window: w, msg: .Did { act: .CloseCommand } }] {
+    for event in [Event.KeyPressed { window: w, chord: Chord { key: "Escape" } }, Event.PagePressed { window: w, page: .None }, Event.Message { window: w, msg: .Did { act: .CloseCommand } }] {
         let _ = b.on(.KeyPressed { window: w, chord: Chord { key: "Escape" } })
         let _ = b.on(open)
         assert brief(b.on(event)) == "cover 0, focus $one"
@@ -354,10 +379,12 @@ test "Bloodia takes its own keys from a page, Escape only from a panel, and no t
     for key in ["l", "t", "n", "w", "1", "9", ","] { assert b.takes_key(w, Chord.command(key)) }
     // A page on macOS sees Cmd+S first.
     assert b.takes_key(w, Chord.command("s")) == (System.current() == .Linux)
-    for key in ["a", "c", "v", "x", "z", "f", "p"] {
+    for key in ["a", "c", "v", "x", "z", "p"] {
         assert !b.takes_key(w, Chord.command(key))
         assert !b.takes_leftover_key(w, Chord.command(key))
     }
+    // A page with a search of its own keeps these.
+    for key in ["f", "g"] { assert !b.takes_key(w, Chord.command(key)) && b.takes_leftover_key(w, Chord.command(key)) }
     assert !b.takes_key(w, Chord { key: "t" })
     assert !b.takes_key(w, Chord { key: "Escape" })
     assert !b.takes_key(WindowId { n: 999 }, Chord.command("t"))

@@ -1,0 +1,137 @@
+/// The new tab page while it lies over the page it was asked for, which has no address yet: who gets what is typed.
+namespace app
+
+/// A desk whose second tab goes to a slow page. The engine has opened it, and it has the keyboard.
+priv fn on_its_way() -> Desk {
+    let d = linux_desk(1)
+    let _ = d.browser.on(.PageChanged { page: d.browser.page_at(0), change: .Committed { url: "https://1.test/", failed: false } })
+    let _ = d.press(.Char { ch: 't' }, COMMAND)
+    d.kind("slow.test")
+    let _ = d.press(.Enter, NONE)
+    d.browser.open_all()
+    d.told(.Loading { loading: true })
+    d
+}
+
+priv fn Desk.slow(d: Desk) -> PageId { d.browser.page_at(1) }
+
+priv fn Desk.told(mut d: Desk, move change: PageChange) -> str { d.event(.PageChanged { page: d.slow(), change: move change }) }
+
+priv fn Desk.is_held(d: Desk) -> bool { d.browser.view(d.at).body is .NewTab(p) && p.over_page }
+
+/// Who gets the next key.
+priv fn Desk.page_has_keyboard(d: Desk) -> bool { d.browser.keyboard_page(d.at) == .Some(d.slow()) && d.scene.focused() != skin.address_field() }
+
+priv fn Desk.line_has_keyboard(d: Desk) -> bool { d.browser.keyboard_page(d.at) == .None && d.scene.focused() == skin.address_field() }
+
+priv fn Desk.click_line(mut d: Desk) -> str {
+    let at = skin.new_tab_shape(1000.0, 700.0, SIDEBAR).line
+    d.click(at.x + at.w / 2.0, at.y + at.h / 2.0)
+}
+
+priv fn Desk.typed(d: Desk) -> str { if d.browser.view(d.at).body is .NewTab(p) { p.typed.clone() } else { "" } }
+
+test "after Enter the page has the keyboard, though the new tab page still shows" {
+    let d = on_its_way()
+    assert d.is_held() && d.page_has_keyboard()
+}
+
+test "a click in the address line takes the keyboard, and what is typed goes there" {
+    let d = on_its_way()
+    assert d.click_line() == "focus-window"
+    assert d.line_has_keyboard() && d.is_held()
+    d.kind("x")
+    assert d.typed().contains("x") && d.typed().len() == 10
+    // The window may lose the keyboard and get it back meanwhile.
+    let _ = d.event(.WindowBlurred { window: d.at })
+    assert !d.event(.WindowFocused { window: d.at }).contains("focus ${d.slow().n}")
+    // News of the page that does not bring it leaves the line alone.
+    let _ = d.told(.Progress { percent: 40 })
+    assert d.line_has_keyboard()
+}
+
+test "Enter there goes to the new address, and that page has the keyboard" {
+    let d = on_its_way()
+    let _ = d.click_line()
+    let _ = d.press(.Char { ch: 'a' }, COMMAND)
+    d.kind("other.test")
+    assert d.typed() == "other.test"
+    let ops = d.press(.Enter, NONE)
+    assert ops.contains("load ${d.slow().n} http://other.test/") && ops.ends_with("focus ${d.slow().n}")
+    assert d.is_held() && d.page_has_keyboard()
+}
+
+test "Escape there gives the page the keyboard, from the scene and from outside it" {
+    for outside in [false, true] {
+        let d = on_its_way()
+        let _ = d.click_line()
+        let escape = Chord { key: "Escape" }
+        assert d.browser.takes_key(d.at, escape)
+        let ops = if outside { d.event(.KeyPressed { window: d.at, chord: escape.clone() }) } else { d.press(.Escape, NONE) }
+        assert ops == "focus ${d.slow().n}"
+        assert d.is_held() && d.page_has_keyboard()
+        assert !d.browser.takes_key(d.at, escape)
+    }
+}
+
+test "the page takes the keyboard back when it is there, and so does one that never comes" {
+    for change in [PageChange.Committed { url: "https://slow.test/", failed: false }, PageChange.Loading { loading: false }] {
+        let d = on_its_way()
+        let _ = d.click_line()
+        assert d.told(change.clone()).contains("focus ${d.slow().n}")
+        assert !d.is_held() && d.page_has_keyboard()
+    }
+}
+
+test "the line keeps the keyboard when the engine opens the page after the click" {
+    let d = linux_desk(1)
+    let _ = d.press(.Char { ch: 't' }, COMMAND)
+    d.kind("slow.test")
+    let _ = d.press(.Enter, NONE)
+    let _ = d.click_line()
+    assert d.line_has_keyboard()
+    assert !d.event(.PageOpened { page: d.slow() }).contains("focus ${d.slow().n}")
+    assert d.is_held() && d.line_has_keyboard()
+}
+
+test "a click on a recent page goes there while the new tab page is held" {
+    let d = on_its_way()
+    let .Some(at) = skin.recent_row(1000.0, 700.0, SIDEBAR, 0) else { assert false; return }
+    for typed in [false, true] {
+        if typed { let _ = d.click_line() }
+        assert d.click(at.x + 40.0, at.y + at.h / 2.0).contains("load ${d.slow().n} http://slow.test/")
+        assert d.is_held() && d.page_has_keyboard()
+    }
+}
+
+test "another tab, and the command bar, end the editing" {
+    let d = on_its_way()
+    let _ = d.click_line()
+    assert d.press(.Char { ch: '1' }, COMMAND).contains("focus ${d.browser.page_at(0).n}")
+    assert d.browser.keyboard_page(d.at) == .Some(d.browser.page_at(0))
+    let d = on_its_way()
+    let _ = d.click_line()
+    let _ = d.press(.Char { ch: 'l' }, COMMAND)
+    assert d.scene.focused() == skin.command_field()
+    assert d.press(.Escape, NONE).contains("focus ${d.slow().n}")
+}
+
+test "a plain new tab page keeps its line's keyboard through a click and Escape" {
+    let d = linux_desk(1)
+    let _ = d.press(.Char { ch: 't' }, COMMAND)
+    let _ = d.click_line()
+    assert d.scene.focused() == skin.address_field()
+    let _ = d.press(.Escape, NONE)
+    assert d.scene.focused() == skin.address_field()
+    d.kind("ab")
+    assert d.typed() == "ab"
+}
+
+test "a page that is still covered is not searched, and one that shows is" {
+    let d = on_its_way()
+    for c in [Command.FindInPage, .FindNext] { let _ = d.browser.do(c) }
+    assert d.browser.view(d.at).find.is_none() && d.page_has_keyboard()
+    d.told(.Committed { url: "https://slow.test/", failed: false })
+    let _ = d.browser.do(.FindInPage)
+    assert d.browser.view(d.at).find.is_some()
+}
