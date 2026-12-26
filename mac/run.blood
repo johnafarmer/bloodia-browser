@@ -20,8 +20,11 @@ struct App {
     /// Icons asked for, each with the number its answer comes under.
     icons: Vec<(u64, str)> = []
     icons_asked: u64 = 0
-    /// Profiles of this run whose downloads are refused. `main` did the older ones.
-    refused: Vec<str> = []
+    /// Profiles of this run that are ready for the engine. `main` did those that were there.
+    ready: Vec<str> = []
+    /// Site calls whose reply has not come, each with the number it comes under.
+    calls: Vec<(u64, app.ProfileId, app.SiteCall)> = []
+    calls_made: u64 = 0
     /// The box of the work under way, or 0.
     work: u64 = 0
     busy: bool = false
@@ -36,6 +39,10 @@ struct Win {
     art: skin.Art
     /// What the scene drew last.
     drawn: Option<skin.WindowView> = .None
+    /// The screen's tick came since the last draw.
+    ticked: bool = false
+    /// Whether the blood behind the page was moving at the last draw, so that the ticks run.
+    flowing: bool = false
 }
 
 bundle Live = { Mac, ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
@@ -61,6 +68,7 @@ fn start() -> u64 needs { Live, std.sys.Env, std.sys.Random } {
         browser.settings.restore(store.load_settings(folder))
     }
     let ops = browser.on(look_of(Mac.look()))
+    ops.append_move(browser.on(.PowerSaved { on: Mac.low_power() }))
     ops.append_move(browser.start(url))
     let handle = std.hot.box_new<App>(App { browser: move browser, store: move saved, root, ops: move ops })
     turn(handle)
@@ -97,7 +105,10 @@ fn turn(handle: u64) needs { Live } {
         send(handle)
         keep_time(handle)
         hear(handle)
-        for window in window_ids(handle) { read_inputs(handle, window) }
+        for window in window_ids(handle) {
+            read_inputs(handle, window)
+            follow_move(handle, window)
+        }
         for window in window_ids(handle) { draw_window(handle, window) }
         send(handle)
         let again = std.hot.with_box_mut<App, bool>(handle) { mut a =>
@@ -161,6 +172,7 @@ priv fn hear(handle: u64) needs { Live } {
             continue
         }
         let text = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+        if notice.kind == SERVED { served(handle, notice.value, text); continue }
         if event_of(notice, text) is .Some(event) { tell(handle, event) }
     }
 }
@@ -205,6 +217,13 @@ priv fn read_inputs(handle: u64, window: app.WindowId) needs { Live } {
     }
 }
 
+/// Passes on how far the window went on the screen.
+priv fn follow_move(handle: u64, window: app.WindowId) needs { Mac } {
+    let by: [f32; 2] = [0.0, 0.0]
+    if !Mac.window_moved(window.n, mut by) { return }
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.browser.window_went(window, by[0], by[1]) }
+}
+
 priv fn Win.inputs(mut w: Win, mut b: app.Browser, mut seen: Vec<app.Event>) -> bool needs { ui.WindowHost } {
     let window = w.id
     let art = w.art
@@ -216,6 +235,8 @@ priv fn Win.inputs(mut w: Win, mut b: app.Browser, mut seen: Vec<app.Event>) -> 
     }
     for i in 0..count {
         let e = events.get(i)
+        b.feel(window, e)
+        if e.kind == ui.engine.EV_TICK { w.ticked = true }
         let stays = w.window.route_event_with(e, mut w.scene, mut b, { b, mut v => app.draw(b, window, art, mut v) },
             { mut b, move msg, move cmds => app.on_message(mut b, window, move msg, move cmds) })
         if !stays { seen.push(.WindowClosed { window }) }
@@ -245,6 +266,16 @@ priv fn Win.draw(mut w: Win, mut b: app.Browser, exposed: bool) needs { ui.Windo
     for image in b.take_unused_pictures(window) { w.window.release_image(image) }
     b.prepare(window, mut w.scene, ui.WindowHost.now_ns())
     b.measure(window, w.window)
+    if !w.art.pool_ready && w.window.pool_ready() {
+        w.art.pool_ready = true
+        w.scene.invalidate()
+    }
+    // Blood moves on the ticks, like all movement, so a key or a click draws none of its own. The frame that starts the ticks
+    // may change nothing yet, so it is asked for.
+    let flows = b.move_blood(window, ui.WindowHost.now_ns(), app.Turn.of(w.art.pool_ready && exposed, w.ticked || !w.flowing)).is_some()
+    if flows && !w.flowing { w.scene.invalidate() }
+    w.flowing = flows
+    w.ticked = false
     let art = w.art
     let now = Option.Some(b.view(window))
     let first = w.drawn.is_none()
@@ -261,7 +292,7 @@ priv fn Win.draw(mut w: Win, mut b: app.Browser, exposed: bool) needs { ui.Windo
     // Prime the hidden window once. Metal can drop updates while the window is covered, even as it opens.
     // Leave the latest frame pending until AppKit reports that the window is exposed.
     if !first && !exposed { return }
-    let active = w.scene.wants_frame()
+    let active = flows || w.scene.wants_frame()
     if !(kind is .Idle) || w.window.has_pending_submit() || w.window.needs_active_disarm(active) {
         // The frame goes to the screen together with the page views that were moved in this turn.
         let _ = w.window.flush_sync(w.scene.slab.v.decl.bytes.view_of(), kind, active)
@@ -307,11 +338,27 @@ priv fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
                 a.icons.push((a.icons_asked, address.clone()))
                 a.icons_asked
             }
-            Mac.stored_icon(number, std.bytes.of_str(profile.engine_name()).view_of(), std.bytes.of_str(address).view_of())
+            Mac.stored_icon(number, std.bytes.of_str(ready_name(handle, profile)).view_of(), std.bytes.of_str(address).view_of())
         }
+        .ListDownloads { profile } => Mac.open_profile(std.bytes.of_str(ready_name(handle, profile)).view_of())
+        .CommandDownload { profile, key, command } =>
+            Mac.command_download(std.bytes.of_str(ready_name(handle, profile)).view_of(), std.bytes.of_str(key).view_of(), std.bytes.of_str(command.word()).view_of())
+        .CheckFile { id, path } => Mac.use_file(id.n, std.bytes.of_str(path).view_of(), 0)
+        .OpenFile { id, path } => Mac.use_file(id.n, std.bytes.of_str(path).view_of(), 1)
+        .ShowFile { id, path } => Mac.use_file(id.n, std.bytes.of_str(path).view_of(), 2)
+        .AskDownloadsFolder { profile, change } => {
+            let path = if change is .Some(p) { p } else { "" }
+            Mac.ask_downloads_folder(std.bytes.of_str(ready_name(handle, profile)).view_of(), std.bytes.of_str(path).view_of())
+        }
+        .ShowDownloadsFolder { profile } => Mac.show_downloads_folder(std.bytes.of_str(ready_name(handle, profile)).view_of())
+        .AnswerClosing { request, leave } => Mac.answer_closing(request, leave)
+        .Answer { ask, verdict, remember } => answer(ask, verdict, remember)
+        .Zoom { page, percent } => Mac.zoom(page.n, percent.to_u32())
+        .CallSites { profile, call } => call_sites(handle, profile, ready_name(handle, profile), call)
         .RefuseOffer { adopt } => Mac.refuse(offer_number(adopt))
         .AskFile { window, kind } => Mac.ask_file(window.n, kind == .Folder)
-        .UsePicture { file } => use_picture(handle, file)
+        .UsePicture { file, whole } => use_picture(handle, file, whole)
+        .DropPicture => drop_picture(handle)
         .KeepSettings { body } => {
             let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return }
             store.keep_settings(root, body) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodia: could not keep the settings") }
@@ -320,6 +367,7 @@ priv fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         .MoveWindow { .. } | .Minimize { .. } | .Maximize { .. } => {}
         .FillScreen { window, on } => Mac.fill_screen(window.n, on)
         .LeaveFullScreen { page } => Mac.leave_full_screen(page.n)
+        .Extension { .. } => {}
         .Quit => Mac.quit()
     }
 }
@@ -337,9 +385,8 @@ priv fn carry_out_page(handle: u64, op: app.PageOp) needs { Live } {
             if gone is .Some(w) { w.window.close() }
         }
         .Open { page, window, profile, url, like, adopt } => {
-            if !refuse_downloads(handle, profile.engine_name()) { return tell(handle, .PageChanged { page, change: .NotOpened }) }
             let source = if like is .Some(p) { p.n } else { 0 }
-            Mac.open_page(page.n, window.n, std.bytes.of_str(profile.engine_name()).view_of(), std.bytes.of_str(url).view_of(), source, offer_number(adopt))
+            Mac.open_page(page.n, window.n, std.bytes.of_str(ready_name(handle, profile)).view_of(), std.bytes.of_str(url).view_of(), source, offer_number(adopt))
         }
         .Load { page, url } => Mac.load(page.n, std.bytes.of_str(url).view_of())
         .Mute { page, muted } => Mac.mute(page.n, muted)
@@ -375,18 +422,19 @@ priv fn open_window(handle: u64, id: app.WindowId) needs { Live } {
     Mac.window_shown(id.n)
 }
 
-/// Before the engine opens a profile for the first time. One that could take downloads is not opened.
-priv fn refuse_downloads(handle: u64, name: str) -> bool needs { Live } {
+/// What the engine calls the profile, made ready for it first. Whatever hands the engine a profile takes the name from here:
+/// any call may be the one that has the engine open it, and from then on the engine writes over what is done to its file.
+/// `main` did the profiles that were there.
+priv fn ready_name(handle: u64, profile: app.ProfileId) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    let name = profile.engine_name()
     let failed = std.hot.with_box_mut<App, bool>(handle) { mut a =>
-        if name.is_empty() || a.refused.contains(name) { return false }
-        let .Some(s) = std.mem.take(mut a.store) else { return true }
-        let done = try { s.refuse_downloads(name)?; true } catch { std.sys.IoError { .. } => false }
-        a.store = .Some(move s)
-        if done { a.refused.push(name.clone()) }
-        !done
+        if name.is_empty() || a.ready.contains(name) { return false }
+        a.ready.push(name.clone())
+        let .Some(s) = a.store else { return true }
+        (try s.ready_profile(name)).is_err()
     }
-    if failed { std.sys.Stdio.eprintln("bloodia: cannot refuse downloads in profile $name, so it stays closed") }
-    !failed
+    if failed { std.sys.Stdio.eprintln("bloodia: could not get the profile $name ready") }
+    name
 }
 
 test "a page that finishes under cover shows its ready frame on exposure without another page event" {
@@ -411,5 +459,23 @@ test "a page that finishes under cover shows its ready frame on exposure without
         }
         w.draw(mut b, true)
         assert !w.window.has_pending_submit()
+    }
+}
+
+test "a profile is ready before anything can give the engine its name, and once is enough" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-named")?
+        defer dir.close_quiet()
+        let kept = store.restore(dir.path(), 0)?.store
+        let handle = std.hot.box_new<App>(App { browser: app.Browser.new(app.Model.new()), store: .Some(move kept) })
+        defer std.hot.box_drop<App>(handle)
+        let profile = app.ProfileId { n: 2 }
+        let path = "${dir.path()}/Chromium/Profile ${profile.engine_name()}/Preferences"
+        assert ready_name(handle, profile) == profile.engine_name()
+        assert std.sys.Fs.read_text(path)? == "{\"bloodia_asks\":1}"
+        // The engine has it open from here on, so its file is left alone.
+        std.sys.write_text(path, "{}")?
+        assert ready_name(handle, profile) == profile.engine_name()
+        assert std.sys.Fs.read_text(path)? == "{}"
     }
 }

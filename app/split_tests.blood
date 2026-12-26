@@ -276,7 +276,7 @@ test "both pages of a restored pair open and show, whichever comes first" {
     let _ = again.start("")
     let _ = again.on(.WindowReady { window: again.window(0), width: 800.0, height: 600.0 })
     let (two, three) = (again.page_at(1), again.page_at(2))
-    assert brief(again.on(.PageOpened { page: two })) == "pane ${two.n}, show ${two.n}"
+    assert brief(again.on(.PageOpened { page: two })) == "pane ${two.n}, show ${two.n}, list-extensions 0"
     assert brief(again.on(.PageOpened { page: three })) == "pane ${three.n}, show ${three.n}, focus ${three.n}"
 }
 

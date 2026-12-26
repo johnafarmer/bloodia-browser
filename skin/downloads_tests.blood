@@ -1,0 +1,59 @@
+namespace skin
+
+fn row_of(id: u64, state: DownloadState) -> DownloadRow { DownloadRow { id, name: "a long name, ", ending: "report.pdf", note: "1 KB", state } }
+
+fn some_rows() -> Vec<DownloadRow> {
+    [
+        row_of(1, .Coming { part: .Some(0.5), paused: false }), row_of(2, .Coming { part: .None, paused: true })
+        row_of(3, .Held), row_of(4, .Done), row_of(5, .Gone), row_of(6, .Failed)
+    ]
+}
+
+test "the list is as tall as its rows, and scrolls when the window is not" {
+    let empty = DownloadsView { rows: [] }
+    assert downloads_box(.Mac, 1440.0, 960.0, 280.0, empty) == ui.Rect.new(12.0, 92.0, 400.0, 201.0)
+    assert downloads_box(.Linux, 1440.0, 960.0, 280.0, empty).y == 120.0
+    let some = DownloadsView { rows: some_rows() }
+    // One row with a line of progress, five without, and five lines between them.
+    assert downloads_box(.Mac, 1440.0, 960.0, 280.0, some).h == 201.0 - 98.0 + 8.0 + 67.0 + 5.0 * 56.0 + 5.0
+    assert downloads_room(.Mac, 1440.0, 960.0, 280.0, some) == 0.0
+    let small = downloads_box(.Mac, 700.0, 400.0, 280.0, some)
+    assert small.bottom() == 385.0
+    assert downloads_room(.Mac, 700.0, 400.0, 280.0, some) == 463.0 - small.h
+}
+
+test "each row offers what its state allows, and a press outside closes the list" {
+    let d = desk(.Mac, .Page)
+    d.win.downloads = .Some(DownloadsView { rows: some_rows() })
+    let w = open(d)
+    let at = downloads_box(.Mac, 1000.0, 700.0, 280.0, DownloadsView { rows: some_rows() })
+    let y = at.y + 1.0 + 48.0 + 6.0 + 4.0
+    let right = at.right() - 19.0
+    // Each row's middle, at its last and its last but one button.
+    for (mid, first) in [(33.5f32, 45.0f32), (96.0, 45.0), (153.0, 90.0), (210.0, 50.0), (267.0, 45.0), (324.0, 45.0)] {
+        click(mut w, mut d, right - first, y + mid)
+        click(mut w, mut d, right - 14.0, y + mid)
+    }
+    let pick = [(1u64, DownloadAct.Pause), (1, .Cancel), (2, .Resume), (2, .Cancel), (3, .Discard), (3, .Keep), (4, .Open), (4, .Show)]
+    assert d.did == [Act.PickDownload { id: p.0, act: p.1 } for p in pick]
+    d.did.clear()
+    click(mut w, mut d, at.right() - 30.0, at.y + 25.0)
+    click(mut w, mut d, at.x + 60.0, at.bottom() - 25.0)
+    click(mut w, mut d, 700.0, 300.0)
+    w.input_with(mut d, .Key { key: .Escape }, paint_desk, on_desk)
+    assert d.did == [Act.ClearDownloads, Act.ShowDownloadsFolder, Act.CloseDownloads, Act.CloseDownloads]
+}
+
+test "the list covers its part of the page, and its button works only when it is given" {
+    let d = desk(.Mac, .Page)
+    let w = open(d)
+    click(mut w, mut d, 219.0, 73.0)
+    assert d.did.is_empty()
+    d.win.sidebar.downloads = .Some(DownloadsButton { coming: true, part: .Some(0.4), mark: .Waits })
+    w.invalidate()
+    step(mut w, d)
+    click(mut w, mut d, 219.0, 73.0)
+    assert d.did == [Act.ToggleDownloads]
+    d.win.downloads = .Some(DownloadsView { rows: [] })
+    assert covers(d.win, 1000.0, 700.0) == [downloads_box(.Mac, 1000.0, 700.0, 280.0, DownloadsView { rows: [] })]
+}

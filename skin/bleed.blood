@@ -52,7 +52,8 @@ fn bleeding(mut v: ui.View<Act>, win: WindowView, stone: bool) -> Bleeding {
     let d = dose(win.blood)
     let b = Bleeding { dose: d, on: win.blood > 0, stone, flow: win.flow.clone(), pulses: [], film: .None, line: .None }
     if !b.on { return b }
-    let blank = win.body is .NewTab(_)
+    // Only the page with the engraving has the long stair and the drop under its line.
+    let blank = win.body is .NewTab(_) && win.backdrop == .Cathedral
     for p in win.flow.pulls { b.pulses.push(pulse(mut v, p, blank, stone, win.flow.still)) }
     if blank && win.flow.picked is .Some(id) {
         let age = v.age("line-$id", LINE_LASTS)

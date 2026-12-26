@@ -39,11 +39,11 @@ test "each section stands at its own place in the list, and the whole list can b
     }
     let all = some_settings()
     all.sections = [x.is for x in SECTIONS]
-    for h in [240.0f32, 500.0, 560.0, 960.0] {
+    for h in [240.0f32, 500.0, 560.0, 700.0, 960.0] {
         let at = settings_shape(.Linux, 1440.0, h, 280.0, all)
-        assert if at.stacked { at.tall > at.nav.h && at.column.y >= at.nav.h } else { NAV_TOP + 11.0 * NAV_STEP + NAV_ROW <= at.area.h }
+        assert !at.stacked && NAV_TOP + 11.0 * NAV_STEP + NAV_ROW - at.list_room() <= at.area.h
     }
-    assert settings_shape(.Linux, 1440.0, 500.0, 280.0, all).stacked && !settings_shape(.Linux, 1440.0, 960.0, 280.0, all).stacked
+    assert settings_shape(.Linux, 1440.0, 500.0, 280.0, all).list_room() > 0.0 && settings_shape(.Linux, 1000.0, 700.0, 280.0, all).list_room() == 0.0
 }
 
 test "every size keeps the cards and the options inside the column, one below the other" {
@@ -98,4 +98,24 @@ test "each control says which setting and which value, the wheel scrolls over th
     d.did.clear()
     w.input_with(mut d, .Key { key: .PageDown }, paint_desk, on_desk)
     assert d.did.is_empty()
+}
+
+priv struct OneCard { pub which: Still, pub k: f32, pub win: WindowView, pub art: Art }
+
+priv fn paint_one(c: OneCard, mut v: ui.View<Act>) {
+    let look = Look { p: palette(0.0), art: c.art, light: 0.0, focused: true, w: 1000.0, h: 700.0, side: 280.0, backdrop: .Blood, pool: 1.0 }
+    v.stack("card", ui.Box { h: .Fill }) { mut v => still(mut v, c.which, ui.Rect.new(0.0, 0.0, 229.0 * c.k, 148.0 * c.k), c.k, c.win, look) }
+}
+
+test "every card of the settings page has its drawing, at full size and in a narrow window" {
+    let .Some(slot) = ui.ExternalSlot.new(1) else { assert false; return }
+    let id = ui.ImageId.external(slot)
+    let art = Art { dark: id, small_dark: id, small_light: id, small_both: id, picture: id, picture_size: ui.Size { w: 300.0, h: 200.0 }, pool_ready: true }
+    for which in [Still.WindowDark, Still.WindowLight, Still.WindowBoth, Still.MovingBlood, Still.Cathedral, Still.OwnPicture] {
+        for k in [1.0f32, 0.62] {
+            let w = ui.Scene.open<Act>(256, 400.0, 300.0)
+            let _ = w.step_with(OneCard { which, k, win: desk(.Mac, .Bare).win, art }, mut ui.FakeShell {}, ui.OutlineText {}, paint_one)
+            assert !w.slab.v.decl.images.is_empty() && !w.wants_frame_now()
+        }
+    }
 }

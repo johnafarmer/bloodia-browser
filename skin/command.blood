@@ -16,7 +16,7 @@ fn command(mut v: ui.View<Act>, win: WindowView, c: CommandView, look: Look) {
     // A page that cannot be tinted cannot show a fade either.
     if c.closing && (left <= 0.0 || (win.has_pages() && !win.tints_page)) { return }
     let p = look.p
-    let abbey = !(if look.light < 0.5 { look.art.abbey_dark } else { look.art.abbey_light }).is_none()
+    let abbey = win.backdrop == .Cathedral && !(if look.light < 0.5 { look.art.abbey_dark } else { look.art.abbey_light }).is_none()
     let shape = command_shape(win.frame, look.w, look.h, win.page_side(), c.rows.len(), c.selected, abbey)
     let at = shape.at
     let all = ui.Rect.new(0.0, 0.0, look.w, look.h)
@@ -52,7 +52,7 @@ priv fn dim(mut v: ui.View<Act>, win: WindowView, look: Look) {
         fill(mut v, "dim", ui.Rect.new(0.0, 0.0, look.w, look.h), scrim(false))
         return
     }
-    let page = page_area(win.frame, look.w, look.h, win.page_side())
+    let page = page_box(win, look.w, look.h)
     fill(mut v, "dim-top", ui.Rect.new(0.0, 0.0, look.w, page.y), scrim(false))
     fill(mut v, "dim-side", ui.Rect.new(0.0, page.y, page.x, page.h), scrim(false))
     if win.body is .Pair(pair) { dim_panes(mut v, pair, page, win.tints_page) }

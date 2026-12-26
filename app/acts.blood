@@ -13,6 +13,17 @@ fn Browser.did(mut b: Browser, s: u64, act: skin.Act) {
         .OpenProfiles => b.toggle_menu(s, .Profiles)
         .OpenSettings => b.run(window, .OpenSettings)
         .EditAddress => b.open_bar(s)
+        .OpenControls => b.toggle_controls(s)
+        .CloseControls => b.close_controls(s)
+        .PickSite { sign } => if skin.choice_spot(b.view(window), sign) is .Some((x, y)) { b.screens[s].chrome.menu = .Some(OpenMenu { topic: .Site { sign }, x, y }) }
+        .Zoom { to } => b.zoom_page(s, to)
+        .UnfoldSite { origin } => b.unfold_site(s, origin)
+        .AskSiteAnswer { origin, kind } => b.ask_answer(s, origin, kind)
+        .TakeBackSite { origin } => b.take_back(s, origin)
+        .OpenSiteList => b.open_site_list(s)
+        .AskToClear => b.ask_to_clear(s, true)
+        .KeepSite => b.ask_to_clear(s, false)
+        .ClearSite => b.clear_site(s)
         .PickPin { id } | .PickTab { id } | .TakeTab { id } => {
             b.close_bar(s)
             // The keyboard waits for the button to go up: a window that loses it lets go of what it holds.
@@ -45,16 +56,31 @@ fn Browser.did(mut b: Browser, s: u64, act: skin.Act) {
         .Go { mods } => b.pick_home(s, .None, mods)
         .PickRecent { id } => b.pick_home(s, .Some(id), ui.Mods {})
         .PickMenu { id } => b.pick_menu(s, id)
+        .Answer { n, reply } => b.reply(s, n, reply)
+        .KeyStrip { n, to } => b.key_strip(s, n, to)
         .PickSetting { id, value } => b.pick_value(window, id, value)
         .SlideSetting { id, to } => b.slide_setting(window, id, to)
         .LetSettingGo => b.save_settings()
         .StepSetting { id, key } => b.step_setting(window, id, key)
         .PressSetting { id } => b.press_setting(window, id)
         .CloseMenu => b.close_menu(s)
-        .PickSection { section } => b.show_section(s, section)
+        .PickSection { section } => {
+            b.drop_setting_search(s)
+            b.show_section(s, section)
+        }
         .ScrollSettings { by } => b.scroll_settings(s, by)
         .ShowSetting { top, foot } => b.show_setting(s, top, foot)
-        .ToSections => b.screens[s].chrome.settings_scroll = 0.0
+        .ToSections => {
+            b.screens[s].chrome.settings_scroll = 0.0
+            b.screens[s].chrome.search.to = if b.screens[s].chrome.search.finds() { .Field } else { .Section }
+        }
+        .EditSettingSearch { edit } => b.edit_setting_search(s, edit.change)
+        .EnterSettingSearch { on } => b.enter_setting_search(s, on)
+        .ClearSettingSearch => b.clear_setting_search(s)
+        .ToFirstFound => b.to_first_found(s)
+        .OpenFound { section } => b.open_found(s, section)
+        .ScrollSections { by } => b.screens[s].chrome.search.list_scroll += by
+        .ShowSection { top, foot } => b.show_section_row(s, top, foot)
         .AtEdge { on } => b.at_edge(s, on)
         .EnterPane { id } => b.enter_header(s, TabId { n: id })
         .AskPaneMenu { id, x, y } => b.open_menu(s, .Pane { id: TabId { n: id } }, x, y)
@@ -72,14 +98,23 @@ fn Browser.did(mut b: Browser, s: u64, act: skin.Act) {
         .FindNext => b.step_find(s, true)
         .FindPrevious => b.step_find(s, false)
         .CloseFind => b.close_find(s)
+        .ToggleDownloads => b.run(window, .OpenDownloads)
+        .CloseDownloads => b.close_downloads(s)
+        .ClearDownloads => b.clear_downloads(s)
+        .ShowDownloadsFolder => if b.model.window(window) is .Some(w) { b.out.push(.ShowDownloadsFolder { profile: w.shows }) }
+        .ScrollDownloads { by } => b.screens[s].chrome.downloads_scroll += by
+        .PickDownload { id, act: what } => b.pick_download(s, DownloadId { n: id }, what)
         .MoveWindow => {
             // Blood forgets the first click when a page gets the keyboard in between, so a second one is counted here.
             let again = b.screens[s].chrome.bar_pressed is .Some(at) && b.clock - at < DOUBLE_CLICK_MS
             b.screens[s].chrome.bar_pressed = if again { .None } else { .Some(b.clock) }
             b.screens[s].chrome.pressed = !again
+            if !again { b.grip_window(s) }
             b.out.push(if again { .Maximize { window } } else { .MoveWindow { window } })
         }
         .LetGo => b.screens[s].chrome.pressed = false
+        .PressPool { x, y } => b.press_pool(s, x, y)
+        .LetPoolGo => b.let_pool_go(s)
         .Minimize => b.out.push(.Minimize { window })
         .Maximize => b.out.push(.Maximize { window })
         .CloseWindow => b.close_window(window)
@@ -97,11 +132,15 @@ priv const DOUBLE_CLICK_MS: u64 = 400
 /// Whether the keyboard goes back to the page after this. A press on a control took it away.
 fn returns_keyboard(act: skin.Act) -> bool {
     match act {
-        .TakeTab { .. } | .MoveWindow | .Scroll { .. } | .Type { .. } | .EditHome | .AtEdge { .. } | .DragTab { .. } | .EditCommand { .. } | .EditFind { .. } | .CommandKey { .. } | .Key { .. } | .Settle => false
+        .TakeTab { .. } | .MoveWindow | .Scroll { .. } | .Type { .. } | .EditHome | .AtEdge { .. } | .DragTab { .. } | .EditCommand { .. } | .EditFind { .. } | .ScrollDownloads { .. } | .CommandKey { .. } | .Key { .. } | .Settle => false
         // The slider keeps the scene's keyboard while it is held or worked with keys.
-        .SlideSetting { .. } | .StepSetting { .. } | .TakeSplit | .DragSplit { .. } => false
+        .SlideSetting { .. } | .StepSetting { .. } | .KeyStrip { .. } | .TakeSplit | .DragSplit { .. } => false
         // So does the settings page.
         .PickSetting { .. } | .PressSetting { .. } | .PickSection { .. } | .ScrollSettings { .. } | .ShowSetting { .. } => false
+        // The keyboard stays where it is.
+        .PressPool { .. } | .LetPoolGo => false
+        .EditSettingSearch { .. } | .EnterSettingSearch { .. } | .ClearSettingSearch | .ToFirstFound | .OpenFound { .. } | .ScrollSections { .. } | .ShowSection { .. } => false
+        .UnfoldSite { .. } | .AskSiteAnswer { .. } | .TakeBackSite { .. } => false
         _ => true
     }
 }
@@ -110,7 +149,7 @@ fn Browser.run(mut b: Browser, window: WindowId, command: Command) {
     let .Some(s) = b.screen(window) else { return }
     if !command.keeps_fill() { b.leave_fill(s); b.arrange() }
     let bar_was_open = b.screens[s].chrome.bar.open && b.screens[s].chrome.bar.asks.is_none()
-    if command != .ToggleSidebar && command != .OpenProfileMenu { b.close_panels(s) }
+    if command != .ToggleSidebar && command != .OpenProfileMenu && command != .OpenDownloads { b.close_panels(s) }
     let now = b.tick()
     let selected = b.model.selected(window)
     match command {
@@ -163,13 +202,14 @@ fn Browser.run(mut b: Browser, window: WindowId, command: Command) {
         .Reload => b.reload(window, false)
         .ForceReload => b.reload(window, true)
         .Stop => if b.shown_page(window) is .Some(page) { b.out.push(.Stop { page }) }
-        .FindInPage => b.open_find(s)
+        .FindInPage => if b.on_settings(s).is_some() { b.open_setting_search(s) } else { b.open_find(s) }
         .FindNext => b.step_find(s, true)
         .FindPrevious => b.step_find(s, false)
         .OpenCommandBar => if !bar_was_open { b.open_bar(s) }
+        .OpenDownloads => if b.screens[s].chrome.downloads.is_some() { b.close_downloads(s) } else { b.open_downloads(s, true) }
         .ToggleSidebar => b.show_side(s, !b.screens[s].chrome.side_shown)
         .ToggleFullScreen => b.toggle_full(s)
-        .Quit => b.out.push(.Quit)
+        .Quit => b.quit()
     }
 }
 

@@ -1,0 +1,44 @@
+/// Ending the app while files are coming in. They would stop, so the person has to ask twice.
+namespace app
+
+/// How many downloads would stop, in every profile. One that waits to be kept or discarded does not count, as in the engine.
+pub fn Browser.downloads_coming(b: Browser) -> u64 {
+    let n: u64 = 0
+    for d in b.downloads { if d.is_coming() { n += 1 } }
+    n
+}
+
+/// The person ends the app.
+fn Browser.quit(mut b: Browser) { if b.may_end() { b.end_app() } }
+
+fn Browser.end_app(mut b: Browser) {
+    // The engine on Linux would wait for an answer to a question of its own, which nobody sees.
+    for d in b.downloads { if d.is_coming() { b.out.push(.CommandDownload { profile: d.profile, key: d.item.key.clone(), command: .Cancel }) } }
+    b.out.push(.Quit)
+}
+
+/// The engine asks whether the app may end although files are coming in, on macOS and also when the system ends the app.
+fn Browser.closing_asked(mut b: Browser, request: u64) {
+    let leave = b.may_end()
+    b.out.push(.AnswerClosing { request, leave })
+}
+
+/// The first time it only says what would stop. Asked again while that can still be read, the app ends.
+priv fn Browser.may_end(mut b: Browser) -> bool {
+    if b.downloads_coming() == 0 || b.leaves_surely || b.warned > b.clock { b.leaves_surely = true; return true }
+    b.warned = b.clock + skin.NOTICE_MS
+    let window = b.focus ?? if b.model.windows.is_empty() { return true } else { b.model.windows[0].id }
+    b.say(window, "Still downloading. Quit again to stop.")
+    false
+}
+
+/// The last tab takes its window with it, and the app. While files come in it leaves a new tab page instead. Call it just
+/// before the tab goes. True when the tab must not go: a new tab page can not be left behind by itself.
+fn Browser.stay_for_downloads(mut b: Browser, id: TabId) -> bool {
+    let .Some(s) = b.model.spot(id) else { return false }
+    if b.leaves_surely || b.downloads_coming() == 0 || b.model.windows.len() != 1 { return false }
+    if !b.model.is_last_open(s) || b.model.other_profile(s).is_some() { return false }
+    if b.model.at(s).is_new_tab_page() { return !b.may_end() }
+    b.open_new_tab(b.model.windows[0].id)
+    false
+}

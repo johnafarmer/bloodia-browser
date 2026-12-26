@@ -59,6 +59,9 @@ fn closes_outside(mut v: ui.View<Act>, at: ui.Rect, act: Act) {
     }
 }
 
+/// The row `id` of the open menu, for the app to give the keyboard to.
+pub fn menu_entry(id: u64) -> ui.Id { ui.key("window").child("menu").child("in").child("panel").child("in").child("entry-$id").child("in").child("hit") }
+
 priv fn menu_row(mut v: ui.View<Act>, id: u64, label: str, keys: str, enabled: bool, checked: bool, active: bool, at: ui.Rect, look: Look) {
     let p = look.p
     let key = "entry-$id"
@@ -66,7 +69,12 @@ priv fn menu_row(mut v: ui.View<Act>, id: u64, label: str, keys: str, enabled: b
     let under = if over { p.pressed } else { p.overlay }
     let st = v.style(ui.Style { radius: 3.0, bg: .Some(under) })
     place(mut v, key, at, st) { mut v =>
-        if enabled { hit(mut v, label, at.w, at.h, look, false, .PickMenu { id }) }
+        if enabled {
+            press(mut v, label, at.w, at.h, look, false, .PickMenu { id })
+            only_anew(mut v)
+            // The row the arrows are on is filled already.
+            if !active { ring(mut v, at.w, at.h) }
+        }
         if checked { icon(mut v, "check", icons.CHECK, ui.Rect.new(9.0, 9.0, 14.0, 14.0), p.second) }
         let right = at.w - 10.0
         if !keys.is_empty() {

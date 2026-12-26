@@ -61,8 +61,8 @@ struct App {
     save_at: Option<u64> = .None
     windows: Vec<Win> = []
     pages: Vec<Page> = []
-    /// The engine's names of the profiles whose downloads it reports.
-    watched: Vec<str> = []
+    /// The profiles a page was asked for in, whose downloads the engine reports.
+    profiles: Vec<app.ProfileId> = []
     /// What `browser` asked for and the engine has not been told yet.
     ops: Vec<app.EngineOp> = []
     /// Whether `ops` are being carried out further down the stack.
@@ -78,6 +78,8 @@ struct App {
     framing: bool = false
     /// When that frame is due, on the window host's clock.
     frame_at: u64 = 0
+    /// Until when the blood behind a page leaves the time to input, after a slow frame.
+    rest_until: u64 = 0
     /// Whether the engine reports focus and drawing of pages, on Wayland.
     watching: bool = false
     /// Counts placements, so that the engine can say which one it drew.
@@ -115,6 +117,7 @@ fn open_app(address: u64) -> u64 needs { Live, std.sys.Env, std.sys.Random } fai
     let browser = app.Browser.new(move model)
     browser.set_clock(now_ms())
     browser.tints_page = display != 0
+    browser.knows_place = display == 0
     browser.random = random()
     let root = data_folder()
     if root is .Some(r) {
@@ -268,16 +271,19 @@ fn turn(handle: u64) needs { Live } {
         for window in window_ids(handle) {
             if read_inputs(handle, window) { more = true; continue }
             finish_wait(handle, window, false)
+            follow_move(handle, window)
             if resume_x11(handle, window) { more = true }
             check_frame(handle, window)
         }
     }
-    let again = false
+    let animates = false
+    let flows: Option<u64> = .None
     let drew = false
     let began = ui.WindowHost.now_ns()
     for window in window_ids(handle) {
         let drawn = draw_window(handle, window)
-        if drawn is .Animates { again = true }
+        if drawn is .Animates { animates = true }
+        if drawn is .Flows { due } { flows = .Some(std.num.min(due, flows ?? due)) }
         if !(drawn is .Idle) { drew = true }
         // Bloodia now paints where the page was, so the page can go. On X11 the next page is above it.
         retire(handle, window, is_x11(handle))
@@ -285,15 +291,18 @@ fn turn(handle: u64) needs { Live } {
     set_alarm(handle)
     if !is_x11(handle) { schedule_repeat(handle) }
     save_due(handle)
-    if again {
+    if animates || flows.is_some() {
         // No input is read during a frame. Without a graphics card that is long, so movement then rests as long.
         let now = ui.WindowHost.now_ns()
-        let rest = std.num.max(FRAME_US * 1000, now - began)
-        let posted = std.hot.with_box_mut<App, bool>(handle) { mut a =>
-            a.frame_at = now + rest
-            std.mem.replace(mut a.framing, true)
+        let took = now - began
+        let rest = std.num.max(FRAME_US * 1000, took)
+        let (posted, left) = std.hot.with_box_mut<App, (bool, u64)>(handle) { mut a =>
+            a.rest_until = std.num.max(a.rest_until, now + took)
+            // Blood says itself when it is due, counted from the start of its last frame.
+            a.frame_at = if !animates && flows is .Some(due) { std.num.max(due, a.rest_until) } else { now + rest }
+            (std.mem.replace(mut a.framing, true), a.frame_at - std.num.min(now, a.frame_at))
         }
-        if !posted { post_frame(handle, rest) }
+        if !posted { post_frame(handle, left) }
     } else if drew { let _ = table_of(handle).post_task(AFTER_PRESENT_US, Callbacks.turn(), handle) }
 }
 

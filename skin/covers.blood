@@ -4,20 +4,31 @@ namespace skin
 /// How wide the sidebar is as far as the page is concerned: a sidebar that is out for a moment moves nothing.
 fn WindowView.page_side(win: WindowView) -> f32 { if win.side_shown { win.side } else { 0.0 } }
 
-/// Where the page goes in a window `w` by `h`.
+/// Where the page goes in a window `w` by `h`: below its question, if it has one.
 pub fn page_box(win: WindowView, w: f32, h: f32) -> ui.Rect {
-    if win.filled { ui.Rect.new(0.0, 0.0, w, h) } else { page_area(win.frame, w, h, win.page_side()) }
+    if win.filled { return ui.Rect.new(0.0, 0.0, w, h) }
+    strip_and_page(page_area(win.frame, w, h, win.page_side()), win.strip.is_some() && win.body is .Page).1
 }
 
 /// Where the page goes that the person is in: one half of a pair, or the only page.
 pub fn used_box(win: WindowView, w: f32, h: f32) -> ui.Rect { win.used_box(w, h) }
 
 fn WindowView.used_box(win: WindowView, w: f32, h: f32) -> ui.Rect {
-    let page = page_box(win, w, h)
-    let .Pair(pair) = win.body else { return page }
-    if win.filled { return page }
-    let at = split_shape(page, pair.share)
-    if pair.on_right { at.right } else { at.left }
+    let .Pair(pair) = win.body else { return page_box(win, w, h) }
+    if win.filled { return page_box(win, w, h) }
+    let asks = win.strip is .Some(q) && q.on_right == pair.on_right
+    strip_and_page(win.pane_box(pair, pair.on_right, w, h), asks).1
+}
+
+/// The whole place of the page that asks, with the strip at its top.
+fn WindowView.asking_box(win: WindowView, w: f32, h: f32) -> ui.Rect {
+    let on_right = if win.strip is .Some(q) { q.on_right } else { false }
+    if win.body is .Pair(pair) { win.pane_box(pair, on_right, w, h) } else { page_area(win.frame, w, h, win.page_side()) }
+}
+
+priv fn WindowView.pane_box(win: WindowView, pair: PairView, right: bool, w: f32, h: f32) -> ui.Rect {
+    let at = split_shape(page_area(win.frame, w, h, win.page_side()), pair.share)
+    if right { at.right } else { at.left }
 }
 
 /// Whether a web page, or two, may be showing under the window.
@@ -34,12 +45,13 @@ pub fn covers(win: WindowView, w: f32, h: f32) -> Vec<ui.Rect> {
     if win.command is .Some(c) && !c.closing { list.push(if win.tints_page { page } else { matted(command_box(win, w, h)) }) }
     if win.find.is_some() { list.push(find_box(win.used_box(w, h))) }
     if !win.notice.is_empty() { list.push(notice_box(page)) }
-    if win.menu is .Some(m) {
-        let at = menu_box(m, w, h)
-        if at.right() > page.x && at.bottom() > page.y { list.push(at) }
-    }
+    if win.controls is .Some(c) { list.push(controls_box(win, c, w, h)) }
+    if win.menu is .Some(m) { over_page(mut list, menu_box(m, w, h), page) }
+    if win.downloads is .Some(d) { over_page(mut list, downloads_box(win.frame, w, h, win.side, d), page) }
     list
 }
+
+priv fn over_page(mut list: Vec<ui.Rect>, at: ui.Rect, page: ui.Rect) { if at.right() > page.x && at.bottom() > page.y { list.push(at) } }
 
 /// The sidebar out over the page, its edge line included.
 pub fn peek_box(frame: Frame, side: f32, h: f32) -> ui.Rect {

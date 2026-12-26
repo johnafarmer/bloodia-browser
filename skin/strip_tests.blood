@@ -1,0 +1,81 @@
+namespace skin
+
+priv fn asking(ready: bool) -> Desk {
+    let d = desk(.Mac, .Page)
+    d.win.strip = .Some(StripView { n: 7, host: "a.test", wish: "wants to use your camera", ready })
+    d
+}
+
+test "the page starts below the strip and nothing of it is left under it" {
+    for (w, h) in [(1000.0f32, 700.0f32), (760.0f32, 700.0f32), (480.0f32, 600.0f32), (300.0f32, 100.0f32)] {
+        let win = asking(true).win
+        let area = page_area(win.frame, w, h, win.side)
+        let (strip, page) = strip_and_page(area, true)
+        assert strip.y == area.y && strip.bottom() == page.y && page.bottom() == area.bottom() && strip.w == area.w
+        assert page_box(win, w, h) == page
+    }
+    let bare = desk(.Mac, .Page).win
+    assert page_box(bare, 1000.0, 700.0) == page_area(.Mac, 1000.0, 700.0, bare.side)
+}
+
+test "a press before the strip is ready is no answer, even when it is let go after" {
+    let d = asking(false)
+    let w = open(d)
+    // Over "Allow", at the right end of the strip.
+    for x in [955.0f32, 860.0f32, 760.0f32] { click(mut w, mut d, x, 32.0) }
+    assert d.did.is_empty()
+    w.input_with(mut d, .Move { x: 955.0, y: 32.0 }, paint_desk, on_desk)
+    w.input_with(mut d, .Down { x: 955.0, y: 32.0 }, paint_desk, on_desk)
+    d.win.strip = .Some(StripView { n: 7, host: "a.test", wish: "wants to use your camera" })
+    w.invalidate()
+    step(mut w, d)
+    w.input_with(mut d, .Up { x: 955.0, y: 32.0 }, paint_desk, on_desk)
+    assert d.did.is_empty()
+}
+
+test "each button names its question and its answer" {
+    let d = asking(true)
+    let w = open(d)
+    click(mut w, mut d, 955.0, 32.0)
+    click(mut w, mut d, 860.0, 32.0)
+    click(mut w, mut d, 500.0, 32.0)
+    assert d.did == [Act.Answer { n: 7, reply: .Allow }, Act.Answer { n: 7, reply: .Refuse }]
+}
+
+test "Escape is Not now, Enter is Don't allow, and neither works early" {
+    for ready in [true, false] {
+        let d = asking(ready)
+        let w = open(d)
+        w.input_with(mut d, .Focus { id: strip_button(.Refuse) }, paint_desk, on_desk)
+        step(mut w, d)
+        w.input_with(mut d, .Key { key: .Enter }, paint_desk, on_desk)
+        w.input_with(mut d, .Key { key: .Escape }, paint_desk, on_desk)
+        if ready { assert d.did == [Act.Answer { n: 7, reply: .Refuse }, Act.Answer { n: 7, reply: .NotNow }] } else { assert d.did.is_empty() }
+    }
+}
+
+test "what does not fit the strip can not be allowed" {
+    let d = asking(true)
+    d.win.strip = .Some(StripView { n: 7, host: "a.test", wish: "wants to use your camera, your microphone, your files, all your keys, your pointer, devices on your network, what you copied and more of your disk" })
+    let w = open(d)
+    click(mut w, mut d, 955.0, 32.0)
+    click(mut w, mut d, 860.0, 32.0)
+    assert d.did == [Act.Answer { n: 7, reply: .Refuse }]
+}
+
+test "before the first Tab no key but Escape does anything, and after it each does what it should" {
+    let d = asking(true)
+    d.win.strip = .Some(StripView { n: 7, host: "a.test", wish: "wants to use your camera", keyed: false })
+    let w = open(d)
+    w.input_with(mut d, .Focus { id: strip_button(.Refuse) }, paint_desk, on_desk)
+    step(mut w, d)
+    for key in [ui.KeyIn.Enter, .Space, .Right, .Left, .Up, .Down, .Tab, .Escape] { w.input_with(mut d, .Key { key }, paint_desk, on_desk) }
+    assert d.did == [Act.KeyStrip { n: 7, to: .Refuse }, Act.Answer { n: 7, reply: .NotNow }]
+}
+
+test "a key that repeats does nothing on any button, whatever it is" {
+    for here in [Reply.NotNow, .Refuse, .Allow] { for keyed in [false, true] { for key in [ui.KeyIn.Enter, .Space, .Right, .Left, .Tab, .Escape] {
+        let e = ui.InputEvent { kind: .Key { key, repeat: true }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 1.0, 1.0), mods: ui.Mods {}, time_ns: 0 }
+        assert strip_key(e, StripKeys { n: 7, keyed, allows: true }, here) is .Take
+    } } }
+}

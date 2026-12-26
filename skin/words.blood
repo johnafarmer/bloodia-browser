@@ -10,6 +10,24 @@ pub fn one_line(text: str) -> str { clean(text, MOST_CHARS) }
 /// The same for text a person pastes, up to the longest address worth opening.
 pub fn pasted_line(text: str) -> str { clean(text, 8192) }
 
+/// A name that must not pass for another, like a folder's: each sign `clean` would drop or fold shows as `\u{fffd}`. Only a
+/// single space between two other signs stays one, so `one_line` changes nothing more when it is drawn.
+pub fn exact_line(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let spaced = true
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        let next = at + c.len
+        let space = c.c == 0x20
+        let lost = if space { spaced || next == text.len() } else { is_blank(c.c) || is_hidden(c.c) }
+        out.push_str(if lost { "\u{fffd}" } else { text[at..next] })
+        spaced = space
+        at = next
+    }
+    out.to_str() ?? ""
+}
+
 priv fn clean(text: str, most: u64) -> str {
     let out = std.bytes.Bytes.new()
     let blank = false

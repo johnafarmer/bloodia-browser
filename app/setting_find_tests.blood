@@ -1,0 +1,40 @@
+/// Words find the settings and sections a person would look for, and nothing that is not on the page.
+namespace app
+
+priv fn found(text: str) -> str { ids(Settings.new(), text) }
+
+priv fn ids(s: Settings, text: str) -> str {
+    std.text.join([if f.id.is_empty() { f.section.sign().name.clone() } else { f.id.clone() } for f in s.find(text, DEFAULT_PROFILE)], " ")
+}
+
+test "a setting is found by its name, its note, its options and its other words" {
+    for (text, id) in [("theme", "theme"), ("mark usual", "blood"), ("duckduckgo", "engine"), ("kagi.com", "engine"), ("bone paper", "theme"), ("startup", "start"), ("save", "downloads"), ("night", "theme")] {
+        assert found(text).split(" ").contains(id)
+    }
+}
+
+test "each word begins a word there, in any order and in any case" {
+    assert found("DARK th") == "theme" && found("dark mo") == "theme" && found("MO dark") == "theme" && found("  Near-black ") == "theme"
+    assert found("ark") == "" && found("theme google") == ""
+    assert found("") == "" && found(" .-") == ""
+}
+
+test "a section's name helps to find its settings, and never brings in all of them" {
+    assert found("search google") == "engine" && found("appearance light") == "theme"
+    assert found("appearance") == "Appearance" && found("general") == "General"
+}
+
+test "a section comes before its settings, in the order of the page" {
+    assert found("search") == "Search engine" && found("appear") == "Appearance"
+    assert found("s") == "start downloads Appearance theme new-tab blood Search engine Privacy and sites"
+}
+
+test "what the page does not show is not found" {
+    let other: System = if System.current() == .Mac { .Linux } else { .Mac }
+    let theirs = Switch { about: About { id: "theirs", section: .Search, name: "Shiny", system: .Some(other) }, usual: true }
+    let leans = Switch { about: About { id: "leans", section: .Appearance, name: "Shiny", only: .Some(Only { id: "theme", is: "light" }) }, usual: true }
+    let s = Settings.with([THEME.plain(), leans.plain(), theirs.plain()])
+    assert ids(s, "shiny") == "" && ids(s, "search") == ""
+    s.put("theme", "light", ALL_PROFILES)
+    assert ids(s, "shiny") == "leans"
+}

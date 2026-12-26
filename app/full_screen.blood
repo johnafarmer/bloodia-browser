@@ -33,7 +33,8 @@ fn Browser.page_fills(mut b: Browser, page: PageId, on: bool) {
         if b.screens[s].chrome.full.page == .Some(page) { b.end_fill(s) }
         return
     }
-    if b.screens[s].shown != .Some(page) || b.pages[p].closing { b.out.push(.LeaveFullScreen { page }); return }
+    // Nor may it hide a question that it has just asked, or the page beside it.
+    if b.screens[s].shown != .Some(page) || b.pages[p].closing || b.ask_of(page).is_some() || !b.screens[s].chrome.strip.ask.is_empty() { b.out.push(.LeaveFullScreen { page }); return }
     let held = b.holds_keyboard(s)
     b.close_panels(s)
     b.screens[s].chrome.finding = false
@@ -67,6 +68,8 @@ fn Browser.check_fill(mut b: Browser, s: u64) {
 /// The system put the window over the whole screen, or took it back.
 fn Browser.window_fills(mut b: Browser, s: u64, on: bool) {
     b.screens[s].chrome.full.on = on
+    // The strip has just moved, so a press may be meant for what was there.
+    b.hold_strip(s)
     if on == b.screens[s].chrome.full.want { b.screens[s].chrome.full.waits = false; return }
     if b.screens[s].chrome.full.waits { return }
     // The person did it, with the desktop's own means.

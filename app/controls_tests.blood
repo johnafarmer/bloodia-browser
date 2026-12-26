@@ -1,0 +1,165 @@
+namespace app
+
+priv fn Browser.do_it(mut b: Browser, move act: skin.Act) -> str { brief(b.on(.Message { window: b.window(0), msg: .Did { act: move act } })) }
+
+priv fn Browser.replies(mut b: Browser, inside: str) {
+    let _ = b.on(.SitesReplied { profile: DEFAULT_PROFILE, call: .Read { origin: "https://1.test" }, reply: "{\"settings\":{$inside}}" })
+}
+
+/// A browser at https://1.test/ with site controls open and answered.
+priv fn open_controls() -> Browser {
+    let b = browsing(1)
+    let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "https://1.test/", failed: false } })
+    let _ = b.do_it(.OpenControls)
+    b.replies("\"camera\":{\"isDefault\":true,\"value\":\"ask\"},\"notifications\":{\"isDefault\":false,\"value\":\"block\"},\"sound\":{\"isDefault\":true,\"value\":\"allow\"}")
+    b
+}
+
+priv fn Browser.panel(b: Browser) -> Option<skin.ControlsView> { b.view(b.window(0)).controls }
+
+test "the icon opens the panel, asks for the site's answers, and closes it again" {
+    let b = browsing(1)
+    let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "https://1.test/", failed: false } })
+    let ops = b.do_it(.OpenControls)
+    assert ops.contains("sites ac_site_settings_get") && ops.contains("cover 1") && ops.contains("focus-window")
+    assert b.panel() is .Some(p) && p.host == "1.test" && p.rows[0].says.is_empty()
+    assert b.do_it(.OpenControls).contains("focus ${b.page_at(0).n}")
+    assert b.panel().is_none()
+}
+
+test "rows say what holds, and which answers the person gave" {
+    let b = open_controls()
+    let Option.Some(p) = b.panel() else { assert false; return }
+    assert [(r.name.clone(), r.says.clone(), r.yours) for r in p.rows] == [("Camera", "Ask", false), ("Notifications", "Blocked", true), ("Sound", "Allowed", false)]
+}
+
+test "a picked answer is saved, and the usual one is taken back instead" {
+    let b = open_controls()
+    let profile = DEFAULT_PROFILE
+    let _ = b.do_it(.PickSite { sign: .Camera })
+    assert b.view(b.window(0)).menu is .Some(m) && m.items.len() == 3 && b.panel().is_some()
+    let ops = b.on(.Message { window: b.window(0), msg: .Did { act: .PickMenu { id: 2 } } })
+    assert ops.contains(.CallSites { profile, call: .Answer { origin: "https://1.test", kind: "camera", setting: .Some(.Block) } })
+    assert b.panel().is_some()
+    let _ = b.do_it(.PickSite { sign: .Notifications })
+    let back = b.on(.Message { window: b.window(0), msg: .Did { act: .PickMenu { id: 0 } } })
+    assert back.contains(.CallSites { profile, call: .Answer { origin: "https://1.test", kind: "notifications", setting: .None } })
+}
+
+test "nothing is cleared without the second press" {
+    let b = open_controls()
+    assert !b.do_it(.ClearSite).contains("sites")
+    let _ = b.do_it(.AskToClear)
+    let _ = b.do_it(.KeepSite)
+    assert !b.do_it(.ClearSite).contains("sites") && b.panel().is_some()
+    let _ = b.do_it(.AskToClear)
+    assert b.panel() is .Some(p) && p.clearing
+    assert b.do_it(.ClearSite).contains("sites ac_site_data_clear")
+    assert b.panel().is_none()
+}
+
+test "the panel goes when its page goes to another site or out of sight, and stays on the same site" {
+    let page = open_controls().page_at(0)
+    let stays = open_controls()
+    let _ = stays.on(.PageChanged { page, change: .Committed { url: "https://1.test/more", failed: false } })
+    assert stays.panel().is_some()
+    let left = open_controls()
+    let _ = left.on(.PageChanged { page, change: .Committed { url: "https://2.test/", failed: false } })
+    assert left.panel().is_none() && left.site.is_none()
+    let away = open_controls()
+    let _ = away.do_it(.NewTab)
+    assert away.panel().is_none()
+    let escaped = open_controls()
+    assert escaped.on(.KeyPressed { window: escaped.window(0), chord: Chord { key: "Escape" } }).contains(.FocusPage { window: escaped.window(0), page })
+    assert escaped.panel().is_none()
+}
+
+test "zoom goes by the engine's steps and stops at the ends" {
+    let b = open_controls()
+    let page = b.page_at(0)
+    assert b.do_it(.Zoom { to: .In }).contains("zoom ${page.n} 110")
+    assert !b.do_it(.Zoom { to: .Usual }).contains("zoom")
+    for (now, to, says) in [(110u16, skin.ZoomTo.Usual, "100"), (110u16, .Out, "100"), (105u16, .In, "110"), (500u16, .In, ""), (25u16, .Out, "")] {
+        let _ = b.on(.PageChanged { page, change: .Zoomed { percent: now } })
+        let ops = b.do_it(.Zoom { to })
+        assert if says.is_empty() { !ops.contains("zoom") } else { ops.contains("zoom ${page.n} $says") }
+    }
+}
+
+test "a certificate the engine does not trust takes the lock away" {
+    let b = open_controls()
+    let page = b.page_at(0)
+    let _ = b.on(.PageChanged { page, change: .Linked { link: .Secure { issuer: "Test CA" }, url: "https://1.test/" } })
+    assert b.view(b.window(0)).sidebar.safety == .Secure
+    assert b.panel() is .Some(p) && p.connection == .Secure { issuer: "Test CA" }
+    for link in [Link.BadCertificate, .Mixed] {
+        let _ = b.on(.PageChanged { page, change: .Linked { link: link.clone(), url: "https://1.test/" } })
+        assert b.view(b.window(0)).sidebar.safety == .Open
+    }
+    // Nor does the panel say of this site what is true of the next.
+    let _ = b.on(.PageChanged { page, change: .Linked { link: .Secure { issuer: "Test CA" }, url: "https://2.test/" } })
+    assert b.panel() is .Some(p) && p.host == "1.test" && p.connection == .Unknown
+}
+
+test "the person hears whether the data went" {
+    let b = open_controls()
+    let call = SiteCall.Clear { origin: "https://1.test" }
+    for (reply, says) in [("{\"cookies\":3,\"storage\":true}", "Cleared"), ("{\"cookies\":3,\"storage\":false}", "Could not"), ("{\"cookies\":false,\"storage\":false}", "Could not"), ("{\"error\":\"x\"}", "Could not"), ("", "Could not")] {
+        let _ = b.on(.SitesReplied { profile: DEFAULT_PROFILE, call: call.clone(), reply: reply.clone() })
+        assert b.view(b.window(0)).notice.starts_with(says)
+    }
+}
+
+test "in split view the panel is about the half the person is in, and goes when they go to the other" {
+    let b = browsing_split()
+    let w = b.window(0)
+    let (left, right) = (b.page_at(1), b.page_at(2))
+    for (page, url) in [(left, "https://left.test/"), (right, "https://right.test/")] { let _ = b.on(.PageChanged { page, change: .Committed { url: url.clone(), failed: false } }) }
+    let _ = b.act_on(.OpenControls)
+    assert b.view(w).controls is .Some(c) && c.host == "right.test"
+    let _ = b.do(.NextPane)
+    assert b.view(w).controls.is_none()
+    let _ = b.act_on(.OpenControls)
+    assert b.view(w).controls is .Some(c) && c.host == "left.test"
+}
+
+test "Escape on the panel closes it and answers no question under it" {
+    let b = browsing(1)
+    let (w, page) = (b.window(0), b.page_at(0))
+    b.set_clock(1000)
+    let _ = b.on(.PageChanged { page, change: .Committed { url: "https://1.test/", failed: false } })
+    let _ = b.on(.Asked { ask: wants("p1", page, ["camera"]) })
+    b.set_clock(2000)
+    let _ = b.on(.Tick)
+    let _ = b.act_on(.OpenControls)
+    assert b.view(w).strip.is_some() && b.hold(0) is .Controls { .. }
+    let _ = b.on(.KeyPressed { window: w, chord: Chord { key: "Escape" } })
+    assert b.view(w).controls.is_none() && b.asks.len() == 1 && b.hold(0) is .Strip { .. }
+}
+
+test "keys from a game in the page change nothing on the panel that the pointer has opened" {
+    let d = Desk.new(1)
+    let page = d.browser.page_at(0)
+    let _ = d.event(.PageChanged { page, change: .Committed { url: "https://1.test/", failed: false } })
+    let _ = d.browser.act_on(.OpenControls)
+    d.draw()
+    for key in [0xF703i32, 0xF701, 32, 13] {
+        d.holds(key)
+        d.taps([key])
+    }
+    assert d.browser.view(d.at).controls.is_some() && d.browser.view(d.at).menu.is_none()
+    assert [op.clone() for op in d.browser.take_ops() if op is .CallSites { call: .Answer { .. }, .. }].is_empty()
+}
+
+test "the panel and the downloads list are never open together" {
+    let b = browsing(1)
+    let _ = b.on(.WindowFocused { window: b.window(0) })
+    let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "https://1.test/", failed: false } })
+    let _ = b.do_it(.OpenControls)
+    let _ = b.on(.DownloadChanged { profile: DEFAULT_PROFILE, item: DownloadItem { risky: true, ..coming("a") } })
+    assert b.panel().is_some() && !b.lists()
+    let _ = b.do_it(.ToggleDownloads)
+    assert b.panel().is_none() && b.lists()
+    let _ = b.do_it(.OpenControls)
+    assert b.panel().is_some() && !b.lists()
+}

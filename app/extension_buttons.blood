@@ -1,0 +1,185 @@
+/// The extensions' buttons for the pages on the screen, and the popup or side panel that one opens. A button's title, badge
+/// and picture can differ from page to page, so the engine is asked about a page: when it comes up, and when the engine says
+/// that a button is not as it was. Bloodia never asks by the clock.
+namespace app
+
+/// An extension's button as it is for one page.
+@derive(Eq, Show)
+pub struct ExtensionButton {
+    pub id: str
+    pub title: str = ""
+    pub badge: str = ""
+    /// The page it opens, or "".
+    pub popup: str = ""
+    /// The extension has a use for this page. A press does nothing otherwise.
+    pub on: bool = true
+    /// The PNG the extension drew for it, or nothing. Then `Extension.button_icon` or `Extension.icon` is its picture.
+    pub icon: Vec<u8> = []
+}
+
+/// The buttons of a page that some window shows.
+struct ButtonRow {
+    page: PageId
+    profile: ProfileId
+    buttons: Vec<ExtensionButton> = []
+    asking: bool = false
+    due: Option<u64> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct ViewId { pub n: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum ViewKind { Popup, Panel }
+
+/// A page of an extension's own that lies over a window's page, or beside it.
+@derive(Eq, Show)
+pub struct ExtensionView {
+    pub id: ViewId
+    pub window: WindowId
+    pub kind: ViewKind
+    pub extension: str
+    /// The page it was opened for. It goes when the window shows another.
+    pub page: PageId
+    /// How large it wants to be, once it has said so.
+    pub size: Option<(u32, u32)> = .None
+}
+
+/// The engine answers for this many at once.
+priv const MOST_BUTTONS: u64 = 64
+
+/// The buttons for the page the window shows, in the order of the pins and then of the engine's list.
+pub fn Browser.extension_buttons(b: Browser, window: WindowId) -> Vec<ExtensionButton> {
+    let .Some(page) = b.shown_page(window) else { return [] }
+    if b.button_row(page) is .Some(i) { b.ext.rows[i].buttons.clone() } else { [] }
+}
+
+pub fn Browser.extension_view(b: Browser, window: WindowId, kind: ViewKind) -> Option<ExtensionView> { b.ext.views.find { v => v.window == window && v.kind == kind } }
+
+priv fn Browser.button_row(b: Browser, page: PageId) -> Option<u64> { b.ext.rows.find_index { s => s.page == page } }
+
+/// Called after every event: buttons for the pages that are on the screen now, and none for the others.
+fn Browser.follow_pages(mut b: Browser) {
+    let shown: Vec<PageId> = []
+    for s in b.screens { for page in [s.shown, s.beside] { if page is .Some(p) { shown.push(p) } } }
+    b.ext.rows.retain { s => shown.contains(s.page) }
+    for page in shown {
+        if b.button_row(page).is_some() { continue }
+        let .Some(at) = b.model.spot_of_page(page) else { continue }
+        b.ext.rows.push(ButtonRow { page, profile: b.model.windows[at.w].lists[at.l].profile })
+        b.read_buttons(b.ext.rows.len() - 1)
+    }
+    for v in b.ext.views.clone() { if b.shown_page(v.window) != .Some(v.page) { b.close_view(v.id) } }
+}
+
+/// Asks for the buttons of every extension that is on and has one.
+priv fn Browser.read_buttons(mut b: Browser, i: u64) {
+    b.ext.rows[i].due = .None
+    let ids = b.with_buttons(b.ext.rows[i].profile)
+    if ids.is_empty() { b.ext.rows[i].buttons = []; return }
+    b.ext.rows[i].asking = true
+    b.out.push(.Extension { op: .ReadButtons { page: b.ext.rows[i].page, extensions: ids } })
+}
+
+priv fn Browser.with_buttons(b: Browser, profile: ProfileId) -> Vec<str> {
+    let these = b.extensions(profile)
+    these.retain { e => e.on && e.has_button }
+    let ids: Vec<str> = []
+    // The pins first: with more buttons than the engine takes, the others are the ones to miss.
+    let place: u64 = 0
+    while ids.len() < these.len() && place <= these.len() {
+        for e in these { if e.pinned == .Some(place) { ids.push(e.id.clone()) } }
+        place += 1
+    }
+    for e in these { if !ids.contains(e.id) { ids.push(e.id.clone()) } }
+    ids.truncate(MOST_BUTTONS)
+    ids
+}
+
+/// The profile's buttons may not be as they were. All that is told in a moment is asked for once.
+fn Browser.buttons_changed(mut b: Browser, profile: ProfileId) {
+    let (at, none) = (b.clock + GATHER_MS, b.with_buttons(profile).is_empty())
+    for s in mut b.ext.rows { if s.profile == profile && s.due.is_none() && !(none && s.buttons.is_empty()) { s.due = .Some(at) } }
+}
+
+fn Browser.buttons_told(mut b: Browser, page: PageId, buttons: Vec<ExtensionButton>) {
+    let .Some(i) = b.button_row(page) else { return }
+    b.ext.rows[i].asking = false
+    let order = b.with_buttons(b.ext.rows[i].profile)
+    let sorted: Vec<ExtensionButton> = []
+    for id in order { for x in buttons { if x.id == id { sorted.push(x.clone()) } } }
+    b.ext.rows[i].buttons = move sorted
+}
+
+fn Browser.buttons_due(b: Browser) -> Option<u64> {
+    let next: Option<u64> = .None
+    for s in b.ext.rows { if !s.asking && s.due is .Some(at) { next = .Some(std.num.min(at, next ?? at)) } }
+    next
+}
+
+fn Browser.ask_late_buttons(mut b: Browser) {
+    for i in 0..b.ext.rows.len() { if !b.ext.rows[i].asking && b.ext.rows[i].due is .Some(at) { if b.clock >= at { b.read_buttons(i) } } }
+}
+
+/// The person pressed the button in `window`. A second press puts away what the first one opened.
+fn Browser.press_extension(mut b: Browser, window: WindowId, profile: ProfileId, id: str) {
+    let .Some(page) = b.shown_page(window) else { return }
+    let .Some(i) = b.button_row(page) else { return }
+    if b.ext.rows[i].profile != profile || !b.ext.rows[i].buttons.any({ x => x.id == id && x.on }) { return }
+    if b.extension_view(window, .Popup) is .Some(v) {
+        b.close_view(v.id)
+        if v.extension == id { return }
+    }
+    b.out.push(.Extension { op: .Press { page, extension: id.clone() } })
+}
+
+/// What the press came to. The engine has told an extension without a popup by itself.
+fn Browser.extension_pressed(mut b: Browser, page: PageId, id: str, opens: Option<ViewKind>) {
+    let .Some(kind) = opens else { return }
+    let .Some(i) = b.button_row(page) else { return }
+    let .Some(s) = b.screens.find_index { s => s.shown == .Some(page) } else { return }
+    let window = b.screens[s].id
+    match kind {
+        .Popup => if b.ext.rows[i].buttons.find({ x => x.id == id }) is .Some(x) { if !x.popup.is_empty() { b.open_view(window, page, .Popup, id, x.popup) } }
+        .Panel => {
+            if b.extension_view(window, .Panel) is .Some(v) { if v.extension == id { return b.close_view(v.id) } }
+            b.out.push(.Extension { op: .FindPanel { page, extension: id.clone() } })
+        }
+    }
+}
+
+/// The engine named the side panel's page for this page of the web.
+fn Browser.panel_found(mut b: Browser, page: PageId, id: str, address: str) {
+    let .Some(s) = b.screens.find_index { s => s.shown == .Some(page) } else { return }
+    if is_page_of(address, id) { b.open_view(b.screens[s].id, page, .Panel, id, address) }
+}
+
+priv fn Browser.open_view(mut b: Browser, window: WindowId, page: PageId, kind: ViewKind, id: str, address: str) {
+    let .Some(i) = b.button_row(page) else { return }
+    if b.extension_view(window, kind) is .Some(old) { b.close_view(old.id) }
+    b.ext.last_view += 1
+    let view = ViewId { n: b.ext.last_view }
+    b.ext.views.push(ExtensionView { id: view, window, kind, extension: id.clone(), page })
+    b.out.push(.Extension { op: .OpenView { view, window, page, profile: b.ext.rows[i].profile, address: address.clone(), kind } })
+}
+
+fn Browser.close_view(mut b: Browser, view: ViewId) {
+    if !b.ext.views.any({ v => v.id == view }) { return }
+    b.ext.views.retain { v => v.id != view }
+    b.out.push(.Extension { op: .CloseView { view } })
+}
+
+/// Puts the window's popup away. A side panel stays.
+fn Browser.close_popup(mut b: Browser, window: WindowId) { if b.extension_view(window, .Popup) is .Some(v) { b.close_view(v.id) } }
+
+/// The least and the most that the engine lets a popup be.
+priv const LEAST_SIDE: u32 = 25
+priv const MOST_WIDTH: u32 = 800
+priv const MOST_HEIGHT: u32 = 600
+
+fn Browser.view_sized(mut b: Browser, view: ViewId, width: u32, height: u32) {
+    for v in mut b.ext.views { if v.id == view { v.size = .Some((std.num.clamp(width, LEAST_SIDE, MOST_WIDTH), std.num.clamp(height, LEAST_SIDE, MOST_HEIGHT))) } }
+}
+
+/// It closed itself, or never opened.
+fn Browser.view_closed(mut b: Browser, view: ViewId) { b.ext.views.retain { v => v.id != view } }

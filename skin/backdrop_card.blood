@@ -1,0 +1,92 @@
+/// The small picture of a backdrop, for whoever offers the choice: a part of the new tab page, drawn by what draws the page.
+/// It is cropped until its subject fills it, since the whole page this small would say nothing.
+namespace skin
+
+/// Fills `at` with `kind` as the page shows it: `blood` is the slider's amount and `dim` the picture's dimming. Without a
+/// picture in `art` that card is an empty frame. It is made for 229 by 148, and may be smaller.
+pub fn backdrop_card(mut v: ui.View<Act>, key: str, kind: Backdrop, at: ui.Rect, light: f32, art: Art, blood: u8, dim: u8) {
+    // A small copy of the person's picture stays sharp here.
+    let own = if art.picture_small.is_none() { art } else { Art { picture: art.picture_small, ..art } }
+    let look = Look { p: palette(light), art: own, light, focused: true, w: at.w, h: at.h, side: 0.0, backdrop: kind, pool: 1.0 }
+    place(mut v, key, at, v.style(ui.Style { clip_children: true, bg: .Some(look.p.chrome) })) { mut v =>
+        match kind {
+            .Blood => {
+                let there = std.num.max(pool_comes(mut v, art.pool_ready), UNSEEN)
+                place(mut v, "blood", ui.Rect.new(0.0, 0.0, at.w, at.h), v.style(ui.Style { opacity: there })) { mut v =>
+                    v.pool("pool", ui.Size { w: at.w, h: at.h }, card_blood(at.w, at.h, blood, look))
+                    v.decorative()
+                }
+            }
+            .Cathedral => {
+                let whole = abbey_crop(at.w, at.h)
+                if light < 1.0 { picture(mut v, "dark", whole, art.dark, 1.0) }
+                picture(mut v, "light", whole, art.light, light)
+            }
+            .Picture => if look.has_picture() { own_picture(mut v, dim, .None, look) } else { empty_frame(mut v, look) }
+        }
+    }
+}
+
+/// The blood as it hangs in the card, in points of a window of 1440 by 960 and from the middle of the body: seven balls of the
+/// body, the drop that is about to fall, and the ones around it.
+priv const CARD_BODY: u64 = 7
+priv const CARD_BALLS: [(f32, f32, f32); 15] = [
+    (-96.0, -14.0, 60.0), (-99.0, -34.0, 72.0), (-48.0, 8.0, 70.0), (14.0, 20.0, 65.0), (18.0, -8.0, 66.0), (91.0, 37.0, 75.0), (125.0, 7.0, 74.0)
+    (43.0, 133.0, 17.0), (-102.0, 88.0, 10.0), (236.0, -84.0, 15.0), (276.0, -14.0, 20.0), (-262.0, 36.0, 20.0), (-164.0, -111.0, 9.0), (129.0, -105.0, 9.0), (-246.0, -62.0, 11.0)
+]
+/// How large it is in a card 229 wide, and how far down its middle stands in one 148 high.
+priv const CARD_SCALE: f32 = 0.36
+priv const CARD_MIDDLE: f32 = 57.0
+
+/// The page's blood brought near. With no blood on the page it shows the usual amount, or there would be nothing to choose by.
+fn card_blood(w: f32, h: f32, blood: u8, look: Look) -> ui.canvas.Pool {
+    let k = std.num.min(w / 229.0, h / 148.0)
+    body_over_pool(w / 2.0, CARD_MIDDLE * k, h, CARD_SCALE * k, if blood == 0 { BLOOD } else { blood }, look.p.chrome, look.light)
+}
+
+/// The usual blood of the whole window at a theme card's size, in a picture `w` wide: its foot, and the body where a window at
+/// the picture's right end has it. The gallery makes `look/assets/small-blood-*` with it.
+pub fn small_blood(w: f32, light: f32) -> ui.canvas.Pool { body_over_pool(w - 87.0, 34.0, SMALL_H, 0.2, BLOOD, palette(light).chrome, light) }
+
+/// The body hangs with its middle at (x, y) over a pool that ends at `h`, `s` times as large as in a window of 1440 by 960.
+priv fn body_over_pool(x: f32, y: f32, h: f32, s: f32, amount: u8, ground: ui.Color, light: f32) -> ui.canvas.Pool {
+    // As on the page, less blood is thinner.
+    let thick = s * (0.84 + 0.6 * amount.to_f32() / 100.0) / 1.14
+    let level = h - pool_at_rest(960.0, amount) * s
+    let pool = ui.canvas.Pool { ground, light, level, time: 3.0 }
+    for i in 0..CARD_BALLS.len {
+        let r = CARD_BALLS[i].2 * thick
+        pool.balls[i] = ui.canvas.PoolBall { x: x + CARD_BALLS[i].0 * s, y: std.num.min(y + CARD_BALLS[i].1 * s, level - r * 1.6), r }
+    }
+    pool
+}
+
+/// The part of the engraving that a card shows, in the engraving's own points: the great window and the arches beside it.
+priv const CROP_X: f32 = 890.0
+priv const CROP_Y: f32 = 18.0
+priv const CROP_W: f32 = 690.0
+
+/// Where the whole engraving lies when that part fills a card.
+fn abbey_crop(w: f32, h: f32) -> ui.Rect {
+    let s = std.num.max(w / CROP_W, h / (PLATE_H - CROP_Y))
+    ui.Rect.new(-CROP_X * s, -CROP_Y * s, PLATE_W * s, PLATE_H * s)
+}
+
+/// An empty picture frame with a sign to put one in, in the lines of the window's panels.
+priv fn empty_frame(mut v: ui.View<Act>, look: Look) {
+    let p = look.p
+    let k = std.num.min(look.w / 229.0, look.h / 148.0)
+    let (w, h) = ((116.0 * k).round(), (78.0 * k).round())
+    let at = ui.Rect.new(((look.w - w) / 2.0).round(), ((look.h - h) / 2.0).round(), w, h)
+    place(mut v, "frame", at, v.style(ui.Style { bg: .Some(p.overlay), border_w: 1.0, border: .Some(p.frame) })) { mut v =>
+        let inner = v.style(ui.Style { border_w: 1.0, border: .Some(p.line) })
+        place(mut v, "inner", ui.Rect.new(4.0, 4.0, w - 8.0, h - 8.0), inner) { mut _v => }
+        let size = std.num.max((26.0 * k).round(), 16.0)
+        icon(mut v, "sign", icons.NEW_PICTURE, ui.Rect.new((w - size) / 2.0, (h - size) / 2.0, size, size), p.second)
+    }
+    for i in 0..4 {
+        let x = if i % 2 == 0 { at.x + 0.5 } else { at.right() - 0.5 }
+        let y = if i < 2 { at.y + 0.5 } else { at.bottom() - 0.5 }
+        diamond(mut v, "corner-$i", x, y, 7.0, p.trim, p.overlay)
+    }
+}

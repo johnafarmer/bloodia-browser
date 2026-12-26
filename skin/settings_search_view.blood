@@ -1,0 +1,91 @@
+/// What the field "Find a setting" holds, and what was found, as plain values.
+namespace skin
+
+pub struct SettingSearch {
+    pub field: ui.TextField = ui.TextField {}
+    /// The keyboard is in the field.
+    pub typing: bool = false
+    /// The key that goes there, as a person reads it.
+    pub keys: str = ""
+    /// While there is something to look for. The page shows this in place of its section.
+    pub results: Option<SettingResults> = .None
+}
+
+@derive(Eq)
+pub struct SettingResults {
+    pub title: str
+    /// What was typed, from `words_of`.
+    pub typed: Vec<str>
+    /// The sections that have something, in the order of the page. None means no match.
+    pub sections: Vec<FoundSection>
+}
+
+/// `first` is where its part of `SettingsView.groups` begins.
+@derive(Copy, Eq)
+pub struct FoundSection { pub section: Section, pub first: u64 }
+
+impl std.Eq for SettingSearch {
+    fn eq(a: SettingSearch, b: SettingSearch) -> bool {
+        a.field.value == b.field.value && a.field.marked_line == b.field.marked_line && a.typing == b.typing && a.keys == b.keys && a.results == b.results
+            && a.field.selection.anchor == b.field.selection.anchor && a.field.selection.caret == b.field.selection.caret
+    }
+}
+
+/// The words to mark in what the window shows: none, unless it shows what was found.
+fn WindowView.typed(win: WindowView) -> Vec<str> {
+    if win.body is .Settings(s) { if s.search.results is .Some(r) { return r.typed.clone() } }
+    []
+}
+
+/// What of the settings page can be seen, from its top. A little more, as the title bar counts too.
+fn WindowView.sight(win: WindowView, h: f32) -> (f32, f32) { if win.body is .Settings(s) { (s.scroll, s.scroll + h) } else { (0.0, h) } }
+
+/// The section whose heading stands over group `i`.
+fn SettingResults.heads(r: SettingResults, i: u64) -> Option<Section> {
+    for f in r.sections { if f.first == i { return .Some(f.section) } }
+    .None
+}
+
+priv fn page() -> ui.Id { ui.key("window").child("settings").child("in").child("page").child("in") }
+
+/// The field, for the app to give the keyboard to.
+pub fn setting_field() -> ui.Id { page().child("nav").child("in").child("find").child("in").child("typed").child("in").child("field") }
+
+/// The card of one option of the choice `id`.
+pub fn setting_card(id: str, value: str) -> ui.Id { page().child("card-$id-$value").child("in").child("hit") }
+
+/// The first control of the setting `id` on the page, or of the page's first group when `id` is empty.
+pub fn SettingsView.control(s: SettingsView, id: str) -> Option<ui.Id> {
+    for n in 0..s.groups.len() {
+        let g = page()
+        let at: Option<ui.Id> = match s.groups[n].body {
+            .Cards { id: own, of, .. } if id.is_empty() || own == id => .Some(g.child("card-$own-${of[0].value}"))
+            .Rows { id: own, .. } if id.is_empty() || own == id => .Some(g.child("rows-$own").child("in").child("choice-0"))
+            .Options { of } => {
+                let .Some(i) = of.find_index { o => id.is_empty() || o.id == id } else { continue }
+                let part = match of[i].control { .Switch { .. } => "switch", .Slider { .. } => "grip", .Button { .. } => "button" }
+                .Some(g.child("options-$n").child("in").child("option-${of[i].id}").child("in").child(part))
+            }
+            .Open { section } if id.is_empty() => .Some(g.child("open-${section.sign().key}"))
+            _ => .None
+        }
+        if at is .Some(x) { return .Some(x.child("in").child("hit")) }
+    }
+    .None
+}
+
+/// Where the setting `id` stands on the page, for `scroll_to_setting`.
+pub fn SettingsShape.spot(at: SettingsShape, s: SettingsView, id: str) -> Option<ui.Rect> {
+    for n in 0..s.groups.len() {
+        match s.groups[n].body {
+            .Cards { id: own, .. } if own == id => return .Some(at.groups[n].card(0))
+            .Rows { id: own, .. } if own == id => return .Some(at.groups[n].at)
+            .Options { of } => {
+                let .Some(i) = of.find_index { o => o.id == id } else { continue }
+                return .Some(at.groups[n].option(of, i).offset(at.groups[n].at.x, at.groups[n].at.y))
+            }
+            _ => {}
+        }
+    }
+    .None
+}

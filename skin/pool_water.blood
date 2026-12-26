@@ -89,6 +89,7 @@ fn Water.step(mut w: Water, dt: f32, settle: f32) {
     let calm = std.f32.exp(-w.swing * w.swing / 64.0)
     let keep = std.f32.exp(-(2.5 + 2.8 * calm) * dt * 0.5)
     for _ in 0..2 { w.half_step(dt * 0.5, keep) }
+    if settle > 0.0 { w.sink(std.f32.exp(-3.0 * settle * dt)) }
     let sum: f32 = 0.0
     for i in 0..POINTS {
         sum += w.rate[i].abs()
@@ -173,6 +174,12 @@ fn Water.energy(w: Water) -> f32 {
     for i in 0..POINTS { sum += w.pull() * w.h[i] * w.h[i] }
     for i in 0..FLOWS { sum += (w.depth + (w.h[i] + w.h[i + 1]) * 0.5) * w.flow[i] * w.flow[i] }
     sum
+}
+
+/// Leaves `part` of every wave and flow.
+priv fn Water.sink(mut w: Water, part: f32) {
+    for i in 0..POINTS { w.h[i] *= part }
+    for i in 0..FLOWS { w.flow[i] *= part }
 }
 
 fn Water.flatten(mut w: Water) {

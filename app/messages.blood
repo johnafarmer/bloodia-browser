@@ -10,6 +10,8 @@ pub enum Msg {
     CloseTab { tab: TabId }
     MuteTab { tab: TabId, muted: bool }
     ShowProfile { profile: ProfileId }
+    /// The person did this with an extension of `profile`.
+    UseExtension { profile: ProfileId, act: ExtensionAct }
     /// Loads this address in the shown tab.
     Go { address: str }
 }

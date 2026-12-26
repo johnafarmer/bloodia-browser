@@ -109,7 +109,7 @@ fn Browser.find_view(b: Browser, window: WindowId) -> Option<skin.FindView> {
 /// Escape ends the search, wherever the keyboard is, once no other panel is open. False when there is none to end.
 fn Browser.escape_find(mut b: Browser, window: WindowId) -> bool {
     let .Some(s) = b.screen(window) else { return false }
-    if b.screens[s].chrome.has_panel() || !b.is_searched(window) { return false }
+    if b.screens[s].chrome.has_panel() || b.screens[s].chrome.downloads.is_some() || !b.is_searched(window) { return false }
     b.receive(window, .Did { act: .CloseFind })
     true
 }

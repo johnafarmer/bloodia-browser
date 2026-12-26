@@ -1,0 +1,207 @@
+/// Who may say yes, to what, and when. Each test plays the engine and the person.
+namespace app
+
+priv const IT: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+
+priv fn prompt(request: str, kind: str = "install", more: str = "") -> str {
+    "{\"requestId\":\"$request\",\"id\":\"$IT\",\"name\":\"It\",\"version\":\"1\",\"type\":\"$kind\",\"icon\":\"\",\"permissions\":[\"Read what you copy\"]$more}"
+}
+
+/// Two tabs, with people asked about extensions.
+priv fn questioned() -> Browser {
+    let b = browsing(2)
+    b.ext.shown = true
+    b.set_clock(10000)
+    b
+}
+
+priv fn Browser.asks(mut b: Browser, prompt: str, page: Option<PageId>, folder: str = "") -> str { brief(b.on(extension_asked(folder, page, prompt) ?? .Tick)) }
+
+priv fn Browser.store_asks(mut b: Browser, request: str = "q1") -> str { b.asks(prompt(request), .Some(b.page_at(1))) }
+
+priv fn Browser.answers(mut b: Browser, request: str, yes: bool, profile: ProfileId = DEFAULT_PROFILE, window: u64 = 0) -> Vec<str> {
+    [op.brief() for op in b.on(.Message { window: b.window(window), msg: .UseExtension { profile, act: .Answer { request: request.clone(), yes } } }) if op is .Extension { .. }]
+}
+
+/// The person has had time to read it.
+priv fn Browser.reads(mut b: Browser) { b.set_clock(b.clock + READ_MS) }
+
+test "while nobody is asked, every question gets a no and the person is told" {
+    let b = browsing(2)
+    assert !b.ext.shown
+    for kind in ["install", "permissions", "re-enable", "other"] { assert b.asks(prompt("q1", kind), .Some(b.page_at(1))).starts_with("no q1") }
+    assert b.extension_question(b.window(0)).is_none() && b.screens[0].chrome.notice == "Bloodia can't add extensions yet"
+}
+
+test "a yes is what the person pressed, after they could read it, and only once" {
+    let b = questioned()
+    assert b.store_asks() == ""
+    assert b.extension_question(b.window(0)) == .Some(ExtensionQuestion { request: "q1", kind: .Add, profile: DEFAULT_PROFILE, extension: IT, name: "It", version: "1", may: ["Read what you copy"] })
+    b.set_clock(b.clock + READ_MS - 1)
+    assert b.answers("q1", true).is_empty() && b.extension_question(b.window(0)).is_some()
+    b.reads()
+    assert b.answers("q1", true) == ["yes q1"]
+    assert b.answers("q1", true).is_empty() && b.answers("q1", false).is_empty()
+}
+
+test "a no counts at once" {
+    let b = questioned()
+    let _ = b.store_asks()
+    assert b.answers("q1", false) == ["no q1"]
+}
+
+test "an answer to another question, from another profile or another window does nothing" {
+    let b = questioned()
+    let _ = b.send(.Do { command: .NewWindow })
+    let _ = b.store_asks()
+    b.reads()
+    assert b.answers("q2", true).is_empty() && b.answers("q1", true, SEVENTH).is_empty()
+    assert b.answers("q1", true, DEFAULT_PROFILE, 1).is_empty()
+    assert b.answers("q1", true) == ["yes q1"]
+}
+
+test "the answer is no as soon as the page moves on, goes, or is not the one that shows" {
+    for way in 0..9 {
+        let b = questioned()
+        let w = b.window(0)
+        let two = b.page_at(1)
+        assert b.model.make_profile("Work", SEVENTH.n)
+        let _ = b.store_asks()
+        b.reads()
+        let ops = match way {
+            0 => brief(b.on(.PageChanged { page: two, change: .Committed { url: "https://bad.test/", failed: false } }))
+            1 => brief(b.on(.PageChanged { page: two, change: .Crashed }))
+            2 => brief(b.on(.PageClosed { page: two }))
+            3 => b.send(.SelectTab { tab: b.tab_at(0) })
+            4 => b.send(.ShowProfile { profile: SEVENTH })
+            5 => brief(b.on(.PagePressed { window: w, page: .Some(two) }))
+            6 => brief(b.on(.KeyPressed { window: w, chord: Chord { key: "Escape" } }))
+            7 => brief(b.on(.Quitting))
+            _ => brief(b.on(.PageFilled { page: two, on: true }))
+        }
+        assert ops.contains("no q1")
+        assert b.answers("q1", true).is_empty()
+    }
+}
+
+test "closing the window that asks is a no" {
+    let b = questioned()
+    let _ = b.send(.Do { command: .NewWindow })
+    let _ = b.store_asks()
+    b.reads()
+    assert brief(b.on(.WindowClosed { window: b.window(0) })).contains("no q1")
+}
+
+test "another page's news, and a page that still loads, leave the question alone" {
+    let b = questioned()
+    let _ = b.store_asks()
+    assert brief(b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "https://other.test/", failed: false } })) == ""
+    assert brief(b.on(.PageChanged { page: b.page_at(1), change: .Titled { title: "x" } })) == ""
+    assert b.extension_question(b.window(0)).is_some()
+}
+
+test "a second question gets a no, and the same one told again is not trusted" {
+    let b = questioned()
+    let _ = b.store_asks()
+    assert b.store_asks("q2") == "no q2"
+    assert b.extension_question(b.window(0)) is .Some(q) && q.request == "q1"
+    assert b.asks(prompt("q1", "install", ",\"x\":1"), .Some(b.page_at(1))) == "no q1"
+    assert b.extension_question(b.window(0)).is_none()
+}
+
+test "a question the engine gives up is gone, without an answer" {
+    let b = questioned()
+    let _ = b.store_asks()
+    assert brief(b.on(.Extension { news: .Withdrawn { request: "q9" } })) == "" && b.extension_question(b.window(0)).is_some()
+    assert brief(b.on(.Extension { news: .Withdrawn { request: "q1" } })) == "" && b.extension_question(b.window(0)).is_none()
+}
+
+test "to be added, a page that shows has to ask, in its own profile" {
+    let b = questioned()
+    assert b.asks(prompt("q1"), .None) == "no q1"
+    assert b.asks(prompt("q1"), .Some(b.page_at(0))) == "no q1"
+    assert b.asks(prompt("q1"), .Some(b.page_at(1)), "p0000000000000007") == "no q1"
+    assert b.asks(prompt("q1"), .Some(b.page_at(1)), "elsewhere") == "no q1"
+}
+
+test "an extension may ask for more while it is on" {
+    let b = questioned()
+    assert b.asks(prompt("q1", "permissions"), .None) == "no q1"
+    b.has_extensions(DEFAULT_PROFILE, [Extension { on: false, ..plain_extension(IT) }])
+    assert b.asks(prompt("q2", "permissions"), .None) == "no q2"
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(IT)])
+    assert b.asks(prompt("q3", "permissions"), .None) == ""
+    b.reads()
+    assert b.answers("q3", true) == ["yes q3"]
+}
+
+test "a new version is asked about only where the person has just turned it on" {
+    let b = questioned()
+    b.has_extensions(DEFAULT_PROFILE, [Extension { on: false, ..plain_extension(IT) }], 1)
+    assert b.asks(prompt("q1", "re-enable"), .Some(b.page_at(1))) == "no q1"
+    let _ = b.changes(IT, .Turn { on: true })
+    // The engine names whatever page it finds, so that says nothing.
+    assert b.asks(prompt("q2", "re-enable"), .Some(b.page_at(0))) == ""
+    b.reads()
+    assert b.answers("q2", true) == ["yes q2"]
+    assert b.asks(prompt("q3", "re-enable"), .None) == "no q3"
+}
+
+/// The extension asks for more, or the person has turned it on and it wants more.
+priv fn Browser.extension_wants(mut b: Browser, again: bool) -> str {
+    b.has_extensions(DEFAULT_PROFILE, [Extension { on: !again, ..plain_extension(IT) }], 1)
+    if again { let _ = b.changes(IT, .Turn { on: true }) }
+    b.asks(prompt("q1", if again { "re-enable" } else { "permissions" }), .None)
+}
+
+test "a question of an extension's own ends when the page behind it goes elsewhere or breaks" {
+    for again in [false, true] {
+        for change in [PageChange.Committed { url: "https://bad.test/", failed: false }, .Crashed, .NotOpened] {
+            let b = questioned()
+            assert b.extension_wants(again) == ""
+            b.reads()
+            // Another page, and what a page does while it stays, change nothing.
+            let _ = b.on(.PageChanged { page: b.page_at(0), change: change.clone() })
+            let _ = b.on(.PageChanged { page: b.page_at(1), change: .Titled { title: "x" } })
+            assert b.extension_question(b.window(0)).is_some()
+            assert brief(b.on(.PageChanged { page: b.page_at(1), change: change.clone() })).contains("no q1")
+            assert b.answers("q1", true).is_empty()
+        }
+    }
+}
+
+test "a question over the settings page stands, whatever the pages in other tabs do" {
+    for again in [false, true] {
+        let b = questioned()
+        let _ = b.send(.Do { command: .OpenSettings })
+        assert b.shown_page(b.window(0)).is_none()
+        assert b.extension_wants(again) == ""
+        for at in [0u64, 1] { let _ = b.on(.PageChanged { page: b.page_at(at), change: .Committed { url: "https://other.test/", failed: false } }) }
+        b.reads()
+        assert b.answers("q1", true) == ["yes q1"]
+    }
+}
+
+test "a question that can not be shown whole gets a no" {
+    let sentences = std.text.join(["\"s$i\"" for i in 0..101], ",")
+    for bad in [
+        prompt("q1", "remote"), prompt("q1").replace(IT, "nobody"), prompt("q1").replace(IT, BUILT_IN_ID), prompt("q1").replace("[\"Read what you copy\"]", "[\"\\u200b\"]")
+        prompt("q1").replace("[\"Read what you copy\"]", "[\"${"a".repeat(401)}\"]"), prompt("q1").replace("[\"Read what you copy\"]", "[$sentences]")
+        prompt("q1").replace("[\"Read what you copy\"]", "[7]"), prompt("q1").replace(",\"permissions\":[\"Read what you copy\"]", "")
+    ] {
+        let b = questioned()
+        assert b.asks(bad, .Some(b.page_at(1))) == "no q1"
+    }
+    let b = questioned()
+    assert b.asks(prompt("q1").replace("[\"Read what you copy\"]", "[]"), .Some(b.page_at(1))) == ""
+    assert extension_asked("", .None, "{\"type\":\"install\"}").is_none()
+}
+
+test "when the clock goes back a question still waits its time, and no longer" {
+    let b = questioned()
+    let _ = b.store_asks()
+    b.set_clock(5000)
+    assert b.answers("q1", true).is_empty()
+    b.reads()
+    assert b.answers("q1", true) == ["yes q1"]
+}

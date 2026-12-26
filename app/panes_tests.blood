@@ -248,9 +248,9 @@ test "each pane's lock goes by what the engine says of its own page" {
     for (page, url) in [(left, "https://bad.test/"), (right, "https://good.test/")] { let _ = b.on(.PageChanged { page, change: .Committed { url: url.clone(), failed: false } }) }
     assert b.pair() is .Some(p) && p.left.safety == .Local && p.right.safety == .Local
     let _ = b.on(.PageChanged { page: left, change: .Linked { link: .BadCertificate, url: "https://bad.test/" } })
-    let _ = b.on(.PageChanged { page: right, change: .Linked { link: .Secure, url: "https://good.test/" } })
+    let _ = b.on(.PageChanged { page: right, change: .Linked { link: .Secure { issuer: "" }, url: "https://good.test/" } })
     assert b.pair() is .Some(p) && p.left.safety == .Open && p.right.safety == .Secure
     // The next page of the left pane is a good one, but not there yet.
-    let _ = b.on(.PageChanged { page: left, change: .Linked { link: .Secure, url: "https://next.test/" } })
+    let _ = b.on(.PageChanged { page: left, change: .Linked { link: .Secure { issuer: "" }, url: "https://next.test/" } })
     assert b.pair() is .Some(p) && p.left.host == "bad.test" && p.left.safety == .Local && p.right.safety == .Secure
 }

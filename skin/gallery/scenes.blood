@@ -18,8 +18,9 @@ pub struct Scene {
     pub closing: u64 = 0
     /// What the window shows next, and for how many seconds. The picture is taken at the end of the last.
     pub beats: Vec<(skin.WindowView, f32)> = []
-    /// The command bar has no abbey.
+    /// The command bar has no abbey, and the person no picture.
     pub bare: bool = false
+    pub own: Own = .Hills
 }
 
 /// Which cell of `sites.png` holds each made-up site's icon.
@@ -123,6 +124,7 @@ priv fn new_tab(sites: [ui.ImageId], frame: skin.Frame, light: bool) -> skin.Win
 /// More recent pages than have a place beside the engraving at most sizes, and one too long for its row.
 priv fn eight_recents(sites: [ui.ImageId], light: bool) -> skin.WindowView {
     let win = new_tab(sites, .Mac, light)
+    win.backdrop = .Cathedral
     let titles = [
         "Wivenhoe Park, a painting by John Constable of an estate in Essex, seen across its lake", "Example Domain", "Trains to Wivenhoe"
         "Dedham Vale footpaths", "Flying buttress", "Birds of the Colne estuary", "Tide tables for Brightlingsea and the Colne", "Night concert, live"
@@ -245,6 +247,7 @@ pub fn scenes(sites: [ui.ImageId]) -> Vec<Scene> {
     for side in [200u64, 400u64] {
         let win = new_tab(sites, .Linux, false)
         win.side = side.to_f32()
+        win.backdrop = .Cathedral
         list.push(Scene { name: "side-$side", w: 1440.0, h: 960.0, win })
     }
     let dragged = main_window(sites, .Linux, false)
@@ -270,6 +273,11 @@ pub fn scenes(sites: [ui.ImageId]) -> Vec<Scene> {
         }
     }
     more_scenes(sites, mut list)
+    strip_scenes(sites, mut list)
+    sited_scenes(sites, mut list)
     moments(sites, mut list)
+    backdrops(sites, mut list)
+    for light in [false, true] { list.push(Scene { name: if light { "small-blood-light" } else { "small-blood-dark" }, w: skin.SMALL_W, h: skin.SMALL_H, win: main_window(sites, .Mac, light) }) }
+    for light in [false, true] { list.push(Scene { name: if light { "cards-light" } else { "cards" }, w: 1771.0, h: 395.0, win: behind(main_window(sites, .Mac, light), .Picture) }) }
     list
 }

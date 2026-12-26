@@ -1,0 +1,74 @@
+/// Extensions in the engine: what Bloodia asks about them, and passing its answers on. `app` reads them.
+namespace linux
+
+/// What an answer about extensions is to.
+enum ExtensionAnswer {
+    List { profile: app.ProfileId }
+    Parts { profile: app.ProfileId }
+    Waiting { profile: app.ProfileId }
+    Buttons { page: app.PageId }
+    Press { page: app.PageId, extension: str }
+    Panel { page: app.PageId, extension: str }
+}
+
+fn ask_about_extensions(handle: u64, op: app.ExtensionOp) needs { Live } {
+    match op {
+        .List { profile } => {
+            let name = profile.engine_name()
+            service(handle, "ac_extensions_list", name, "{\"summary\":true}", .AboutExtensions { what: .Parts { profile } })
+            service(handle, "ac_extensions_load_health", name, "{}", .AboutExtensions { what: .Waiting { profile } })
+            service(handle, "ac_extensions_list", name, "{}", .AboutExtensions { what: .List { profile } })
+        }
+        .Change { profile, extension, change } => {
+            let (name, args) = change.call(extension)
+            service(handle, name, profile.engine_name(), args, .Nothing)
+        }
+        .ReadButtons { page, extensions } => ask_page(handle, page, "actionStates", "\"ids\":${std.json.encode<Vec<str>>(extensions)}", .Buttons { page })
+        .Press { page, extension } => ask_page(handle, page, "executeExtensionAction", "\"extensionId\":${quoted(extension)}", .Press { page, extension: extension.clone() })
+        .FindPanel { page, extension } => ask_page(handle, page, "sidePanelUrl", "\"extensionId\":${quoted(extension)}", .Panel { page, extension: extension.clone() })
+        // There is no place to show one yet.
+        .OpenView { view, .. } => handle_events(handle, [app.Event.Extension { news: .ViewClosed { view } }])
+        .CloseView { .. } => {}
+        .Report { window, report } => report_window(handle, window, report)
+        .RefuseWindow { request: name, why } => request(handle, "window.op", "{\"op\":\"extensionRequestFailed\",\"request\":${quoted(name)},\"error\":${quoted(why)}}", 0, .Nothing)
+        .Answer { request: name, yes } => request(handle, "engine.op", "{\"op\":\"resolveExtensionInstall\",\"requestId\":${quoted(name)},\"accepted\":$yes}", 0, .Nothing)
+    }
+}
+
+/// `args` is what the operation needs beside the page.
+priv fn ask_page(handle: u64, page: app.PageId, op: str, args: str, move what: ExtensionAnswer) needs { Live } {
+    request(handle, "tab.op", "{\"key\":\"${page_key(page)}\",\"op\":\"$op\",$args}", parent_of(handle, page), .AboutExtensions { what: move what })
+}
+
+fn extensions_answered(handle: u64, what: ExtensionAnswer, text: str) needs { Live } {
+    let news = match what {
+        .List { profile } => app.extensions_listed(profile, text)
+        .Parts { profile } => app.extension_parts(profile, text)
+        .Waiting { profile } => app.extensions_waiting(profile, text)
+        .Buttons { page } => app.extension_buttons_told(page, text)
+        .Press { page, extension } => app.extension_pressed(page, extension, text)
+        .Panel { page, extension } => {
+            // No panel for this page is `null`.
+            let address = std.json.decode<str>(text) catch { std.json.Bad { .. } => return }
+            app.Event.Extension { news: .PanelFound { page, extension: extension.clone(), address } }
+        }
+    }
+    handle_events(handle, [news])
+}
+
+priv fn report_window(handle: u64, window: app.WindowId, report: app.WindowReport) needs { Live } {
+    let .Some(w) = window_of(handle, window) else { return }
+    let tabs = std.json.encode<Vec<str>>([page_key(p) for p in report.pages])
+    let active = if report.active is .Some(p) { quoted(page_key(p)) } else { "null" }
+    let state = if report.filled { "fullscreen" } else { "normal" }
+    let args = "{\"op\":\"extensionWindow\",\"tabs\":$tabs,\"active\":$active,\"pinned\":${report.pinned},\"focused\":${report.focused},\"state\":\"$state\",\"done\":${std.json.encode<Vec<str>>(report.done)}}"
+    request(handle, "window.op", args, w.parent, .Nothing)
+}
+
+/// The engine asks whether to add an extension or to let it do more. It waits for the answer.
+fn extension_question(handle: u64, at: std.json.Cursor) needs { Live } fails { std.json.Bad } {
+    let prompt = std.text.from_utf8_slice(at.field("prompt")?.raw()?) ?? ""
+    // One that names no profile must not pass for the default one, which is "".
+    let asked = app.extension_asked(at.opt_str("profile")? ?? "?", page_of_key(at.str_or("key", "")?), prompt)
+    if asked is .Some(event) { handle_events(handle, [event]) }
+}

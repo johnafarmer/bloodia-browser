@@ -14,17 +14,21 @@ pub fn load(mut sh: ui.Window, dir: str) -> skin.Art needs { ui.WindowHost, std.
     let light = "$dir/assets/engraving-light.webp"
     let night = read(dark)?
     let day = read(light)?
-    let small_night = small(night) catch { _ => fail Missing { path: dark } }
-    let small_day = small(day) catch { _ => fail Missing { path: light } }
+    let small_dark = "$dir/assets/small-blood-dark.png"
+    let small_night = read(small_dark)?
+    let small_light = "$dir/assets/small-blood-light.png"
+    let small_day = read(small_light)?
     skin.Art {
         dark: hand_over(mut sh, night, dark)?
         light: hand_over(mut sh, day, light)?
         abbey_dark: picture(mut sh, "$dir/assets/abbey-window.jpg")?
         abbey_light: abbey(mut sh, day, light)?
         moon: picture(mut sh, "$dir/assets/moon.png")?
-        small_dark: hand_over(mut sh, small_night, dark)?
-        small_light: hand_over(mut sh, small_day, light)?
-        small_both: hand_over(mut sh, slanted(small_night, small_day), dark)?
+        small_dark: hand_over(mut sh, small_night, small_dark)?
+        small_light: hand_over(mut sh, small_day, small_light)?
+        small_both: hand_over(mut sh, slanted(small_night, small_day), small_dark)?
+        veil_dark: sh.upload_image(skin.veil_pixels(0.0).view_of(), skin.VEIL_SIDE, skin.VEIL_SIDE)
+        veil_light: sh.upload_image(skin.veil_pixels(1.0).view_of(), skin.VEIL_SIDE, skin.VEIL_SIDE)
     }
 }
 
@@ -42,15 +46,9 @@ priv fn hand_over(mut sh: ui.Window, img: image.Image, path: str) -> ui.ImageId 
     id
 }
 
-/// An engraving for a theme card, sharp on a screen of double density.
-priv fn small(img: image.Image) -> image.Image fails { image.Error } {
-    let w = (skin.SMALL_W * 2.0).to_u32()
-    image.resize(img, w, w * img.h / img.w)?
-}
-
 /// Where the slant between night and day meets the picture's top and foot, across its width.
-const SLANT_TOP: f32 = 0.595
-const SLANT_FOOT: f32 = 0.441
+const SLANT_TOP: f32 = 0.8
+const SLANT_FOOT: f32 = 0.7
 
 /// `night` with `day` at the right of the slant. Both are the same size.
 fn slanted(night: image.Image, day: image.Image) -> image.Image {

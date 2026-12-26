@@ -7,7 +7,7 @@ fn desk(frame: Frame, move body: Body) -> Desk {
     Desk {
         did: []
         win: WindowView {
-            frame, body, title: "Page", light: false
+            frame, body, title: "Page", light: false, backdrop: .Cathedral
             sidebar: SidebarView {
                 header: HeaderView { back: true }, profile: "Home", host: "nga.gov"
                 pins: [Pin { id: 90, title: "Mail" }, Pin { id: 91, title: "Diary" }]
@@ -66,9 +66,9 @@ test "each control says what was done to it" {
     click(mut w, mut d, 60.0, 196.0)
     click(mut w, mut d, 252.0, 196.0)
     click(mut w, mut d, 60.0, 233.0)
-    // Forward and the site controls are off, so nothing for them.
+    // Forward is off, so nothing for it.
     assert d.did == [
-        Act.Back, Act.OpenProfiles, Act.EditAddress, Act.TakeTab { id: 91 }, Act.DropTab { id: 91, kept: false }
+        Act.Back, Act.OpenProfiles, Act.EditAddress, Act.OpenControls, Act.TakeTab { id: 91 }, Act.DropTab { id: 91, kept: false }
         Act.TakeTab { id: 1 }, Act.DropTab { id: 1, kept: false }, Act.CloseTab { id: 1 }, Act.FoldGroup { id: 50 }
     ]
 }

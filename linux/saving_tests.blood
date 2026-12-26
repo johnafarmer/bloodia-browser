@@ -81,7 +81,7 @@ test "an earlier save goes ahead of a later one that is posted already" {
     } }
 }
 
-test "a profile made in this run refuses downloads before the engine hears its name" {
+test "a profile made in this run may ask before the engine hears its name" {
     provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } {
         let dir = std.r#test.TempDir.with_prefix("bloodia")?
         defer dir.close_quiet()
@@ -93,7 +93,7 @@ test "a profile made in this run refuses downloads before the engine hears its n
         std.hot.box_put<App>(handle, move a)
         tell(handle, .ShowProfile { profile: app.ProfileId { n: 255 } })
         tell(handle, .Go { address: "https://2.test/" })
-        assert std.sys.Fs.read_text("${dir.path()}/Chromium/Profile p00000000000000ff/Preferences")? == "{\"download_restrictions\":3,\"bloodia_asks\":1}"
+        assert std.sys.Fs.read_text("${dir.path()}/Chromium/Profile p00000000000000ff/Preferences")? == "{\"bloodia_asks\":1}"
         // The engine has the default profile open already.
         assert !std.sys.Fs.exists("${dir.path()}/Chromium/Default")?
         close_app(handle)

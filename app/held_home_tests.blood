@@ -96,7 +96,7 @@ test "the line keeps the keyboard when the engine opens the page after the click
 
 test "a click on a recent page goes there while the new tab page is held" {
     let d = on_its_way()
-    let .Some(at) = skin.recent_row(1000.0, 700.0, SIDEBAR, 0) else { assert false; return }
+    let at = skin.new_tab_words(d.browser.view(d.at), 1000.0, 700.0, SIDEBAR)[1]
     for typed in [false, true] {
         if typed { let _ = d.click_line() }
         assert d.click(at.x + 40.0, at.y + at.h / 2.0).contains("load ${d.slow().n} http://slow.test/")
@@ -134,4 +134,17 @@ test "a page that is still covered is not searched, and one that shows is" {
     d.told(.Committed { url: "https://slow.test/", failed: false })
     let _ = d.browser.do(.FindInPage)
     assert d.browser.view(d.at).find.is_some()
+}
+
+test "a question of the page under it waits until the page is in sight, and leaves the line its keyboard" {
+    let d = on_its_way()
+    d.browser.set_clock(1000)
+    let _ = d.click_line()
+    let _ = d.browser.on(.Asked { ask: wants("p1", d.slow(), ["camera"]) })
+    d.browser.set_clock(3000)
+    let _ = d.browser.on(.Tick)
+    assert d.browser.view(d.at).strip.is_none() && d.browser.screens[0].chrome.strip.ask.is_empty() && d.line_has_keyboard()
+    let _ = d.told(.Committed { url: "https://slow.test/", failed: false })
+    // The half second starts only now.
+    assert !d.is_held() && d.browser.view(d.at).strip is .Some(s) && !s.ready
 }

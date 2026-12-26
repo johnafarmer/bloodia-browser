@@ -1,18 +1,20 @@
 namespace skin.gallery
 
-/// `gallery OUT [NAME]`, from the top of the repo: writes a PNG for every scene, or for those whose name begins with NAME.
+/// `gallery OUT [NAME [PICTURE]]`, from the top of the repo: writes a PNG for every scene, or for those whose name begins with
+/// NAME. PICTURE is a file to have as the person's picture in place of the made-up one.
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let args = std.os.args()
         if args.is_empty() {
-            std.sys.Stdio.eprintln("Use: gallery OUT [NAME]")
+            std.sys.Stdio.eprintln("Use: gallery OUT [NAME [PICTURE]]")
             return 2
         }
         let only = if args.len() > 1 { args[1].clone() } else { "" }
         if only == "moves" || only == "moves-film" {
             return draw_moves(args[0], only == "moves-film", if args.len() > 2 { args[2].clone() } else { "" })
         }
-        try { draw_all(args[0], only)? } catch {
+        let own = if args.len() > 2 { args[2].clone() } else { "" }
+        try { draw_all(args[0], only, own)? } catch {
             skin.pictures.Missing { path } => {
                 std.sys.Stdio.eprintln("Cannot read $path")
                 return 1
@@ -22,7 +24,7 @@ pub fn main() -> u8 {
 }
 
 /// How many scenes could not be drawn.
-priv fn draw_all(out: str, only: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } fails { skin.pictures.Missing } {
+priv fn draw_all(out: str, only: str, own: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } fails { skin.pictures.Missing } {
     let failed: u8 = 0
     let none = [ui.ImageId.none(); 24]
     for i in 0..scenes(none).len() {
@@ -35,7 +37,18 @@ priv fn draw_all(out: str, only: str) -> u8 needs { ui.WindowHost, std.sys.Fs, s
             return 1
         }
         let art = skin.pictures.load(mut sh, "look")?
+        art.pool_ready = true
         if sized[i].bare { art = skin.Art { abbey_dark: ui.ImageId.none(), abbey_light: ui.ImageId.none(), ..art } }
+        else if sized[i].win.backdrop == .Picture {
+            let img = image.Image { w: OWN_W.to_u32(), h: OWN_H.to_u32(), pixels: own_pixels(sized[i].own) }
+            if !own.is_empty() && sized[i].own == .Hills {
+                img = try { image.decode(std.sys.Fs.read(own)?, image.Caps.default())? } catch { _ => fail skin.pictures.Missing { path: own.clone() } }
+            }
+            let (w, h) = (img.w.to_u64(), img.h.to_u64())
+            art.picture = sh.upload_image(img.pixels.view_of(), w, h)
+            art.picture_size = ui.Size { w: w.to_f32(), h: h.to_f32() }
+            art.picture_shades = skin.shades_of(img.pixels, w, h)
+        }
         let sites = site_icons(mut sh)?
         let list = scenes(sites)
         let scene = list.swap_remove(i) catch { NotFound { .. } => continue }
@@ -83,6 +96,14 @@ priv fn ink_mark() -> Vec<u8> {
 
 priv fn paint(s: Shot, mut v: ui.View<skin.Act>) {
     if s.scene.name == "liquid" { liquid(mut v, s.art); return }
+    if s.scene.name.starts_with("small-blood") {
+        let light = if s.scene.win.light { 1.0f32 } else { 0.0f32 }
+        spot(mut v, "ground", ui.Rect.new(0.0, 0.0, s.scene.w, s.scene.h), .Some(skin.palette(light).chrome)) { mut v =>
+            v.pool("small", ui.Size { w: s.scene.w, h: s.scene.h }, skin.small_blood(s.scene.w, light))
+        }
+        return
+    }
+    if s.scene.name.starts_with("cards") { cards(mut v, s.art, s.scene.win.light); return }
     if s.scene.name == "pool" || s.scene.name == "pool-light" { pool(mut v, s.scene.win.light); return }
     let win = s.scene.win
     if !s.scene.page {
@@ -90,7 +111,7 @@ priv fn paint(s: Shot, mut v: ui.View<skin.Act>) {
         return
     }
     v.stack("desk", ui.Box { h: .Fill }) { mut v =>
-        let at = skin.page_area(win.frame, s.scene.w, s.scene.h, if win.side_shown { win.side } else { 0.0 })
+        let at = skin.page_box(win, s.scene.w, s.scene.h)
         // A blank page stands in for a web page.
         spot(mut v, "page", at, .Some(ui.Color.srgb(255, 255, 255, 1.0))) { mut _v => }
         // A system dims a page by its color numbers. This picture blends light, so the rest of the dimming is here.
@@ -136,6 +157,11 @@ priv fn picture(mut sh: ui.Window, move scene: Scene, art: skin.Art, path: str) 
         skin.measure_find(mut field, sh)
         scene.win.find = .Some(skin.FindView { field: move field, found: f.found, typing: f.typing })
     }
+    if scene.win.body is .Settings(s) {
+        let shown = s.clone()
+        skin.measure_setting_field(mut shown.search.field, sh)
+        scene.win.body = .Settings(move shown)
+    }
     let shot = Shot { scene: move scene, art }
     show(mut sh, mut w, shot)
     if over is .Some(at) {
@@ -147,10 +173,13 @@ priv fn picture(mut sh: ui.Window, move scene: Scene, art: skin.Art, path: str) 
         // With a page under it the window is one step further down than `command_field` says.
         let bar = window.child("command").child("in").child("panel").child("in").child("typed").child("in").child("field")
         let search = window.child("find").child("in").child("typed").child("in").child("field")
-        let line = if shot.scene.win.command is .Some(_) { bar } else if shot.scene.win.find is .Some(_) { search } else { window.child("address").child("in").child("field") }
+        let line = if shot.scene.win.command is .Some(_) { bar } else if shot.scene.win.find is .Some(_) { search } else if shot.scene.win.body is .Settings(_) { skin.setting_field() } else { window.child("address").child("in").child("field") }
         w.input_with(mut shot, .Focus { id: line }, paint, ignore)
     }
-    if tabs > 0 || typing { show(mut sh, mut w, shot) }
+    // The app gives a question the keyboard. The command bar has it before that.
+    let asks = shot.scene.win.strip.is_some() && shot.scene.win.command.is_none()
+    if asks { w.input_with(mut shot, .Focus { id: window.child("strip").child("in").child("refuse").child("in").child("hit") }, paint, ignore) }
+    if tabs > 0 || typing || asks { show(mut sh, mut w, shot) }
     if closing > 0 {
         w.input_with(mut shot, .Tick { now_ns: 1_000_000_000 }, paint, ignore)
         show(mut sh, mut w, shot)

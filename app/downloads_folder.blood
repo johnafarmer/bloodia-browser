@@ -1,0 +1,40 @@
+/// Where a profile's downloads go. A person has one choice for all profiles, `DOWNLOADS`. The engine carries it out for
+/// each, and has the last word: what the page shows is what it answered.
+namespace app
+
+pub struct DownloadsFolder {
+    pub profile: ProfileId
+    pub path: str
+    /// This computer's owner set it by policy, so the engine takes no other.
+    pub fixed: bool = false
+}
+
+/// `None` until the engine has said it.
+pub fn Browser.downloads_folder(b: Browser, profile: ProfileId) -> Option<DownloadsFolder> {
+    for f in b.folders { if f.profile == profile { return .Some(f.clone()) } }
+    .None
+}
+
+/// Hands the person's choice to the engine. A refusal gets no answer, so the question where the files go now comes by itself.
+fn Browser.send_downloads_folder(mut b: Browser, profile: ProfileId) {
+    let .Some(path) = b.settings.folder(DOWNLOADS) else { return }
+    b.out.push(.AskDownloadsFolder { profile, change: .Some(path) })
+    b.out.push(.AskDownloadsFolder { profile, change: .None })
+}
+
+/// The settings page shows the folder, also of a profile that has opened no page in this run. Asked once: the empty path
+/// stands for the answer until it comes.
+fn Browser.learn_downloads_folder(mut b: Browser, s: u64) {
+    if b.on_settings(s).is_none() { return }
+    let .Some(profile) = b.profile_in(b.screens[s].id) else { return }
+    if b.downloads_folder(profile).is_some() { return }
+    b.folders.push(DownloadsFolder { profile, path: "" })
+    b.tell_settings(profile)
+    b.out.push(.AskDownloadsFolder { profile, change: .None })
+}
+
+fn Browser.downloads_folder_told(mut b: Browser, move folder: DownloadsFolder) {
+    let profile = folder.profile
+    b.folders.retain { f => f.profile != profile }
+    b.folders.push(move folder)
+}

@@ -1,0 +1,218 @@
+/// The files that pages gave to this computer, and what the person does with them. The engine loads the files, keeps the list
+/// from one start to the next and says when one may do harm. The rules are those of Ardia 0.2.53.
+///
+/// A download belongs to a profile, not to a tab, so it goes on when its tab closes. Names, addresses and paths come from
+/// pages: `Download.name` is the only one to draw. A file is opened by `skin.DownloadAct.Open` and by nothing else.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub struct DownloadId { pub n: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum DownloadState { Coming, Done, Failed, Cancelled }
+
+/// A download as the engine tells it.
+@derive(Eq, Show)
+pub struct DownloadItem {
+    /// The engine's name for it.
+    pub key: str
+    pub name: str = ""
+    pub address: str = ""
+    /// Where the file is, or will be.
+    pub path: str = ""
+    pub state: DownloadState = .Coming
+    pub paused: bool = false
+    /// The engine warns of it. One that is still coming waits for the person's answer.
+    pub risky: bool = false
+    pub received: u64 = 0
+    pub total: Option<u64> = .None
+    /// Bytes a second.
+    pub speed: u64 = 0
+    /// The engine's word for what went wrong.
+    pub error: str = ""
+    /// When it began, in milliseconds.
+    pub started: u64 = 0
+}
+
+pub struct Download {
+    pub id: DownloadId
+    pub profile: ProfileId
+    pub item: DownloadItem
+    /// It ended in this run, and the person has not looked at the list since.
+    pub unseen: bool = false
+    /// The file is not where it was put.
+    pub gone: bool = false
+}
+
+/// What the engine can be told about a download.
+@derive(Copy, Eq, Show)
+pub enum DownloadCommand { Pause, Resume, Cancel, Keep, Remove }
+
+pub fn DownloadCommand.word(c: DownloadCommand) -> str {
+    match c { .Pause => "pause", .Resume => "resume", .Cancel => "cancel", .Keep => "keep", .Remove => "remove" }
+}
+
+/// Turned away before it had a name. Builds without a list left such rows in the engine, and nobody can tell what they were.
+priv fn DownloadItem.was_refused(i: DownloadItem) -> bool { i.name.is_empty() && (i.state == .Cancelled || i.error == "FILE_BLOCKED") }
+
+/// Whether it waits for the person to keep or discard it.
+pub fn Download.is_held(d: Download) -> bool { d.item.state == .Coming && d.item.risky }
+
+/// Whether it is held because it came over a connection others can change, not because of its type.
+pub fn Download.is_insecure(d: Download) -> bool { d.item.address.starts_with("http:") }
+
+fn Download.is_coming(d: Download) -> bool { d.item.state == .Coming && !d.item.risky }
+
+pub fn Download.can(d: Download, act: skin.DownloadAct) -> bool {
+    match act {
+        .Pause => d.is_coming() && !d.item.paused
+        .Resume => d.is_coming() && d.item.paused
+        .Cancel => d.is_coming()
+        .Keep | .Discard => d.is_held()
+        .Open | .Show => d.item.state == .Done && !d.item.risky && !d.gone && !d.item.path.is_empty()
+    }
+}
+
+/// The file's name as one safe line, in two parts. A row with little room cuts the first. The second always shows: it holds
+/// the ending, which says what the file really is. Draw them as two texts, or right-to-left letters could mix them.
+pub fn Download.name(d: Download) -> (str, str) {
+    let name = skin.pasted_line(d.item.name)
+    let from = name.len() - std.num.min(name.len(), ENDING)
+    // A longer ending shows whole, within reason.
+    let i = name.len()
+    while i > 0 && name.len() - i < LONGEST_ENDING {
+        i -= 1
+        if name.byte(i) == '.' { from = std.num.min(from, i); break }
+    }
+    from = name.floor_char_boundary(from)
+    // Each part is drawn as a line of its own, which loses the blanks at its ends.
+    while from > 0 && (name.byte(from) == ' ' || name.byte(from - 1) == ' ') { from = name.floor_char_boundary(from - 1) }
+    (name[0..from].clone(), name[from..name.len()].clone())
+}
+
+priv const ENDING: u64 = 12
+priv const LONGEST_ENDING: u64 = 32
+
+/// How long it still takes, as far as anyone can say.
+pub fn Download.seconds_left(d: Download) -> Option<u64> {
+    let total = d.item.total?
+    if !d.is_coming() || d.item.paused || d.item.speed == 0 { return .None }
+    .Some((total - std.num.min(d.item.received, total) + d.item.speed - 1) / d.item.speed)
+}
+
+/// The downloads of the profile this window shows, newest first.
+pub fn Browser.downloads_in(b: Browser, window: WindowId) -> Vec<Download> {
+    let .Some(w) = b.model.window(window) else { return [] }
+    [d.clone() for d in b.downloads if d.profile == w.shows]
+}
+
+fn Browser.download_at(b: Browser, profile: ProfileId, key: str) -> Option<u64> { b.downloads.find_index { d => d.profile == profile && d.item.key == key } }
+
+/// Takes in news of a download. One that has just begun opens the list.
+fn Browser.download_told(mut b: Browser, profile: ProfileId, item: DownloadItem) {
+    let begins = item.state == .Coming && b.download_at(profile, item.key).is_none()
+    b.download_changed(profile, item)
+    if begins { b.bring_downloads(profile) }
+}
+
+/// Takes in what the engine says of a download, new or known.
+fn Browser.download_changed(mut b: Browser, profile: ProfileId, item: DownloadItem) {
+    if item.was_refused() { return b.download_removed(profile, item.key) }
+    if b.download_at(profile, item.key) is .Some(i) {
+        let was = b.downloads[i].item.state
+        let held = b.downloads[i].is_held()
+        b.downloads[i].item = item.clone()
+        if b.downloads[i].is_held() && !held { b.bring_downloads(profile) }
+        if was != item.state || held != b.downloads[i].is_held() { b.moved = b.clock }
+        if was == .Coming && item.state != .Coming && item.state != .Cancelled && !b.sees_downloads(profile) { b.downloads[i].unseen = true }
+        if was != .Coming && item.state == .Coming { b.downloads[i].gone = false; b.downloads[i].unseen = false }
+        return
+    }
+    b.last_download += 1
+    let at = b.downloads.find_index({ d => d.item.started <= item.started }) ?? b.downloads.len()
+    b.downloads.insert(at, Download { id: DownloadId { n: b.last_download }, profile, item: item.clone() }) ?? ()
+    b.moved = b.clock
+}
+
+/// A page that shows something stays as it is. One that never showed anything has nothing to stay for: a tab that a page
+/// opened closes, and any other is a new tab page again. Either forgets the address, or a restart would fetch the file again.
+fn Browser.became_file(mut b: Browser, page: PageId) {
+    let .Some(id) = b.model.tab_of_page(page) else { return }
+    let .Some(t) = b.model.tab(id) else { return }
+    let (empty, opened) = (t.url.is_empty() && !t.pinned, t.opener.is_some())
+    if !empty { return b.page_changed(page, .Loading { loading: false }) }
+    b.carry(b.model.navigate(id, ""))
+    if opened { b.carry(b.model.close(id, b.tick())) }
+}
+
+/// Whether some window has the profile's list open.
+priv fn Browser.sees_downloads(b: Browser, profile: ProfileId) -> bool {
+    for s in b.screens { if s.chrome.downloads.is_some() && b.model.window(s.id) is .Some(w) && w.shows == profile { return true } }
+    false
+}
+
+/// Opens the list by itself where the person is, for a download that has just begun or waits for an answer. A panel that
+/// is open there stays, and nothing comes over a page that fills the screen.
+fn Browser.bring_downloads(mut b: Browser, profile: ProfileId) {
+    let .Some(window) = b.focus else { return }
+    let (.Some(s), .Some(w)) = (b.screen(window), b.model.window(window)) else { return }
+    if w.shows == profile && !b.screens[s].is_filled() && !b.screens[s].chrome.has_panel() && b.screens[s].chrome.downloads.is_none() && b.ask_in_sight(s).is_none() { b.open_downloads(s, false) }
+}
+
+fn Browser.download_removed(mut b: Browser, profile: ProfileId, key: str) {
+    b.moved = b.clock
+    b.downloads.retain { d => d.profile != profile || d.item.key != key }
+}
+
+/// Opens the list in window `s`. The person's own press gives it the keyboard; one that opens by itself leaves the page's
+/// typing alone.
+fn Browser.open_downloads(mut b: Browser, s: u64, by_person: bool) {
+    b.close_panels(s)
+    b.screens[s].chrome.downloads = .Some(if by_person { .Asked } else { .Came })
+    b.screens[s].chrome.downloads_scroll = 0.0
+    b.moved = b.clock
+    let .Some(w) = b.model.window(b.screens[s].id) else { return }
+    let profile = w.shows
+    b.out.push(.ListDownloads { profile })
+    for d in mut b.downloads {
+        if d.profile != profile { continue }
+        d.unseen = false
+        if d.can(.Open) { b.out.push(.CheckFile { id: d.id, path: d.item.path.clone() }) }
+    }
+}
+
+fn Browser.close_downloads(mut b: Browser, s: u64) { b.screens[s].chrome.downloads = .None }
+
+/// Takes what has ended off the list. No file is touched.
+fn Browser.clear_downloads(mut b: Browser, s: u64) {
+    let .Some(w) = b.model.window(b.screens[s].id) else { return }
+    let profile = w.shows
+    for key in [d.item.key.clone() for d in b.downloads if d.profile == profile && d.item.state != .Coming] {
+        b.download_removed(profile, key)
+        b.out.push(.CommandDownload { profile, key: key.clone(), command: .Remove })
+    }
+}
+
+/// How long the list has to stand still before it takes a press that a page could have led there: a page can start a
+/// download, and so open the list or move its rows under the pointer.
+priv const STILL_MS: u64 = 500
+
+/// Does what the person asks of a download in window `s`. One that is gone, or belongs to a profile the window no longer
+/// shows, does nothing.
+fn Browser.pick_download(mut b: Browser, s: u64, id: DownloadId, act: skin.DownloadAct) {
+    let .Some(w) = b.model.window(b.screens[s].id) else { return }
+    let profile = w.shows
+    if (act == .Keep || act == .Open) && b.clock < b.moved + STILL_MS { return }
+    let .Some(i) = b.downloads.find_index { d => d.id == id && d.profile == profile } else { return }
+    if !b.downloads[i].can(act) { return }
+    let (key, path) = (b.downloads[i].item.key.clone(), b.downloads[i].item.path.clone())
+    let command: DownloadCommand = match act {
+        .Open => { b.out.push(.OpenFile { id, path }); return }
+        .Show => { b.out.push(.ShowFile { id, path }); return }
+        .Pause => .Pause
+        .Resume => .Resume
+        .Cancel | .Discard => .Cancel
+        .Keep => .Keep
+    }
+    b.out.push(.CommandDownload { profile, key, command })
+}

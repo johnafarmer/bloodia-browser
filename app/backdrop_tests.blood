@@ -1,0 +1,165 @@
+/// What lies behind the new tab page, as the person chooses it.
+namespace app
+
+priv fn Browser.backs(b: Browser, at: u64) -> (skin.Backdrop, u8) {
+    let v = b.view(b.window(at))
+    (v.backdrop, v.dim)
+}
+
+/// What the settings page does when a person picks a value.
+priv fn Browser.picks(mut b: Browser, what: Setting, value: str) -> str {
+    b.pick_value(b.window(0), what.about.id, value)
+    brief(b.take_ops())
+}
+
+/// The system's picker answers.
+priv fn Browser.given(mut b: Browser, path: Option<str>) -> str { brief(b.on(.FilePicked { window: b.window(0), kind: .Image, path: path.clone() })) }
+
+test "blood is there from the start, and a choice and a dimming show in every window at once" {
+    let b = browsing(1)
+    let _ = b.do(.NewWindow)
+    assert b.backs(0) == (skin.Backdrop.Blood, skin.DIM)
+    let _ = b.picks(NEW_TAB.plain(), "cathedral")
+    let _ = b.picks(DIM.plain(), "80")
+    for i in 0..2 { assert b.backs(i) == (skin.Backdrop.Cathedral, 80) }
+    for broken in ["81", "-1", "much", ""] { let _ = b.picks(DIM.plain(), broken) }
+    let _ = b.picks(NEW_TAB.plain(), "video")
+    assert b.backs(0) == (skin.Backdrop.Cathedral, 80)
+}
+
+test "without a picture that choice asks for one, and the earlier one stays until it is there" {
+    let b = browsing(1)
+    let _ = b.picks(NEW_TAB.plain(), "cathedral")
+    assert b.action_words(.ChoosePicture) == "Choose a picture\u{2026}"
+    assert b.picks(NEW_TAB.plain(), "picture") == "pick a picture"
+    // Called off, and then a file that cannot be read.
+    let _ = b.given(.None)
+    assert b.backs(0).0 == .Cathedral
+    let _ = b.picks(NEW_TAB.plain(), "picture")
+    assert b.given(.Some("/bad.png")) == "copy /bad.png"
+    let _ = b.on(.PictureFailed)
+    assert b.backs(0).0 == .Cathedral
+    let _ = b.picks(NEW_TAB.plain(), "picture")
+    let _ = b.given(.Some("/a.png"))
+    let _ = b.on(.PictureReady)
+    assert b.backs(0).0 == .Picture && b.view(b.window(0)).picture == 1
+    assert b.action_words(.ChoosePicture) == "Change it\u{2026}"
+}
+
+test "with a picture the choice asks for nothing, and another picture draws the windows again" {
+    let b = browsing(1)
+    b.picture = 1
+    assert b.picks(NEW_TAB.plain(), "picture") == "keep new-tab=picture" && b.backs(0).0 == .Picture
+    let first = b.view(b.window(0))
+    b.do_action(b.window(0), .ChoosePicture)
+    assert brief(b.take_ops()) == "pick a picture"
+    let _ = b.given(.Some("/b.png"))
+    let _ = b.on(.PictureReady)
+    assert b.view(b.window(0)) != first
+}
+
+test "the picture and its dimming are offered only with it, and a person's own words find each of them" {
+    for (what, words) in [
+        (NEW_TAB.plain(), ["background", "wallpaper", "new", "tab", "cathedral", "photo", "blood"])
+        (DIM.plain(), ["background", "wallpaper", "new", "tab", "darken", "photo", "dim"])
+        (PICTURE.plain(), ["background", "wallpaper", "new", "tab", "photo", "picture", "image"])
+    ] {
+        let said = "${what.about.title} ${what.about.name} ${what.about.note} ${what.about.words}"
+        if what.kind is .Choice { of, .. } { for p in of { said.push(" ${p.name} ${p.note}") } }
+        let all = std.text.lower(said).split_whitespace()
+        for word in words { assert all.any { w => w.starts_with(word) } }
+        let hides = what.about.only is .Some(o) && o.id == "new-tab" && o.is == "picture"
+        assert hides == (what.about.id != "new-tab")
+    }
+}
+
+priv fn Browser.titles(b: Browser) -> Vec<str> { [g.title.clone() for g in b.settings_view(0).groups] }
+
+test "the settings page has them under Appearance, and the picture's box comes and goes with the choice" {
+    let b = browsing(1)
+    b.picture = 1
+    b.screens[0].chrome.section = .Appearance
+    assert b.titles() == ["Theme", "New tab", "Blood"]
+    let _ = b.act_on(.PickSetting { id: "new-tab", value: "picture" })
+    assert b.titles() == ["Theme", "New tab", "Your picture", "Blood"]
+    if b.settings_view(0).groups[2].body is .Options { of } {
+        assert of.len() == 2 && of[0].control == skin.Control.Button { words: "Change it\u{2026}" }
+        assert of[1].control == skin.Control.Slider { value: 30, least: 0, most: 80, mark: .None }
+    } else { assert false }
+    let _ = b.act_on(.PressSetting { id: "picture" })
+    let _ = b.act_on(.StepSetting { id: "dim", key: .End })
+    assert b.backs(0) == (skin.Backdrop.Picture, 80)
+}
+
+/// A browser with a picture kept, before its first window is up.
+priv fn starting(choice: str) -> Browser {
+    let b = Browser.new(Model.new())
+    b.picture = 1
+    b.turns_to(choice)
+    let _ = b.start("https://1.test/")
+    b
+}
+
+/// Another choice, and what writes it down out of the way.
+priv fn Browser.turns_to(mut b: Browser, choice: str) {
+    b.change(NEW_TAB.plain(), choice)
+    let _ = b.take_ops()
+}
+
+priv fn Browser.comes_up(mut b: Browser, at: u64) -> str { brief(b.on(.WindowReady { window: b.window(at), width: 800.0, height: 600.0 })) }
+
+test "a kept picture is read at the start only when the new tab shows it" {
+    for choice in ["blood", "cathedral"] {
+        let b = starting(choice)
+        assert !b.comes_up(0).contains("picture")
+        // It is known to be there all the same.
+        assert b.action_words(.ChoosePicture) == "Change it\u{2026}"
+        assert !b.do(.NewTab).contains("picture")
+    }
+    let b = starting("picture")
+    assert b.comes_up(0).ends_with("read the picture")
+}
+
+test "the settings page brings the small copy alone, once, and only when there is a picture" {
+    let b = starting("blood")
+    let _ = b.comes_up(0)
+    assert b.do(.OpenSettings).ends_with("read the small picture")
+    let _ = b.on(.PictureReady)
+    assert !b.do(.NewTab).contains("picture") && !b.do(.OpenSettings).contains("picture")
+    // Another window has none yet, and gets it when it shows the page too.
+    let _ = b.do(.NewWindow)
+    let two = b.window(1)
+    assert b.comes_up(1).ends_with("read the small picture")
+    let _ = b.on(.PictureReady)
+    assert !brief(b.on(.Message { window: two, msg: .Do { command: .OpenSettings } })).contains("picture")
+    let none = browsing(1)
+    assert !none.do(.OpenSettings).contains("picture")
+}
+
+test "another choice takes the picture out of the windows, and the choice coming back brings it in again" {
+    let b = starting("picture")
+    let _ = b.comes_up(0)
+    let _ = b.on(.PictureReady)
+    assert brief(b.on(.Tick)) == ""
+    b.turns_to("blood")
+    assert brief(b.on(.Tick)) == "drop the picture"
+    assert brief(b.on(.Tick)) == ""
+    b.turns_to("picture")
+    assert brief(b.on(.Tick)) == "read the picture"
+    // Changed again before it is read: it comes, and goes at once.
+    b.turns_to("cathedral")
+    assert brief(b.on(.Tick)) == ""
+    assert brief(b.on(.PictureReady)) == "drop the picture"
+    // The small copy is still there for the settings page.
+    assert !b.do(.OpenSettings).contains("picture")
+}
+
+test "a choice made while the small copy is read brings the whole one after it" {
+    let b = starting("blood")
+    let _ = b.comes_up(0)
+    let _ = b.do(.OpenSettings)
+    b.turns_to("picture")
+    assert brief(b.on(.Tick)) == ""
+    assert brief(b.on(.PictureReady)) == "read the picture"
+    assert brief(b.on(.PictureReady)) == ""
+}

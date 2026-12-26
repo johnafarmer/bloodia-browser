@@ -53,6 +53,8 @@ pub enum Command {
     FindPrevious
     /// Opens the command bar, on the page's address when there is one.
     OpenCommandBar
+    /// Opens the downloads list, or closes it.
+    OpenDownloads
     ToggleSidebar
     /// Has the window fill the whole screen, or puts it back.
     ToggleFullScreen
@@ -149,13 +151,13 @@ priv fn Command.is_page_first(c: Command, system: System) -> bool {
         .CloseAllTabs | .MoveTabUp | .MoveTabDown | .TogglePin | .NewTabInGroup | .NewGroupWithTab | .CloseGroup => true
         .SplitPane | .NextPane | .PreviousPane | .MovePaneLeft | .MovePaneRight => true
         .OpenProfileMenu | .Back | .Forward | .Reload | .ForceReload | .Stop => true
-        .FindInPage | .FindNext | .FindPrevious => true
+        .FindInPage | .FindNext | .FindPrevious | .OpenDownloads => true
         .SwitchRecentTab { .. } | .ToggleSidebar => system == .Mac
         _ => false
     }
 }
 
-priv const LINUX: [Row; 51] = [
+priv const LINUX: [Row; 53] = [
     Row { mods: CTRL, key: "t", command: .NewTab }
     Row { mods: CTRL, key: "w", command: .CloseTab }
     Row { mods: CTRL | SHIFT, key: "k", command: .CloseAllTabs }
@@ -201,6 +203,8 @@ priv const LINUX: [Row; 51] = [
     Row { mods: CTRL, key: "l", command: .OpenCommandBar }
     Row { mods: 0, key: "F6", command: .OpenCommandBar }
     Row { mods: ALT, key: "d", command: .OpenCommandBar }
+    Row { mods: CTRL, key: "j", command: .OpenDownloads }
+    Row { mods: CTRL | ALT, key: "l", command: .OpenDownloads }
     Row { mods: CTRL, key: "s", command: .ToggleSidebar }
     Row { mods: CTRL | SHIFT, key: "l", command: .ToggleSidebar }
     Row { mods: CTRL | SHIFT, key: "f", command: .ToggleSidebar }
@@ -209,7 +213,7 @@ priv const LINUX: [Row; 51] = [
     Row { mods: CTRL | SHIFT, key: "q", command: .Quit }
 ]
 
-priv const MAC: [Row; 48] = [
+priv const MAC: [Row; 50] = [
     Row { mods: CMD, key: "t", command: .NewTab }
     Row { mods: CMD, key: "w", command: .CloseTab }
     Row { mods: CMD | SHIFT, key: "k", command: .CloseAllTabs }
@@ -252,6 +256,8 @@ priv const MAC: [Row; 48] = [
     Row { mods: CMD | SHIFT, key: "g", command: .FindPrevious }
     Row { mods: CMD, key: "l", command: .OpenCommandBar }
     Row { mods: CTRL, key: "F5", command: .OpenCommandBar }
+    Row { mods: CMD | SHIFT, key: "j", command: .OpenDownloads }
+    Row { mods: CMD | ALT, key: "l", command: .OpenDownloads }
     Row { mods: CMD, key: "s", command: .ToggleSidebar }
     Row { mods: CMD | SHIFT, key: "l", command: .ToggleSidebar }
     Row { mods: CMD | SHIFT, key: "f", command: .ToggleSidebar }

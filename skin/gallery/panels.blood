@@ -64,20 +64,61 @@ priv const ENGINE_ROWS: [(str, str); 11] = [
 ]
 
 priv fn page_of(section: skin.Section, move groups: Vec<skin.SettingGroup>) -> skin.SettingsView {
-    skin.SettingsView { section, sections: [.General, .Appearance, .Search], groups: move groups }
+    skin.SettingsView { section, sections: [.General, .Appearance, .Search], groups: move groups, search: skin.SettingSearch { keys: if section == .Appearance { "\u{2318}F" } else { "Ctrl+F" } } }
 }
 
-priv fn appearance(light: bool, blood: u32) -> skin.SettingsView {
+/// The page while `text` is looked for, in a build that has every section.
+priv fn found(text: str, title: str, move groups: Vec<skin.SettingGroup>, move sections: Vec<skin.FoundSection>) -> skin.SettingsView {
+    let results = skin.SettingResults { title: title.clone(), typed: skin.words_of(text), sections: move sections }
+    skin.SettingsView {
+        sections: [x.is for x in skin.SECTIONS], groups: move groups
+        search: skin.SettingSearch { field: typed_at(text, text.len(), text.len()), typing: true, results: .Some(results) }
+    }
+}
+
+/// `dark` finds a choice and a switch, `picture` cards that show how things are now, `s` more than fits, `advanced` a section by its name, and `moonlight` nothing.
+priv fn finds(text: str, light: bool) -> skin.SettingsView {
+    match text {
+        "dark" => {
+            let sites = skin.OptionRow { id: "dark-sites", name: "Dark mode for sites", note: "Darkens pages that have no dark look of their own", control: .Switch { on: false } }
+            found(text, "Found 2 settings", [appearance(light, 50).groups[0].clone(), skin.SettingGroup { title: "", body: .Options { of: [move sites] } }]
+                [skin.FoundSection { section: .Appearance, first: 0 }, skin.FoundSection { section: .WebPages, first: 1 }])
+        }
+        "s" => found(text, "Found 4 settings", [general().groups[0].clone(), appearance(light, 50).groups[0].clone(), appearance(light, 50).groups[2].clone(), search().groups[0].clone()]
+            [skin.FoundSection { section: .General, first: 0 }, skin.FoundSection { section: .Appearance, first: 1 }, skin.FoundSection { section: .Search, first: 3 }])
+        "picture" => {
+            let all = appearance(light, 50, .Picture)
+            found(text, "Found 3 settings", [all.groups[1].clone(), all.groups[2].clone()], [skin.FoundSection { section: .Appearance, first: 0 }])
+        }
+        "advanced" => found(text, "Found 1 section", [skin.SettingGroup { title: "", body: .Open { section: .Advanced } }], [skin.FoundSection { section: .Advanced, first: 0 }])
+        _ => found(text, "No match", [], [])
+    }
+}
+
+priv fn appearance(light: bool, blood: u32, back: skin.Backdrop = .Blood) -> skin.SettingsView {
     let cards: Vec<skin.Card> = [
         skin.Card { value: "dark", name: "Blood dark", note: "Near-black stone", still: .WindowDark }
         skin.Card { value: "light", name: "Blood light", note: "Ink on bone paper", still: .WindowLight }
         skin.Card { value: "system", name: "Match system", note: "Follows day and night", still: .WindowBoth }
     ]
     let slider = skin.OptionRow { id: "blood", name: "How much blood the window shows", note: "The mark is the usual amount", control: .Slider { value: blood, least: 0, most: 100, mark: .Some(50) } }
-    page_of(.Appearance, [
+    let backs: Vec<skin.Card> = [
+        skin.Card { value: "blood", name: "Moving blood", note: "Hangs, drips and answers", still: .MovingBlood }
+        skin.Card { value: "cathedral", name: "Cathedral", note: "The abbey and the walker", still: .Cathedral }
+        skin.Card { value: "picture", name: "Your picture", note: "Any photo you like", still: .OwnPicture }
+    ]
+    let groups: Vec<skin.SettingGroup> = [
         skin.SettingGroup { title: "Theme", body: .Cards { id: "theme", chosen: if light { 1 } else { 0 }, of: cards } }
-        skin.SettingGroup { title: "Blood", body: .Options { of: [move slider] } }
-    ])
+        skin.SettingGroup { title: "New tab", body: .Cards { id: "new-tab", chosen: match back { .Blood => 0, .Cathedral => 1, .Picture => 2 }, of: backs } }
+    ]
+    if back == .Picture {
+        groups.push(skin.SettingGroup { title: "Your picture", body: .Options { of: [
+            skin.OptionRow { id: "picture", name: "Picture", note: "Bloodia keeps its own copy", control: .Button { words: "Change it\u{2026}" } }
+            skin.OptionRow { id: "dim", name: "Dim", note: "How dark your picture gets", control: .Slider { value: skin.DIM.to_u32(), least: 0, most: skin.DIM_MOST.to_u32(), mark: .None } }
+        ] } })
+    }
+    groups.push(skin.SettingGroup { title: "Blood", body: .Options { of: [move slider] } })
+    page_of(.Appearance, move groups)
 }
 
 priv fn general() -> skin.SettingsView {
@@ -86,7 +127,10 @@ priv fn general() -> skin.SettingsView {
         skin.ChoiceRow { value: "asleep", name: "Open them, but load no pages", note: "A page loads when you pick its tab" }
         skin.ChoiceRow { value: "fresh", name: "Start fresh", note: "One window with a new tab" }
     ]
-    page_of(.General, [skin.SettingGroup { title: "When Bloodia starts", body: .Rows { id: "start", chosen: 0, of: ways, low: false } }])
+    page_of(.General, [
+        skin.SettingGroup { title: "When Bloodia starts", body: .Rows { id: "start", chosen: 0, of: ways, low: false } }
+        skin.SettingGroup { title: "Downloads", body: .Options { of: [skin.OptionRow { id: "downloads", name: "Downloads folder", note: "/made/up/Downloads", control: .Button { words: "Change\u{2026}" } }] } }
+    ])
 }
 
 priv fn search() -> skin.SettingsView {
@@ -104,7 +148,7 @@ priv fn controls() -> skin.SettingsView {
     ] } }])
 }
 
-priv fn with_settings(sites: [ui.ImageId], frame: skin.Frame, light: bool) -> skin.WindowView {
+fn with_settings(sites: [ui.ImageId], frame: skin.Frame, light: bool) -> skin.WindowView {
     let win = main_window(sites, frame, light)
     win.title = "Settings"
     win.sidebar.header = skin.HeaderView {}
@@ -116,10 +160,45 @@ priv fn with_settings(sites: [ui.ImageId], frame: skin.Frame, light: bool) -> sk
     win
 }
 
-priv fn with_find(sites: [ui.ImageId], frame: skin.Frame, light: bool, text: str, found: Option<(u64, u64)>) -> skin.WindowView {
+fn with_find(sites: [ui.ImageId], frame: skin.Frame, light: bool, text: str, found: Option<(u64, u64)>) -> skin.WindowView {
     let win = main_window(sites, frame, light)
     win.find = .Some(skin.FindView { field: typed_field(text, text.len()), found, typing: true })
     win
+}
+
+priv fn download(id: u64, name: str, ending: str, kind: skin.FileKind, state: skin.DownloadState, note: str) -> skin.DownloadRow {
+    skin.DownloadRow { id, name: name.clone(), ending: ending.clone(), note: note.clone(), kind, state }
+}
+
+priv fn with_downloads(sites: [ui.ImageId], frame: skin.Frame, light: bool, move rows: Vec<skin.DownloadRow>) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    win.sidebar.downloads = .Some(skin.DownloadsButton { open: true, coming: !rows.is_empty(), part: .Some(0.62) })
+    win.downloads = .Some(skin.DownloadsView { rows: move rows })
+    win
+}
+
+priv fn six_downloads() -> Vec<skin.DownloadRow> {
+    [
+        download(1, "blood-0.0.23-li", "nux-x64.tar.gz", .Archive, .Coming { part: .Some(0.62), paused: false }, "32.4 MB of 52.1 MB, 4 seconds left")
+        download(2, "opencode-deskt", "op-amd64.deb", .Archive, .Coming { part: .Some(0.43), paused: true }, "41.0 MB of 96.2 MB, paused")
+        download(3, "langua", "ge-tour.zip", .Archive, .Held, "Not a secure download")
+        download(4, "anomaly-", "wordmark.svg", .Picture, .Done, "84 KB")
+        download(5, "blood-style", "-guide.pdf", .Text, .Done, "1.3 MB")
+        download(6, "grep-ben", "chmarks.csv", .Text, .Failed, "Failed: the disk is full")
+    ]
+}
+
+/// Names that pretend, and the states the mockup does not show.
+priv fn odd_downloads() -> Vec<skin.DownloadRow> {
+    [
+        download(1, "Preparing", "", .Other, .Coming { part: .None, paused: false }, "0 bytes")
+        download(2, "a holiday picture with a very long name that goes on and on.jpg", "      .jpg.scr", .Other, .Held, "This type of file can do harm")
+        download(3, "\u{5ea}\u{5de}\u{5d5}\u{5e0}\u{5d4}", "_gpj.exe", .Other, .Held, "This type of file can do harm")
+        download(4, "map of the e", "stuary.webp", .Picture, .Gone, "Deleted")
+        download(5, "tid", "e tables.html", .Text, .Cancelled, "Cancelled")
+        download(6, "a report with a name far too long for one row of the li", "st, final.pdf", .Text, .Done, "2.0 GB")
+        download(7, "stream", "-of-no-known-size", .Other, .Coming { part: .None, paused: false }, "32.4 MB")
+    ]
 }
 
 fn more_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
@@ -132,7 +211,7 @@ fn more_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
             if w == 480 { win.command = .Some(skin.CommandView { field: typed_at("wiven", 2, 2), rows: rows_found(sites, ["Ctrl", "H"]) }) }
             list.push(Scene { name: "command-$w$end", w: w.to_f32(), h: h.to_f32(), win, typing: true, page: true })
         }
-        list.push(Scene { name: "command-bare$end", w: 1440.0, h: 960.0, win: with_command(sites, .Mac, light), typing: true, page: true, bare: true })
+        list.push(Scene { name: "command-bare$end", w: 1440.0, h: 960.0, win: behind(with_command(sites, .Mac, light), .Cathedral), typing: true, page: true, bare: true })
         list.push(Scene { name: "command-sly$end", w: 1440.0, h: 960.0, win: sly(sites, light), typing: true, page: true, over: .Some((600.0, 270.0)) })
         list.push(Scene { name: "command-sly-1000$end", w: 1000.0, h: 700.0, win: sly(sites, light), typing: true, page: true })
         list.push(Scene { name: "command-closing$end", w: 1440.0, h: 960.0, win: with_command(sites, .Mac, light), page: true, closing: 40 })
@@ -162,11 +241,19 @@ fn more_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
 
         for blood in [0u32, 100u32] {
             let win = with_settings(sites, .Linux, light)
-            win.body = .Settings(appearance(light, blood))
+            win.body = .Settings(skin.SettingsView { scroll: 300.0, ..appearance(light, blood) })
+            win.blood = blood.to_u8()
             list.push(Scene { name: "settings-blood-$blood$end", w: 1000.0, h: 700.0, win })
         }
         for (name, frame, w, h) in [("settings", skin.Frame.Mac, 1440.0f32, 960.0f32), ("settings-linux", .Linux, 1440.0, 960.0), ("settings-small", .Linux, 1000.0, 700.0), ("settings-low", .Linux, 1000.0, 500.0), ("settings-narrow", .Linux, 700.0, 700.0)] {
             list.push(Scene { name: "$name$end", w, h, win: with_settings(sites, frame, light) })
+        }
+        for (name, w, h, scroll) in [("", 1440.0f32, 960.0f32, 0.0f32), ("-small", 1000.0, 700.0, 330.0), ("-narrow", 700.0, 700.0, 1300.0)] {
+            let win = with_settings(sites, .Linux, light)
+            win.backdrop = .Picture
+            win.picture = 1
+            win.body = .Settings(skin.SettingsView { scroll, ..appearance(light, 50, .Picture) })
+            list.push(Scene { name: "settings-picture$name$end", w, h, win })
         }
         for (name, w, h) in [("search", 1440.0f32, 960.0f32), ("search-small", 1000.0, 700.0)] {
             let win = with_settings(sites, if w > 1200.0 { .Mac } else { .Linux }, light)
@@ -187,6 +274,15 @@ fn more_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
             win.body = .Settings(skin.SettingsView { sections: [x.is for x in skin.SECTIONS], ..appearance(light, 50) })
             list.push(Scene { name: "settings-$name$end", w: 1440.0, h, win })
         }
+        for (name, text, w, h) in [
+            ("find", "dark", 1440.0f32, 960.0f32), ("find-none", "moonlight", 1440.0, 960.0), ("find-many", "s", 1440.0, 1300.0), ("find-section", "advanced", 1440.0, 960.0)
+            ("find-picture", "picture", 1440.0, 960.0), ("find-picture-narrow", "picture", 700.0, 700.0), ("find-small", "dark", 1000.0, 700.0), ("find-none-small", "moonlight", 1000.0, 700.0), ("find-narrow", "dark", 700.0, 700.0)
+        ] {
+            let win = with_settings(sites, if w > 700.0 { .Mac } else { .Linux }, light)
+            win.body = .Settings(finds(text, light))
+            list.push(Scene { name: "settings-$name$end", w, h, win, typing: true })
+        }
+        site_scenes(sites, light, end, mut list)
         list.push(Scene { name: "settings-focus$end", w: 1000.0, h: 700.0, win: with_settings(sites, .Linux, light), tabs: 25 })
 
         list.push(Scene { name: "find$end", w: 1440.0, h: 960.0, win: with_find(sites, .Mac, light, "fast", .Some((17, 3))), typing: true, page: true })
@@ -204,6 +300,21 @@ fn more_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
             win.body = .Pair(skin.PairView { left: skin.PaneView { id: 1, host: "nga.gov" }, right: skin.PaneView { id: 4, host: "gutenberg.org" }, share, on_right })
             win.find = .Some(skin.FindView { field: typed_field(text, text.len()), found: .Some(found), typing: true })
             list.push(Scene { name: "$name$end", w: 1200.0, h: 800.0, win, typing: true, page: true })
+        }
+        list.push(Scene { name: "downloads$end", w: 1440.0, h: 960.0, win: with_downloads(sites, .Mac, light, six_downloads()), page: true })
+        list.push(Scene { name: "downloads-empty$end", w: 1440.0, h: 960.0, win: with_downloads(sites, .Mac, light, []), page: true })
+        list.push(Scene { name: "downloads-1000$end", w: 1000.0, h: 700.0, win: with_downloads(sites, .Mac, light, six_downloads()), page: true })
+        list.push(Scene { name: "downloads-odd$end", w: 1000.0, h: 700.0, win: with_downloads(sites, .Linux, light, odd_downloads()), over: .Some((340.0, 560.0)), page: true })
+        let short = with_downloads(sites, .Linux, light, six_downloads())
+        short.downloads = .Some(skin.DownloadsView { rows: six_downloads(), scroll: 90.0 })
+        list.push(Scene { name: "downloads-short$end", w: 640.0, h: 440.0, win: short, page: true })
+        for (name, button) in [
+            ("none", skin.DownloadsButton {}), ("coming", skin.DownloadsButton { coming: true, part: .Some(0.62) })
+            ("new", skin.DownloadsButton { mark: .New }), ("waits", skin.DownloadsButton { mark: .Waits })
+        ] {
+            let win = main_window(sites, .Mac, light)
+            win.sidebar.downloads = .Some(button)
+            list.push(Scene { name: "downloads-button-$name$end", w: 480.0, h: 300.0, win, page: true })
         }
 
         let refused = main_window(sites, .Linux, light)

@@ -14,11 +14,28 @@ pub struct Browser {
     /// The window that is closing, one page at a time.
     leaving: Option<WindowId>
     partings: Vec<Parting>
+    /// What pages ask and nobody has answered, oldest first.
+    asks: Vec<Ask>
+    /// The site whose answers are being looked at.
+    site: Option<SiteBook>
+    /// The sites each profile has answered, where the settings page has shown them.
+    site_lists: Vec<SiteList>
     quitting: bool
     /// Counts up with every step, and never goes back.
     now: u64
     /// The time as the platform last told it, in milliseconds.
     clock: u64
+    /// Newest first, of every profile that was opened in this run.
+    pub downloads: Vec<Download>
+    last_download: u64
+    /// Where the downloads of each profile go, as far as the engine was asked.
+    folders: Vec<DownloadsFolder>
+    /// When the downloads list last opened or changed the place of its rows.
+    moved: u64
+    /// Until when a second wish to end the app counts, though files are coming in.
+    warned: u64
+    /// The app ends whatever is coming in.
+    leaves_surely: bool
     /// Operations the platform has not taken yet.
     out: Vec<EngineOp>
     /// Whose title bar the windows have. The platform sets it before `start` when it is not this system's usual one, and
@@ -32,10 +49,17 @@ pub struct Browser {
     settings_unsaved: bool
     /// The profiles that are open, and so know the settings the engine carries out.
     told: Vec<ProfileId>
+    pub ext: ExtensionState
     system_light: bool
     less_motion: bool
+    /// The computer saves its battery.
+    saves_power: bool
+    /// Whether the platform says how far a window went, with `window_went`. It sets this before `start`.
+    pub knows_place: bool
     /// The file the person is picking.
     asking: Option<(WindowId, FileKind)>
+    /// The setting the folder being picked is for, and whose.
+    folder_for: Option<(str, ProfileId)>
     /// Counts the person's own pictures, so 0 is none. The platform sets it to 1 before `start` when `store` has one.
     pub picture: u64
     pictures: Pictures
@@ -56,10 +80,11 @@ pub fn Browser.new(move model: Model) -> Browser {
         }
     }
     Browser {
-        model: move model, screens: [], pages: [], icons: [], icons_seen: .None, focus: .None, leaving: .None, partings: [], quitting: false, now: 0, clock: 0, out: []
-        frame: if System.current() == .Mac { .Mac } else { .Linux }, tints_page: true, settings: Settings.new(), settings_unsaved: false, told: [], system_light: false, less_motion: false
+        model: move model, screens: [], pages: [], icons: [], icons_seen: .None, focus: .None, leaving: .None, partings: [], asks: [], site: .None, site_lists: [], quitting: false, now: 0, clock: 0, downloads: [], last_download: 0, folders: [], moved: 0, warned: 0, leaves_surely: false, out: []
+        frame: if System.current() == .Mac { .Mac } else { .Linux }, tints_page: true, settings: Settings.new(), settings_unsaved: false, told: [], system_light: false, less_motion: false, saves_power: false, knows_place: true
+        ext: ExtensionState {}
         random: 0, keys
-        asking: .None, picture: 0, pictures: Pictures {}
+        asking: .None, folder_for: .None, picture: 0, pictures: Pictures {}
     }
 }
 
@@ -118,8 +143,7 @@ fn Browser.handle(mut b: Browser, event: Event) {
             b.arrange()
             b.ask_for(window)
             b.give_keyboard(window)
-            b.pictures.wanted = b.picture != 0
-            b.next_picture()
+            b.pictures.lacking = true
         }
         .WindowFailed { window } => {
             // A window that never came up has nothing to bring back.
@@ -138,7 +162,10 @@ fn Browser.handle(mut b: Browser, event: Event) {
         }
         .WindowFocused { window } => {
             b.focus = .Some(window)
-            if b.screen(window) is .Some(s) { b.screens[s].chrome.active = true }
+            if b.screen(window) is .Some(s) {
+                if !b.screens[s].chrome.active { b.hold_strip(s) }
+                b.screens[s].chrome.active = true
+            }
             b.give_keyboard(window)
         }
         .WindowBlurred { window } => if b.screen(window) is .Some(s) { b.screens[s].chrome.active = false }
@@ -149,28 +176,47 @@ fn Browser.handle(mut b: Browser, event: Event) {
             else if chord.key == "Escape" && !b.escape_find(window) { b.dismiss(window) }
         }
         .PagePressed { window, page } => {
-            if b.screen(window) is .Some(s) { b.screens[s].chrome.pressed = false }
+            let had = false
+            if b.screen(window) is .Some(s) {
+                b.screens[s].chrome.pressed = false
+                // The question stays, but the page has the keyboard again.
+                had = std.mem.replace(mut b.screens[s].chrome.strip.keys, false)
+            }
             if page is .Some(p) { b.enter_pane(window, p) }
             b.dismiss(window)
+            if had { b.give_keyboard(window) }
         }
         .Message { window, msg } => b.receive(window, msg)
         .PageOpened { page } => b.page_opened(page)
-        .PageChanged { page, change } => b.page_changed(page, change)
+        .PageChanged { page, change } => {
+            b.page_changed(page, change)
+            b.question_hears(page, change)
+        }
         .PageFilled { page, on } => b.page_fills(page, on)
         .PageClosed { page } => b.page_closed(page)
         .Found { page, count, active, done } => b.found(page, count, active, done)
+        .PageBecameFile { page } => b.became_file(page)
+        .DownloadChanged { profile, item } => b.download_told(profile, item)
+        .ClosingAsked { request } => b.closing_asked(request)
+        .DownloadsListed { profile, items } => for item in items { b.download_changed(profile, item) }
+        .DownloadRemoved { profile, key } => b.download_removed(profile, key)
+        .DownloadsFolder(folder) => b.downloads_folder_told(folder.clone())
+        .FileMissing { id } => for d in mut b.downloads { if d.id == id { d.gone = true } }
+        .Extension { news } => b.extension_told(news)
         .IconFetched { address, file } => b.icon_fetched(address, file)
         .PageWanted { page } => if b.model.tab_of_page(page) is .Some(tab) { b.carry(b.model.switch_to(tab, b.tick())) }
         .PageOffered { opener, adopt, url, background } => b.take_offer(opener, adopt, url, background)
+        .PageArrived { window, profile, adopt, url, background } => b.take_arrival(window, profile, adopt, url, background)
+        .Asked { ask } => b.asked(ask)
+        .AskGone { id } => b.ask_gone(id)
+        .SitesReplied { profile, call, reply } => b.sites_replied(profile, call, reply)
         .Quitting => b.quitting = true
         .QuitCancelled => {
             b.quitting = false
+            b.leaves_surely = false
             if b.focus is .Some(window) { b.give_keyboard(window) }
         }
-        .Refused { page, wish } => {
-            if wish == .Download && page is .Some(p) { b.page_settled(p) }
-            b.notify(page, wish)
-        }
+        .Refused { page, wish } => b.notify(page, wish)
         .FilePicked { window, kind, path } => b.file_picked(window, kind, path)
         .PictureReady => b.picture_ready()
         .PictureFailed => b.picture_failed("Bloodia can't read that picture")
@@ -180,13 +226,18 @@ fn Browser.handle(mut b: Browser, event: Event) {
             b.system_light = light
             b.less_motion = less_motion
         }
+        .PowerSaved { on } => b.saves_power = on
         .Tick => b.time_passed()
     }
+    b.check_question()
+    b.follow_pages()
     let freed = b.close_orphans()
     freed.append_move(b.end_editing())
     b.arrange()
     for window in freed { b.give_keyboard(window) }
+    b.report_windows()
     b.ask_for_icons()
+    b.next_picture()
 }
 
 /// The window the person did this in, for an event that a person makes. It ends the closing of a window that a page held up.
@@ -225,6 +276,7 @@ fn Browser.receive(mut b: Browser, window: WindowId, msg: Msg) {
         .CloseTab { tab } => b.close_tab(tab)
         .MuteTab { tab, muted } => b.carry(b.model.mute(tab, muted))
         .ShowProfile { profile } => b.carry(b.model.switch_profile(window, profile, now))
+        .UseExtension { profile, act } => b.use_extension(window, profile, act)
         .Go { address } => if b.model.selected(window) is .Some(tab) { b.carry(b.model.navigate(tab, address)) }
     }
     // The window may be gone, or another one.
@@ -251,13 +303,14 @@ fn Browser.close_tab(mut b: Browser, id: TabId) {
     if b.model.tab(id) is .Some(tab) {
         if tab.page is .Some(page) { if b.is_open(page) { b.out.push(.AskToClose { page }); return } }
     }
+    if b.stay_for_downloads(id) { return }
     b.carry(b.model.close(id, b.tick()))
 }
 
 /// The last window ends the app and keeps its tabs for the next start. Any other asks its pages one after the other, and
 /// closes when all are gone. A page that stays keeps the window.
 fn Browser.close_window(mut b: Browser, window: WindowId) {
-    if b.model.windows.len() <= 1 { b.out.push(.Quit); return }
+    if b.model.windows.len() <= 1 { b.quit(); return }
     b.leaving = .Some(window)
     b.leave_next()
 }
@@ -287,18 +340,29 @@ priv fn Browser.page_closed(mut b: Browser, page: PageId) {
         b.leave_next()
         return
     }
-    if !b.part(page) { b.carry(b.model.page_closed(page, b.tick())) }
+    if !b.part(page) {
+        if b.model.tab_of_page(page) is .Some(tab) { let _ = b.stay_for_downloads(tab) }
+        b.carry(b.model.page_closed(page, b.tick()))
+    }
     if window is .Some(w) { b.keep_keyboard(w) }
 }
 
 /// An icon's address is kept in the session and in every row. Longer ones are pictures packed into an address.
 priv const MAX_ICON_ADDRESS: u64 = 65536
 
-priv fn Browser.page_changed(mut b: Browser, page: PageId, change: PageChange) {
+fn Browser.page_changed(mut b: Browser, page: PageId, change: PageChange) {
     let now = b.tick()
     if change is .Loading { loading: true } { b.lose_count(page) }
+    if change is .Crashed { b.drop_asks(page) }
+    if change is .Committed { .. } { b.drop_links(page) }
+    if b.live(page) is .Some(p) {
+        match change {
+            .Linked { link, url } => { b.pages[p].link = link.clone(); b.pages[p].linked = origin_of(url); return }
+            .Zoomed { percent } => { b.pages[p].zoom = percent; return }
+            _ => {}
+        }
+    }
     match change {
-        .Linked { link, url } => if b.live(page) is .Some(p) { b.pages[p].link = link; b.pages[p].linked = origin_of(url) }
         .NotOpened => {
             let window: Option<WindowId> = if b.live(page) is .Some(p) { .Some(b.pages[p].window) } else { .None }
             b.model.page_changed(page, change, now)
@@ -332,4 +396,17 @@ priv fn Browser.take_offer(mut b: Browser, opener: Option<PageId>, adopt: str, u
     // The tab must not pass for one of Bloodia's own pages.
     let address = if is_own_page(url) { "about:blank" } else { url.clone() }
     b.carry(b.model.open(window, NewTab { url: address, opener: .Some(tab), background, adopt: adopt.clone() }, b.tick()))
+}
+
+/// Takes in a page that no page opened, at the end of the window it was made for or in a new one.
+priv fn Browser.take_arrival(mut b: Browser, window: Option<WindowId>, profile: ProfileId, adopt: str, url: str, background: bool) {
+    let gone = if window is .Some(w) { b.model.window(w).is_none() } else { false }
+    if b.quitting || adopt.is_empty() || gone || b.model.profile(profile).is_none() {
+        b.out.push(.RefuseOffer { adopt: adopt.clone() })
+        return
+    }
+    let address = if is_own_page(url) { "about:blank" } else { url.clone() }
+    let now = b.tick()
+    let .Some(home) = window else { b.carry(b.model.open_window_for(profile, address, adopt, now)); return }
+    b.carry(b.model.open(home, NewTab { url: address, profile: .Some(profile), background, adopt: adopt.clone() }, now))
 }

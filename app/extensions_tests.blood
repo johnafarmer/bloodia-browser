@@ -1,0 +1,161 @@
+/// Extensions with no engine: each test says what the engine would.
+namespace app
+
+fn ExtensionOp.brief(op: ExtensionOp) -> str {
+    match op {
+        .List { profile } => "list-extensions ${profile.n}"
+        .Change { profile, extension, change } => {
+            let (name, args) = change.call(extension)
+            "${name["ac_extensions_".len()..name.len()]} ${profile.n} ${args.replace("\"id\":\"$extension\",", "").replace("\"id\":\"$extension\"", "").replace("\"", "")}"
+        }
+        .ReadButtons { page, extensions } => "read-buttons ${page.n} ${extensions.len()}"
+        .Press { page, extension } => "press ${page.n} $extension"
+        .FindPanel { page, extension } => "find-panel ${page.n} $extension"
+        .OpenView { view, address, kind, .. } => "open-view ${view.n} ${if kind == .Popup { "Popup" } else { "Panel" }} $address"
+        .CloseView { view } => "close-view ${view.n}"
+        .Report { window, report } => "report ${window.n} [${std.text.join(["${p.n}" for p in report.pages], " ")}] pinned ${report.pinned} active ${if report.active is .Some(p) { p.n } else { 0 }}${if report.focused { " focused" } else { "" }}${if report.filled { " filled" } else { "" }}${if report.done.is_empty() { "" } else { " done ${std.text.join(report.done, " ")}" }}"
+        .RefuseWindow { request, .. } => "refuse-window $request"
+        .Answer { request, yes } => "${if yes { "yes" } else { "no" }} $request"
+    }
+}
+
+priv const ONE: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+priv const TWO: str = "ccccccccccccccccdddddddddddddddd"
+const SEVENTH: ProfileId = ProfileId { n: 7 }
+
+fn plain_extension(id: str) -> Extension { Extension { id: id.clone(), name: "It", on: true, sites: .All, chosen: ["https://a.test/*"] } }
+
+/// The engine's answer to the question that is open.
+fn Browser.has_extensions(mut b: Browser, profile: ProfileId, items: Vec<Extension>, waiting: u64 = 0) {
+    let _ = b.on(.Extension { news: .Waiting { profile, count: waiting } })
+    let _ = b.on(.Extension { news: .Listed { profile, items: items.clone() } })
+}
+
+/// Time passes until the browser wants to do something.
+fn Browser.lets_gather(mut b: Browser) -> str {
+    let .Some(at) = b.wake_at() else { return "nothing" }
+    b.set_clock(at)
+    brief(b.on(.Tick))
+}
+
+fn Browser.changes(mut b: Browser, id: str, change: ExtensionChange, profile: ProfileId = DEFAULT_PROFILE) -> str {
+    b.send(.UseExtension { profile, act: .Change { id: id.clone(), change: change.clone() } })
+}
+
+test "a profile's extensions are asked for with its first page, and again once for all that changes in a moment" {
+    let b = Browser.new(Model.new())
+    b.set_clock(1000)
+    let _ = b.start("https://1.test/")
+    let _ = b.on(.WindowReady { window: b.window(0), width: 800.0, height: 600.0 })
+    assert brief(b.on(.PageOpened { page: b.page_at(0) })).ends_with(", list-extensions 0")
+    // Changed while the answer is on its way: it may be too old.
+    let changed = "{\"topic\":\"extensions.changed\",\"payload\":{\"profile\":\"\",\"changes\":[]}}"
+    for _ in 0..3 { assert brief(b.on(extension_news(changed) ?? .Tick)) == "" }
+    assert b.wake_at().is_none()
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)])
+    assert b.lets_gather() == "list-extensions 0" && b.wake_at().is_none()
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE), plain_extension(TWO)])
+    assert b.extensions(DEFAULT_PROFILE).len() == 2 && b.extensions(SEVENTH).is_empty()
+    // A second page of the profile asks for nothing, and news of a profile nobody has opened is not heard.
+    let _ = b.send(.Do { command: .NewTab })
+    let _ = b.send(.Go { address: "https://2.test/" })
+    assert !brief(b.on(.PageOpened { page: b.page_at(1) })).contains("list-extensions")
+    assert brief(b.on(.Extension { news: .Changed { profile: SEVENTH } })) == "" && b.wake_at().is_none()
+}
+
+test "a list that did not come leaves the last one, and does not end the asking" {
+    let b = browsing(1)
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)])
+    let _ = b.on(.Extension { news: .Changed { profile: DEFAULT_PROFILE } })
+    assert b.lets_gather() == "list-extensions 0"
+    let _ = b.on(extensions_listed(DEFAULT_PROFILE, "{\"error\":\"no\"}"))
+    assert b.extensions(DEFAULT_PROFILE).len() == 1
+    let _ = b.on(.Extension { news: .Changed { profile: DEFAULT_PROFILE } })
+    assert b.lets_gather() == "list-extensions 0"
+}
+
+test "each change becomes the engine's own call, and only one that fits" {
+    let cases: Vec<(ExtensionChange, str)> = [
+        (.Turn { on: false }, "set_enabled 0 {enabled:false}, keep extension-off=person")
+        (.Turn { on: true }, "")
+        (.Remove, "uninstall 0 {}")
+        (.Reach { sites: .OnPress }, "configure 0 {options:{siteAccess:onClick}}")
+        (.Reach { sites: .All }, "")
+        (.Reach { sites: .Nowhere }, "")
+        (.Site { site: "https://b.test/*", on: true }, "configure 0 {options:{grantSite:https://b.test/*}}")
+        (.Site { site: "https://a.test/*", on: false }, "configure 0 {options:{revokeSite:https://a.test/*}}")
+        (.Site { site: "https://b.test/*", on: false }, "")
+        (.Pin { on: true }, "configure 0 {options:{pinned:true}}")
+        (.Pin { on: false }, "")
+        (.Place { at: 2 }, "")
+        (.InPrivate { on: true }, "configure 0 {options:{incognito:true}}")
+        (.InPrivate { on: false }, "")
+    ]
+    for (change, does) in cases {
+        let b = browsing(1)
+        b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)])
+        let _ = b.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: ONE, has_button: true, has_panel: false }] } })
+        assert b.changes(ONE, change) == does
+        // Never for one that is not there, or in another profile.
+        assert b.changes(TWO, change) == "" && b.changes(ONE, change, SEVENTH) == ""
+    }
+}
+
+test "an extension the owner of the computer has set, and the one that comes with Bloodia, stay as they are" {
+    for e in [Extension { may_change: false, ..plain_extension(ONE) }, plain_extension(BUILT_IN_ID)] {
+        let b = browsing(1)
+        b.has_extensions(DEFAULT_PROFILE, [e.clone()])
+        assert !e.can_remove()
+        for change in [ExtensionChange.Remove, .Turn { on: false }, .Reach { sites: .OnPress }, .Site { site: "https://a.test/*", on: false }, .InPrivate { on: true }] { assert b.changes(e.id, change) == "" }
+    }
+}
+
+test "one that is off wants more only when the engine counts it and the person did not turn it off" {
+    let b = browsing(1)
+    let off = Extension { on: false, ..plain_extension(ONE) }
+    b.has_extensions(DEFAULT_PROFILE, [off.clone()], 1)
+    assert b.wants_more(DEFAULT_PROFILE, ONE) && !b.wants_more(DEFAULT_PROFILE, TWO) && !b.wants_more(SEVENTH, ONE)
+    b.has_extensions(DEFAULT_PROFILE, [off.clone()], 0)
+    assert !b.wants_more(DEFAULT_PROFILE, ONE)
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)], 1)
+    assert !b.wants_more(DEFAULT_PROFILE, ONE)
+
+    let _ = b.changes(ONE, .Turn { on: false })
+    // An answer from before the press still has it on.
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)], 1)
+    b.has_extensions(DEFAULT_PROFILE, [off.clone()], 1)
+    assert !b.wants_more(DEFAULT_PROFILE, ONE)
+    // It is remembered from one start to the next.
+    let saved = b.settings.to_saved()
+    let next = browsing(1)
+    next.settings.restore(saved)
+    next.has_extensions(DEFAULT_PROFILE, [off.clone(), Extension { on: false, ..plain_extension(TWO) }], 1)
+    assert !next.wants_more(DEFAULT_PROFILE, ONE) && next.wants_more(DEFAULT_PROFILE, TWO)
+    // On again, by the person or by itself, it can want more again.
+    assert next.lets_gather() == "nothing"
+    next.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)])
+    assert !next.settings.to_saved().contains("extension-off")
+}
+
+test "a removed extension leaves nothing behind in the settings" {
+    let b = browsing(1)
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)])
+    let _ = b.changes(ONE, .Turn { on: false })
+    b.has_extensions(DEFAULT_PROFILE, [Extension { on: false, ..plain_extension(ONE) }])
+    let _ = b.changes(ONE, .Remove)
+    assert !b.settings.to_saved().contains("extension-off")
+}
+
+test "a typed site becomes a pattern for that host alone" {
+    for (typed, pattern) in [("a.test", "*://a.test/*"), (" https://a.test/x?y ", "https://a.test/*"), ("http://a.test:8080/", "http://a.test/*"), ("https://good.test@bad.test/", "https://bad.test/*")] {
+        assert site_pattern(typed) == .Some(pattern.clone())
+    }
+    // Copied text can come with a no-break space or a mark in front.
+    for front in ["\u{a0}", "\u{feff}", "\u{3000} "] {
+        for (typed, pattern) in [("https://a.test/", "https://a.test/*"), ("HTTP://a.test/", "http://a.test/*"), ("a.test", "*://a.test/*")] { assert site_pattern("$front$typed") == .Some(pattern.clone()) }
+    }
+    for typed in ["", "two words", "*", "https://*/", "*.test", "<all_urls>", "file:///etc", "chrome://settings", "https://[::1]/"] { assert site_pattern(typed).is_none() }
+    let b = browsing(1)
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)])
+    assert b.send(.UseExtension { profile: DEFAULT_PROFILE, act: .AddSite { id: ONE, typed: "b.test" } }) == "configure 0 {options:{grantSite:*://b.test/*}}"
+}

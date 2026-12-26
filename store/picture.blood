@@ -20,10 +20,14 @@ pub struct PictureWork {
     pub root: str
     /// The file to copy, or `None` to read the copy there is.
     pub file: Option<str>
+    /// Whether the picture itself is wanted, or `small` alone. A new copy always gives both.
+    pub whole: bool = true
     /// What came of it. `None` when it failed, and then the copy there was is still there.
     pub picture: Option<image.Image> = .None
     /// The same picture, at most `SMALL_WIDTH` wide.
     pub small: Option<image.Image> = .None
+    /// How dark and light the picture is from place to place.
+    pub shades: skin.Shades = skin.Shades {}
     /// The file was a picture, and its copy could not be saved.
     pub unsaved: bool = false
 }
@@ -39,10 +43,16 @@ pub fn PictureWork.run(mut w: PictureWork) needs { std.sys.Fs } {
             w.unsaved = !save_copy(w.root, copy)
             if !w.unsaved { done = .Some(move picture) }
         }
-    } else { done = load_picture(w.root) }
-    if done is .Some(p) { w.small = try smaller(p) }
-    w.picture = move done
+    } else { done = load_picture(w.root, if w.whole { PICTURE_SIDE } else { SMALL_WIDTH }) }
+    let .Some(picture) = move done else { return }
+    w.small = try smaller(picture)
+    if !w.whole { return }
+    w.shades = skin.shades_of(picture.pixels, picture.w.to_u64(), picture.h.to_u64())
+    w.picture = .Some(move picture)
 }
+
+/// Whether what was wanted is there.
+pub fn PictureWork.worked(w: PictureWork) -> bool { if w.whole { w.picture.is_some() } else { w.small.is_some() } }
 
 priv fn smaller(p: image.Image) -> image.Image fails { image.Error } {
     let w = std.num.min(p.w, SMALL_WIDTH)
@@ -88,12 +98,13 @@ priv fn blank_clear(mut pixels: Vec<u8>) -> bool {
     clear
 }
 
-/// The copy, under the limits it was made with, or `None` when it is missing or not as Bloodia wrote it.
-fn load_picture(root: str) -> Option<image.Image> needs { std.sys.Fs } {
+/// The copy, under the limits it was made with, or `None` when it is missing or not as Bloodia wrote it. It may come smaller,
+/// but no narrower than `width`: most of the work and memory for a JPEG goes with its size.
+fn load_picture(root: str, width: u32) -> Option<image.Image> needs { std.sys.Fs } {
     try {
         let file = std.sys.Fs.read_regular_bounded_nofollow(picture_path(root), MAX_FILE)?
         let .Some(copy) = unseal_bytes(KIND, file.view_of()) else { return .None }
-        let _ = check(copy, [.Jpeg, .Png], PICTURE_SIDE)?
-        .Some(image.decode(copy, caps())?)
+        let head = check(copy, [.Jpeg, .Png], PICTURE_SIDE)?
+        .Some(if head.format == .Jpeg { decode_jpeg(copy, head.w, width)? } else { image.decode(copy, caps())? })
     } catch { std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
 }

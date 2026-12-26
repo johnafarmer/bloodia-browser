@@ -27,15 +27,28 @@ fn EngineOp.brief(op: EngineOp) -> str {
         .StopFinding { page } => "stop-finding ${page.n}"
         .AskToClose { page } => "ask ${page.n}"
         .FetchIcon { address, .. } => "fetch $address"
+        .ListDownloads { .. } => "list-downloads"
+        .CommandDownload { key, command, .. } => "${command.word()} $key"
+        .OpenFile { path, .. } => "open-file $path"
+        .ShowFile { path, .. } => "show-file $path"
+        .CheckFile { path, .. } => "check-file $path"
+        .ShowDownloadsFolder { .. } => "show-downloads-folder"
+        .AskDownloadsFolder { change, .. } => "downloads-folder ${change ?? "?"}"
+        .AnswerClosing { request, leave } => if leave { "leave $request" } else { "stay $request" }
         .RefuseOffer { adopt } => "refuse $adopt"
+        .Answer { ask, verdict, remember } => "answer ${ask.id} ${match verdict { .Allow => "allow", .Refuse => "refuse", .Dismiss => "dismiss" }}${if remember { " and remember" } else { "" }}"
+        .Zoom { page, percent } => "zoom ${page.n} $percent"
+        .CallSites { call, .. } => "sites ${call.service().0}"
         .MoveWindow { .. } => "move-window"
         .Minimize { .. } => "minimize"
         .Maximize { .. } => "maximize"
         .FillScreen { on, .. } => if on { "fill" } else { "unfill" }
         .LeaveFullScreen { page } => "leave ${page.n}"
         .AskFile { kind, .. } => if kind == .Image { "pick a picture" } else { "pick a folder" }
-        .UsePicture { file } => if file is .Some(path) { "copy $path" } else { "read the picture" }
+        .UsePicture { file, whole } => if file is .Some(path) { "copy $path" } else if whole { "read the picture" } else { "read the small picture" }
+        .DropPicture => "drop the picture"
         .KeepSettings { body } => "keep ${values_in(body)}"
+        .Extension { op: what } => what.brief()
         .Quit => "quit"
     }
 }
@@ -92,7 +105,7 @@ test "a page is asked for once its window is ready, then shown and given the key
     let p = b.page_at(0)
     assert brief(b.on(.WindowReady { window: w, width: 800.0, height: 600.0 })) == "place, open ${p.n}, focus-window"
     assert brief(b.on(.WindowReady { window: w, width: 800.0, height: 600.0 })) == ""
-    assert brief(b.on(.PageOpened { page: p })) == "show ${p.n}, focus ${p.n}"
+    assert brief(b.on(.PageOpened { page: p })) == "show ${p.n}, focus ${p.n}, list-extensions 0"
     assert brief(b.on(.PageOpened { page: p })) == ""
 }
 
@@ -274,6 +287,63 @@ test "an offer nobody can place is refused, and one can not pass for a page of B
     assert b.model.windows[0].lists[0].tabs[1].url == ""
     let _ = b.on(.Quitting)
     assert brief(b.on(.PageOffered { opener: .Some(one), adopt: "d", url: "https://2.test/", background: false })) == "refuse d"
+}
+
+test "a page that no page opened goes to the end of its window, and stays in the background when it should" {
+    let b = browsing(2)
+    let w = b.window(0)
+    let _ = b.send(.SelectTab { tab: b.tab_at(0) })
+    let one = b.page_at(0)
+    let ops = brief(b.on(.PageArrived { window: .Some(w), profile: DEFAULT_PROFILE, adopt: "a", url: "https://3.test/", background: false }))
+    let three = b.page_at(2)
+    assert ops == "adopt ${three.n} a"
+    assert brief(b.on(.PageOpened { page: three })) == "show ${three.n}, focus ${three.n}, hide ${one.n}"
+    let _ = b.on(.PageArrived { window: .Some(w), profile: DEFAULT_PROFILE, adopt: "b", url: "bloodia:settings", background: true })
+    assert brief(b.on(.PageOpened { page: b.page_at(3) })) == ""
+    assert b.shown_page(w) == .Some(three)
+    assert b.model.windows[0].lists[0].tabs[3].address() == "about:blank"
+}
+
+test "a page that no page opened keeps to its profile, and does not bring that profile forward" {
+    let b = browsing(1)
+    let w = b.window(0)
+    let other = ProfileId { n: 5 }
+    assert b.model.make_profile("Work", other.n)
+    let ops = b.on(.PageArrived { window: .Some(w), profile: other, adopt: "a", url: "https://2.test/", background: false })
+    let .Page { op: .Open { page, profile, .. } } = ops[0] else { assert false; return }
+    assert ops.len() == 1 && profile == other
+    assert b.model.windows[0].shows == DEFAULT_PROFILE
+    assert brief(b.on(.PageOpened { page })) == "list-extensions ${other.n}"
+    assert brief(b.on(.Message { window: w, msg: .ShowProfile { profile: other } })).starts_with("show ${page.n}")
+}
+
+test "a page asked for in a new window gets one of its own, with its profile" {
+    let b = browsing(1)
+    let other = ProfileId { n: 5 }
+    assert b.model.make_profile("Work", other.n)
+    assert brief(b.on(.PageArrived { window: .None, profile: other, adopt: "a", url: "https://2.test/", background: false })) == "open-window"
+    let w = b.window(1)
+    assert b.model.windows[1].shows == other && b.model.windows[1].lists[0].tabs.len() == 1
+    let page = b.model.windows[1].lists[0].tabs[0].page ?? PageId { n: 0 }
+    assert brief(b.on(.WindowReady { window: w, width: 800.0, height: 600.0 })).contains("adopt ${page.n} a")
+    assert brief(b.on(.PageOpened { page })).starts_with("show ${page.n}")
+    assert b.shown_page(b.window(0)) == .Some(b.page_at(0))
+}
+
+test "a page is refused when the window made for it does not come up" {
+    let b = browsing(1)
+    let _ = b.on(.PageArrived { window: .None, profile: DEFAULT_PROFILE, adopt: "a", url: "https://2.test/", background: false })
+    assert brief(b.on(.WindowFailed { window: b.window(1) })) == "refuse a, close-window"
+    assert b.model.windows.len() == 1
+}
+
+test "a page made for a window or a profile that is not there is refused" {
+    let b = browsing(1)
+    let w = b.window(0)
+    assert brief(b.on(.PageArrived { window: .Some(WindowId { n: 999 }), profile: DEFAULT_PROFILE, adopt: "a", url: "", background: false })) == "refuse a"
+    assert brief(b.on(.PageArrived { window: .Some(w), profile: ProfileId { n: 999 }, adopt: "b", url: "", background: false })) == "refuse b"
+    let _ = b.on(.Quitting)
+    assert brief(b.on(.PageArrived { window: .Some(w), profile: DEFAULT_PROFILE, adopt: "c", url: "", background: false })) == "refuse c"
 }
 
 test "a page the engine can not make leaves the tab, and a reload asks again" {

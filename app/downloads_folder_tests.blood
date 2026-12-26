@@ -1,0 +1,82 @@
+namespace app
+
+priv fn Browser.told_folder(mut b: Browser, profile: ProfileId, path: str, fixed: bool) { let _ = b.on(.DownloadsFolder(DownloadsFolder { profile, path: path.clone(), fixed })) }
+
+/// What stands under the setting's name in the first window, and what is on its button.
+priv fn Browser.folder_row(b: Browser) -> (str, str) {
+    for g in b.settings_view(0).groups { if g.body is .Options { of } { for o in of { if o.id == "downloads" { return (o.note.clone(), if o.control is .Button { words } { words.clone() } else { "" }) } } } }
+    ("no row", "")
+}
+
+test "the settings page asks where downloads go, once for each profile, and shows the engine's answer" {
+    let b = browsing(1)
+    let first = b.do(.OpenSettings)
+    assert first.contains("downloads-folder ?") && !first.contains("downloads-folder /")
+    assert !b.do(.ToggleSidebar).contains("downloads-folder")
+    assert b.folder_row() == ("", "Change\u{2026}")
+    b.told_folder(DEFAULT_PROFILE, "/made/up/Downloads", false)
+    b.told_folder(ProfileId { n: 9 }, "/made/up/Other", false)
+    assert b.folder_row().0 == "/made/up/Downloads"
+}
+
+test "a picked folder is kept and told to every open profile, and shows only once the engine took it" {
+    let b = browsing(1)
+    let (w, work) = (b.window(0), ProfileId { n: 9 })
+    let _ = b.do(.OpenSettings)
+    b.tell_settings(DEFAULT_PROFILE)
+    b.tell_settings(work)
+    b.told_folder(DEFAULT_PROFILE, "/old", false)
+    let _ = b.take_ops()
+    assert b.act_on(.PressSetting { id: "downloads" }).contains("pick a folder")
+    assert brief(b.on(.FilePicked { window: w, kind: .Folder, path: .Some("/new") })) == "downloads-folder /new, downloads-folder ?, downloads-folder /new, downloads-folder ?, keep downloads=/new"
+    assert b.settings.folder(DOWNLOADS) == .Some("/new")
+    assert b.folder_row().0 == "/old"
+    b.told_folder(DEFAULT_PROFILE, "/new", false)
+    assert b.folder_row().0 == "/new"
+    // One that opens later hears it too, and nobody hears anything while there is no choice.
+    b.tell_settings(ProfileId { n: 10 })
+    assert brief(b.take_ops()) == "downloads-folder /new, downloads-folder ?"
+    let plain = browsing(1)
+    plain.tell_settings(work)
+    assert plain.take_ops().is_empty()
+}
+
+test "calling the picker off changes nothing, and the picker's answer goes nowhere without the button" {
+    let b = browsing(1)
+    let w = b.window(0)
+    let _ = b.do(.OpenSettings)
+    let _ = b.act_on(.PressSetting { id: "downloads" })
+    let _ = b.on(.FilePicked { window: w, kind: .Folder, path: .None })
+    let _ = b.on(.FilePicked { window: w, kind: .Folder, path: .Some("/sneaked") })
+    assert b.settings.folder(DOWNLOADS).is_none()
+    for bad in ["", "Downloads", "../x"] { b.change(DOWNLOADS.plain(), bad) }
+    assert b.settings.folder(DOWNLOADS).is_none()
+}
+
+test "a folder set by policy cannot be changed, and the person is told" {
+    let b = browsing(1)
+    let _ = b.do(.OpenSettings)
+    b.told_folder(DEFAULT_PROFILE, "/srv", true)
+    assert !b.act_on(.PressSetting { id: "downloads" }).contains("pick a folder")
+    assert b.view(b.window(0)).notice.contains("owner")
+}
+
+test "an answer without a folder says nothing" {
+    for bad in ["", "{}", "[]", "{\"folder\":\"\"}", "{\"folder\":3}", "{\"error\":\"the folder must be an absolute path\"}", "{\"folder\":\"Downloads\"}"] { assert downloads_folder(DEFAULT_PROFILE, bad).is_none() }
+    let mac = "{\"topic\":\"downloads.folder\",\"payload\":{\"profile\":\"/x/Profile p000000000000000a\",\"folder\":\"/made/up/Downloads\",\"managed\":true}}"
+    assert download_news(mac) is .Some(.DownloadsFolder(f)) && f.profile == (ProfileId { n: 10 }) && f.fixed && f.path == "/made/up/Downloads"
+}
+
+test "a folder that only looks like another shows what is odd in its name, and is kept exact" {
+    let b = browsing(1)
+    let _ = b.do(.OpenSettings)
+    let odd = [("/made/up/a\tb", "/made/up/a\u{fffd}b"), ("/made/up/a\u{200b} b", "/made/up/a\u{fffd} b"), ("/made/up/a  b", "/made/up/a \u{fffd}b"), ("/made/up/a b ", "/made/up/a b\u{fffd}"), ("/made/up/a b", "/made/up/a b")]
+    for (path, shown) in odd {
+        b.told_folder(DEFAULT_PROFILE, path, false)
+        assert b.folder_row().0 == shown
+        // Drawing cleans the line once more.
+        assert skin.one_line(shown) == shown
+        b.change(DOWNLOADS.plain(), path)
+        assert b.settings.folder(DOWNLOADS) == .Some(path.clone())
+    }
+}

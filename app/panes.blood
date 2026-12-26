@@ -15,7 +15,8 @@ priv fn Browser.can_split(b: Browser, tab: TabId) -> bool { if b.model.tab(tab) 
 
 fn Browser.other_pane(mut b: Browser, window: WindowId) {
     let other: Option<TabId> = if b.model.shown_list(window) is .Some(list) { list.other_half(list.selected) } else { .None }
-    if other is .Some(tab) { b.carry(b.model.switch_to(tab, b.tick())) }
+    b.carry(b.model.switch_to(other ?? return, b.tick()))
+    if b.screen(window) is .Some(s) { b.enter_strip(s) }
 }
 
 /// A click on a pane's header goes to that pane. An empty one asks again what to put there.

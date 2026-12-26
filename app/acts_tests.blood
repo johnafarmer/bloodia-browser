@@ -144,7 +144,7 @@ test "profiles switch by key and in a circle, and a new one needs a random numbe
     assert b.do(.SwitchProfile { index: 8 }) == ""
 }
 
-test "a tab's menu does what it says, and its keys walk it" {
+test "a tab's menu does what it says" {
     let b = browsing(3)
     let ids = b.ids()
     let open = skin.Act.AskTabMenu { id: ids[0], x: 50.0, y: 200.0 }
@@ -154,10 +154,7 @@ test "a tab's menu does what it says, and its keys walk it" {
     assert b.pick("Mute").starts_with("mute $one true")
     let _ = b.act_on(open)
     assert labels(b.menu())[2] == "Unmute"
-    let down = skin.Act.Key { hot: skin.Hot { key: .Down, mods: ui.Mods {} } }
-    let enter = skin.Act.Key { hot: skin.Hot { key: .Enter, mods: ui.Mods {} } }
-    let _ = b.act_on(down)
-    let _ = b.act_on(enter)
+    let _ = b.pick("Pin")
     assert b.model.windows[0].lists[0].tabs[0].pinned
     let _ = b.act_on(.AskPinMenu { id: ids[0], x: 50.0, y: 200.0 })
     assert labels(b.menu()) == ["Unpin", "Duplicate", "Unmute", "Close", "Close others"]
@@ -210,8 +207,8 @@ test "the hidden sidebar comes out after a rest at the edge and leaves with the 
 test "a notice names what was refused, for its time, even when the clock is set back" {
     let b = browsing(1)
     b.set_clock(100000)
-    assert brief(b.on(.Refused { page: .Some(b.page_at(0)), wish: .Download })) == "cover 1"
-    assert b.view(b.window(0)).notice == "Bloodia can't download files yet"
+    assert brief(b.on(.Refused { page: .Some(b.page_at(0)), wish: .Extension })) == "cover 1"
+    assert b.view(b.window(0)).notice == "Bloodia can't add extensions yet"
     b.set_clock(50000)
     assert b.wake_at() == .Some(54000)
     b.set_clock(54000)
@@ -225,7 +222,7 @@ test "the host shown is the one the engine committed, whatever stands before it"
     assert b.view(w).sidebar.host == ""
     let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "https://bank.test@evil.test:8443/bank.test", failed: false } })
     assert b.view(w).sidebar.host == "evil.test:8443"
-    let _ = b.on(.PageChanged { page: b.page_at(0), change: .Linked { link: .Secure, url: "https://evil.test:8443/" } })
+    let _ = b.on(.PageChanged { page: b.page_at(0), change: .Linked { link: .Secure { issuer: "" }, url: "https://evil.test:8443/" } })
     assert b.view(w).sidebar.safety == .Secure
     let _ = b.send(.Go { address: "https://other.test/" })
     assert b.view(w).sidebar.host == "evil.test:8443"

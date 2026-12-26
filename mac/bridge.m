@@ -5,7 +5,7 @@
 #include <signal.h>
 #include <unistd.h>
 
-typedef bool (*Prepare)(void);
+typedef void (*Prepare)(void);
 typedef uint64_t (*Step)(uint64_t state, bool stopping);
 typedef bool (*Key)(uint64_t state, uint64_t window, uint32_t character, uint32_t mods, uint32_t stage);
 typedef bool (*Header)(uint64_t state, uint64_t window);
@@ -73,11 +73,11 @@ void bloodia_quit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ [[engine sharedEngine] quit]; });
 }
 
-// The engine refuses a page's permission requests by itself. Without a folder it uses the ones of an installed Ardia.
+// Without a folder the engine uses the ones of an installed Ardia.
 // `tools/run` names a throwaway one.
 static const char **withSettings(NSString *root, int *argc, const char **argv) {
-    const char *own[5] = {"--deny-permission-prompts"};
-    int count = 1;
+    const char *own[4];
+    int count = 0;
     if (!getenv("ARDIA_DATA_DIR")) {
         setenv("ARDIA_DATA_DIR", root.fileSystemRepresentation, 1);
         NSString *data = [@"--user-data-dir=" stringByAppendingString:[root stringByAppendingPathComponent:@"Chromium"]];
@@ -93,7 +93,7 @@ static const char **withSettings(NSString *root, int *argc, const char **argv) {
     return all;
 }
 
-// Only for first starts. Another launch must not move the download rule while this one is still reading it.
+// Only for first starts. Another launch must not touch the new profile while this one is still looking at it.
 // An interrupted launch releases the lock even if the engine never finished opening the profile.
 static int starting = -1;
 
@@ -134,9 +134,10 @@ static bool clearFirstLock(void) {
 @end
 
 @implementation BloodiaDelegate
-// The engine has checked for a new profile and taken its lock. It has yet to read any preferences.
-// A nonzero answer ends startup and releases the lock.
-- (int)engineDidAcquireProfileAtPath:(NSString *)path { return prepare && !prepare() ? 1 : 0; }
+- (int)engineDidAcquireProfileAtPath:(NSString *)path {
+    if (prepare) prepare();
+    return 0;
+}
 
 - (void)engineDidStart {
     if (starting >= 0) close(starting);
@@ -168,19 +169,19 @@ static bool clearFirstLock(void) {
 
 - (void)engineQuitCancelled { tell((Notice){.kind = NoticeQuitCancelled}, nil); }
 
-// Nil refuses a window the engine wants for itself, such as an installed web app's.
-- (id)engineWindowForNewBrowserOfProfile:(id)profile type:(NSString *)type { return nil; }
+// A page or an extension asks for a window. Nil has the engine open Chromium's own, which only the developer tools need.
+- (id)engineWindowForNewBrowserOfProfile:(id)profile type:(NSString *)type {
+    return [type isEqualToString:@"devtools"] ? nil : askedWindow();
+}
 
 - (BOOL)engineIsReservedKeyEvent:(NSEvent *)event { return routeEvent(event, KeyAsked); }
 - (BOOL)engineIsReservedKey:(NSString *)key unshiftedKey:(NSString *)plain modifiers:(NSEventModifierFlags)mods {
     return routeKey(windowFor(NSApp.keyWindow), plain.length ? plain : key, mods, KeyAsked);
 }
 
+- (void)engine:(id)sender permissionRequest:(NSDictionary *)request tab:(id)tab { tellPermission(tab, request); }
+- (void)engine:(id)sender permissionRequestDismissed:(NSString *)request { tellAskGone(request); }
 // Bloodia has no screens for these yet. Each is refused once the engine's call has returned, so no page waits for an answer.
-- (void)engine:(id)sender permissionRequest:(NSDictionary *)request tab:(id)tab {
-    dispatch_async(dispatch_get_main_queue(), ^{ [engine resolvePermission:request[@"id"] result:@"deny" remember:NO]; });
-}
-- (void)engine:(id)sender permissionRequestDismissed:(NSString *)request {}
 - (void)engine:(id)sender deviceChooser:(NSDictionary *)chooser tab:(id)tab {
     if (![chooser[@"open"] boolValue]) return;
     dispatch_async(dispatch_get_main_queue(), ^{ [engine cancelDeviceChooser:[chooser[@"id"] intValue]]; });
@@ -204,10 +205,10 @@ static bool clearFirstLock(void) {
 - (BOOL)engine:(id)sender extensionActionShortcut:(NSDictionary *)shortcut tab:(id)tab { return NO; }
 @end
 
-int bloodia_run(Step onStep, Key onKey, Header onHeader, Write onWrite, Prepare onPrepare,
+int bloodia_run(Step onStep, Key onKey, Header onHeader, Write onWrite, Prepare onPrepare, bool first,
                 const uint8_t *root, size_t length) {
     @autoreleasepool {
-        if (onPrepare && !clearFirstLock()) {
+        if (first && !clearFirstLock()) {
             fprintf(stderr, "bloodia: cannot take the new profile's lock\n");
             return 1;
         }
@@ -221,11 +222,11 @@ int bloodia_run(Step onStep, Key onKey, Header onHeader, Write onWrite, Prepare 
         engine = NSClassFromString(@"ArdiaCoreEngine");
         if (!engine) return 1;
         bool (*storage)(Class, NSString *, bool) = dlsym(RTLD_DEFAULT, "bloodiaStorage");
-        if (!storage || !storage(engine, text(root, length), onPrepare != NULL)) {
+        if (!storage || !storage(engine, text(root, length), first)) {
             fprintf(stderr, "Bloodia: cannot set up Safe Storage, so Bloodia does not start\n");
             return 1;
         }
-        prepare = onPrepare;
+        if (first) prepare = onPrepare;
         step = onStep;
         key = onKey;
         header = onHeader;

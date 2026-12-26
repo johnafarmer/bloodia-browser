@@ -1,0 +1,175 @@
+/// The sites a person has answered, in one box on the settings page. Each unfolds into its answers.
+namespace skin
+
+/// `origin` is the engine's name for the site, which every press goes by. `sum` is what its answers come to, empty until the
+/// engine has said.
+@derive(Eq)
+pub struct SiteEntry { pub origin: str, pub host: str, pub icon: ui.ImageId = ui.ImageId.none(), pub sum: str, pub open: bool, pub answers: Vec<SiteAnswerRow> }
+
+/// `kind` is the engine's word.
+@derive(Eq)
+pub struct SiteAnswerRow { pub kind: str, pub name: str, pub says: str, pub sign: Option<SiteSign> = .None }
+
+/// What stands there while no site is listed.
+@derive(Copy, Eq, Show)
+pub enum NoSites {
+    /// The engine has not said yet.
+    Waiting
+    None
+    Unreadable
+}
+
+/// A site's row, the line above it included, and one of its answers.
+priv const SITE_H: f32 = 46.0
+priv const ANSWER_H: f32 = 40.0
+priv const ANSWERS_PAD: f32 = 10.0
+priv const PICK_W: f32 = 96.0
+priv const PICK_H: f32 = 28.0
+
+/// A box narrower than this has "Take back all" on a line of its own, so that the site's name always has room beside it.
+priv const NAME_LEAST: f32 = 380.0
+
+/// Whether its answers show.
+priv fn SiteEntry.unfolded(e: SiteEntry) -> bool { e.open && !e.answers.is_empty() }
+
+/// Something to take back is there even when the answers cannot be read.
+priv fn SiteEntry.takes(e: SiteEntry) -> bool { e.unfolded() || (e.answers.is_empty() && !e.sum.is_empty()) }
+
+/// In a box `w` wide.
+fn SiteEntry.height(e: SiteEntry, w: f32) -> f32 {
+    let lines = (if e.unfolded() { e.answers.len() } else { 0 }) + if e.takes() && w < NAME_LEAST { 1 } else { 0 }
+    SITE_H + if lines > 0 { lines.to_f32() * ANSWER_H + ANSWERS_PAD } else { 0.0 }
+}
+
+fn sites_height(of: Vec<SiteEntry>, w: f32) -> f32 {
+    if of.is_empty() { return TALL_ROW + 1.0 }
+    let h: f32 = 1.0
+    for e in of { h += e.height(w) }
+    h
+}
+
+/// Where the site stands on the page, unfolded as it is. `None` when it is not listed.
+pub fn SettingsShape.site_spot(at: SettingsShape, s: SettingsView, origin: str) -> Option<ui.Rect> {
+    for n in 0..s.groups.len() {
+        let .Sites { of, .. } = s.groups[n].body else { continue }
+        let box = at.groups[n].at
+        let y = box.y + 1.0
+        for e in of {
+            if e.origin == origin { return .Some(ui.Rect.new(box.x, y, box.w, e.height(box.w))) }
+            y += e.height(box.w)
+        }
+    }
+    .None
+}
+
+/// Where the choices of an answer open in the window: their right edge under the button's, 5 below it.
+pub fn SettingsShape.answer_spot(at: SettingsShape, s: SettingsView, origin: str, kind: str) -> Option<(f32, f32)> {
+    let site = at.site_spot(s, origin)?
+    for g in s.groups {
+        let .Sites { of, .. } = g.body else { continue }
+        for e in of {
+            if e.origin != origin || !e.open { continue }
+            let i = e.answers.find_index({ a => a.kind == kind })?
+            let foot = site.y + SITE_H + i.to_f32() * ANSWER_H + (ANSWER_H + PICK_H) / 2.0
+            return .Some((at.area.x + site.right() - 16.0 - CHOICE_W, at.area.y + foot + 5.0 - s.scroll))
+        }
+    }
+    .None
+}
+
+priv fn in_box() -> ui.Id { ui.key("window").child("settings").child("in").child("page").child("in").child("sites").child("in") }
+
+/// The control for a site's row, and for one of its answers, for the app to give the keyboard to.
+pub fn site_control(origin: str) -> ui.Id { in_box().child("fold-$origin").child("in").child("hit") }
+pub fn answer_control(origin: str, kind: str) -> ui.Id { in_box().child("pick-$kind-$origin").child("in").child("hit") }
+
+/// `sight` is what of the page can be seen. A long list draws only what is there or near.
+fn site_list(mut v: ui.View<Act>, of: Vec<SiteEntry>, blank: NoSites, at: ui.Rect, sight: (f32, f32), look: Look) {
+    boxed(mut v, "sites", at, look) { mut v =>
+        if of.is_empty() { no_sites(mut v, blank, at.w, look); return }
+        let y: f32 = 1.0
+        for i in 0..of.len() {
+            let h = of[i].height(at.w)
+            if at.y + y + h > sight.0 - AROUND && at.y + y < sight.1 + AROUND { site(mut v, of[i], i, ui.Rect.new(1.0, y, at.w - 2.0, h), at, look) }
+            y += h
+        }
+    }
+}
+
+priv fn no_sites(mut v: ui.View<Act>, blank: NoSites, w: f32, look: Look) {
+    let (name, note) = match blank {
+        .Waiting => return
+        .None => ("No sites yet", "Most answers you give a site are listed here.")
+        .Unreadable => ("Could not read your answers", "Open this section again to try once more.")
+    }
+    let ink = Ink { size: 16.0, color: look.p.bright, under: look.p.raised, under_end: look.p.raised }
+    words(mut v, "name", name, ui.Rect.new(16.0, 12.0, w - 32.0, 22.0), ink)
+    words(mut v, "note", note, ui.Rect.new(16.0, 34.0, w - 32.0, 19.0), Ink { size: 14.0, color: look.p.second, ..ink })
+}
+
+/// `at` is in the box, which stands at `all` on the page.
+priv fn site(mut v: ui.View<Act>, e: SiteEntry, i: u64, at: ui.Rect, all: ui.Rect, look: Look) {
+    let p = look.p
+    let unfolds = !e.answers.is_empty()
+    let open = e.unfolded()
+    let narrow = all.w < NAME_LEAST
+    if i > 0 { fill(mut v, "line-$i", ui.Rect.new(at.x, at.y - 1.0, at.w, 1.0), p.line) }
+    let key = "fold-${e.origin}"
+    let row = ui.Rect.new(at.x, at.y, at.w, SITE_H - 1.0)
+    let takes = e.takes()
+    let take_w = if takes { v.measure_text("Take back all", ui.Font.sized(14.5, FACE)).ceil() + 30.0 } else { 0.0 }
+    let over = unfolds && v.hover_within(v.scope_id().child(key).child("in"))
+    let under = if over && !open { p.pressed } else { p.raised }
+    place(mut v, key, row, v.style(ui.Style { bg: .Some(under) })) { mut v =>
+        if unfolds {
+            press(mut v, if open { "${e.host}, unfolded" } else { "${e.host}: ${e.sum}" }, row.w, row.h, look, false, .UnfoldSite { origin: e.origin.clone() })
+            stays_in_sight(mut v, row.offset(all.x, all.y))
+            ring(mut v, row.w, row.h)
+            icon(mut v, "arrow", if open { icons.DOWN } else { icons.FORWARD }, ui.Rect.new(15.0, 15.5, 14.0, 14.0), if over { p.bright } else { p.second })
+        }
+        site_icon(mut v, "icon", e.icon, 45.0, 14.5, look)
+        let ink = Ink { size: 16.0, color: p.bright, under, under_end: under }
+        let end = if takes && !narrow { row.w - 15.0 - take_w - 12.0 } else { row.w - 15.0 }
+        // The name goes before the sum when there is no room for both.
+        let quiet = Ink { size: 14.0, color: p.second, ..ink }
+        let left = end - words_width(mut v, e.sum, quiet).ceil() - 16.0
+        let sums = !open && !e.sum.is_empty() && left - 77.0 >= std.num.min(words_width(mut v, e.host, ink) + 17.0, 140.0)
+        if sums { let _ = words_before(mut v, "sum", e.sum, end, row.h, quiet) }
+        host(mut v, e.host, ui.Rect.new(77.0, 0.0, (if sums { left } else { end }) - 77.0, row.h), ink)
+    }
+    let take_y = if narrow { at.h - ANSWERS_PAD - ANSWER_H + 6.0 } else { 8.5 }
+    if takes { site_button(mut v, "take-${e.origin}", "Take back all", "Take back all listed answers of ${e.host}", false, ui.Rect.new(at.right() - 15.0 - take_w, at.y + take_y, take_w, PICK_H), all, .TakeBackSite { origin: e.origin.clone() }, look) }
+    if !open { return }
+    fill(mut v, "under-$i", ui.Rect.new(at.x, at.y + SITE_H - 1.0, at.w, 1.0), p.line)
+    let n = e.answers.len().to_f32()
+    let side = ui.Rect.new(at.x + 24.0, at.y + SITE_H + 2.0, 5.0, n * ANSWER_H - 7.0)
+    fill(mut v, "side-$i", ui.Rect.new(side.x, side.y, 1.0, side.h), p.frame)
+    fill(mut v, "side-top-$i", ui.Rect.new(side.x, side.y, side.w, 1.0), p.frame)
+    fill(mut v, "side-foot-$i", ui.Rect.new(side.x, side.bottom() - 1.0, side.w, 1.0), p.frame)
+    for k in 0..e.answers.len() {
+        let a = e.answers[k]
+        let y = at.y + SITE_H + k.to_f32() * ANSWER_H
+        let from = if narrow { 40.0f32 } else { 73.0f32 }
+        if !narrow { icon(mut v, "sign-$i-$k", if a.sign is .Some(x) { x.icon() } else { icons.SHIELD }, ui.Rect.new(at.x + 46.0, y + 12.5, 15.0, 15.0), p.icon) }
+        words(mut v, "name-$i-$k", a.name, ui.Rect.new(at.x + from, y, at.w - from - 27.0 - PICK_W, ANSWER_H), Ink { size: 15.5, color: p.text, under: p.raised, under_end: p.raised })
+        let pick = ui.Rect.new(at.right() - 15.0 - PICK_W, y + (ANSWER_H - PICK_H) / 2.0, PICK_W, PICK_H)
+        site_button(mut v, "pick-${a.kind}-${e.origin}", a.says, "${a.name} for ${e.host}: ${a.says}", true, pick, all, .AskSiteAnswer { origin: e.origin.clone(), kind: a.kind.clone() }, look)
+    }
+}
+
+/// A button with a line around it, with an arrow when it opens choices. A key held on does not press it.
+priv fn site_button(mut v: ui.View<Act>, key: str, text: str, label: str, opens: bool, at: ui.Rect, all: ui.Rect, act: Act, look: Look) {
+    let p = look.p
+    let over = v.hover_within(v.scope_id().child(key).child("in"))
+    let under = if over { p.pressed } else { p.raised }
+    place(mut v, key, at, v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(p.frame), bg: .Some(under) })) { mut v =>
+        press(mut v, label, at.w, at.h, look, false, act)
+        stays_in_sight(mut v, at.offset(all.x, all.y))
+        // The toolkit draws its ring from 2 to 3.5 points outside this shape.
+        let ring = v.style(ui.Style { focus_for: v.scope_id().child("hit"), radius: 3.0 })
+        place(mut v, "ring", ui.Rect.new(0.0, 0.0, at.w, at.h), ring) { mut _v => }
+        let from = if opens { 12.0f32 } else { 15.0f32 }
+        say(mut v, "text", text, ui.Rect.new(from, 0.0, at.w - from - if opens { 24.0 } else { 0.0 }, at.h), 14.5, if over { p.bright } else { p.text })
+        if opens { icon(mut v, "arrow", icons.DOWN, ui.Rect.new(at.w - 22.0, (at.h - 13.0) / 2.0, 13.0, 13.0), p.second) }
+    }
+}

@@ -1,0 +1,179 @@
+/// The field "Find a setting" on the settings page: what is typed there, what it finds, and where the keyboard goes.
+namespace app
+
+struct SettingSearch {
+    field: ui.TextField = ui.TextField {}
+    /// The keyboard is in the field.
+    typing: bool = false
+    /// Worked out when the text changes, and not when a setting in it does.
+    found: Vec<FoundSetting> = []
+    /// The page's tab. What was typed goes when the person leaves it.
+    tab: Option<TabId> = .None
+    /// How far the section had scrolled before.
+    before: f32 = 0.0
+    /// How far the list of sections has.
+    list_scroll: f32 = 0.0
+    /// Where the keyboard was last sent on the page. Without one it is on the section that shows.
+    to: SettingSpot = .Section
+    /// Counts those times, so that each one is carried out.
+    sent: u64 = 0
+    /// The title a screen reader was last told.
+    told: str = ""
+}
+
+enum SettingSpot {
+    Section
+    Field
+    /// The first control of what was found.
+    First
+    Setting { id: str }
+    /// A site in the list of those answered, or one of its answers.
+    Site { origin: str }
+    Answer { origin: str, kind: str }
+}
+
+/// Whether there is something to look for. Blanks are nothing.
+fn SettingSearch.finds(x: SettingSearch) -> bool { !skin.one_line(x.field.value).is_empty() }
+
+fn SettingSearch.send(mut x: SettingSearch, move to: SettingSpot) {
+    x.to = move to
+    x.sent += 1
+}
+
+/// The key for finding words, while settings show.
+fn Browser.open_setting_search(mut b: Browser, s: u64) {
+    b.screens[s].chrome.search.field.select_all()
+    b.to_setting_field(s)
+}
+
+/// Above the column the field scrolls along with it, and the keyboard brings it back.
+priv fn Browser.to_setting_field(mut b: Browser, s: u64) {
+    b.screens[s].chrome.search.send(.Field)
+    if b.settings_shape(s).stacked { b.screens[s].chrome.settings_scroll = 0.0 }
+}
+
+fn Browser.edit_setting_search(mut b: Browser, s: u64, change: ui.FieldChange) {
+    let clean = change.clone()
+    if change.operation is .Paste { clean.text = skin.pasted_line(change.text) }
+    let (was, found) = (b.screens[s].chrome.search.field.value.clone(), b.screens[s].chrome.search.finds())
+    let _ = b.screens[s].chrome.search.field.apply_change(clean)
+    if b.screens[s].chrome.search.field.value == was { return }
+    if !found { b.screens[s].chrome.search.before = b.screens[s].chrome.settings_scroll }
+    b.screens[s].chrome.settings_scroll = if b.screens[s].chrome.search.finds() { 0.0 } else { b.screens[s].chrome.search.before }
+    b.find_setting(s)
+}
+
+priv fn Browser.find_setting(mut b: Browser, s: u64) {
+    let profile = b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE
+    b.screens[s].chrome.search.found = b.settings.find(b.screens[s].chrome.search.field.value, profile)
+}
+
+/// Escape and the X: with a text it goes, and the section is back as it was. Without one the keyboard goes to the section.
+fn Browser.clear_setting_search(mut b: Browser, s: u64) {
+    let had = !b.screens[s].chrome.search.field.value.is_empty()
+    b.drop_setting_search(s)
+    if had { b.to_setting_field(s) } else { b.screens[s].chrome.search.send(.Section) }
+}
+
+/// Takes the text away and brings the section back.
+fn Browser.drop_setting_search(mut b: Browser, s: u64) {
+    let x: view SettingSearch = b.screens[s].chrome.search
+    let (finds, before) = (x.finds(), x.before)
+    let empty = SettingSearch { tab: x.tab, list_scroll: x.list_scroll, sent: x.sent, typing: x.typing }
+    if finds { b.screens[s].chrome.settings_scroll = before }
+    b.screens[s].chrome.search = move empty
+}
+
+/// Enter in the field only moves the keyboard, so it can never change a setting that was not looked at.
+fn Browser.to_first_found(mut b: Browser, s: u64) {
+    if !b.screens[s].chrome.search.found.is_empty() { b.screens[s].chrome.search.send(.First) }
+}
+
+/// Opens the section at the first of its settings that was found.
+fn Browser.open_found(mut b: Browser, s: u64, section: skin.Section) {
+    let id = ""
+    for f in b.screens[s].chrome.search.found { if id.is_empty() && f.section == section { id = f.id.clone() } }
+    b.drop_setting_search(s)
+    b.show_section(s, section)
+    if id.is_empty() { b.screens[s].chrome.search.send(.Section); return }
+    if b.settings_shape(s).spot(b.settings_view(s), id) is .Some(at) { b.show_setting(s, at.y, at.bottom()) }
+    b.screens[s].chrome.search.send(.Setting { id })
+}
+
+fn Browser.enter_setting_search(mut b: Browser, s: u64, on: bool) {
+    b.screens[s].chrome.search.typing = on
+    // Came there by itself, the keyboard is brought back there after a menu.
+    if on { b.screens[s].chrome.search.to = .Field }
+}
+
+/// The text goes with the page, and a setting that no longer applies takes the list with it.
+fn Browser.keep_setting_search(mut b: Browser, s: u64) {
+    let now = b.settings_tab(s)
+    if b.screens[s].chrome.search.tab != now {
+        b.drop_setting_search(s)
+        b.screens[s].chrome.search.tab = now
+        b.screens[s].chrome.search.typing = false
+    }
+    let profile = b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE
+    let gone = b.screens[s].chrome.search.found.any { f => !f.id.is_empty() && !(b.settings.setting(f.id) is .Some(x) && b.settings.shows(x, profile)) }
+    if gone { b.find_setting(s) }
+    b.screens[s].chrome.search.list_scroll = std.num.clamp(b.screens[s].chrome.search.list_scroll, 0.0, b.settings_shape(s).list_room())
+}
+
+/// Where the scene's keyboard goes for the last `send`.
+fn Browser.setting_spot(b: Browser, s: u64) -> ui.Id {
+    let section = skin.settings_section(b.screens[s].chrome.section)
+    match b.screens[s].chrome.search.to {
+        .Section => section
+        .Field => skin.setting_field()
+        .First => b.settings_view(s).control("") ?? skin.setting_field()
+        .Setting { id } => b.settings_view(s).control(id) ?? section
+        .Site { origin } => b.site_control(s, origin, "") ?? section
+        .Answer { origin, kind } => b.site_control(s, origin, kind) ?? section
+    }
+}
+
+fn Browser.setting_search_view(b: Browser, s: u64) -> skin.SettingSearch {
+    let x: view SettingSearch = b.screens[s].chrome.search
+    let c: view Chrome = b.screens[s].chrome
+    skin.SettingSearch { field: x.field.clone(), typing: x.typing && !c.has_panel(), keys: keys_of(System.current(), .FindInPage) }
+}
+
+/// The groups of everything found, and what is said over them. Settings that share a box in their section and stand next to
+/// each other here too share one again.
+fn Browser.found_view(b: Browser, s: u64, profile: ProfileId, mut groups: Vec<skin.SettingGroup>) -> skin.SettingResults {
+    let x: view SettingSearch = b.screens[s].chrome.search
+    let sections: Vec<skin.FoundSection> = []
+    let count: u64 = 0
+    for sign in skin.SECTIONS {
+        if !x.found.any({ f => f.section == sign.is }) { continue }
+        let first = groups.len()
+        let (box, last, alone) = (0u64, 0u64, true)
+        for what in b.settings.list {
+            if what.about.section != sign.is || !b.settings.shows(what, profile) { continue }
+            let choice = what.kind is .Choice { .. }
+            if choice || alone || !what.about.title.is_empty() { box += 1 }
+            alone = choice
+            if !x.found.any({ f => f.id == what.about.id }) { continue }
+            b.add_setting(mut groups, what, profile, box == last)
+            last = box
+            count += 1
+        }
+        if groups.len() == first { groups.push(skin.SettingGroup { title: "", body: .Open { section: sign.is } }) }
+        sections.push(skin.FoundSection { section: sign.is, first })
+    }
+    let title = if sections.is_empty() { "No match" }
+        else if count > 0 { "Found $count setting${if count == 1 { "" } else { "s" }}" }
+        else { "Found ${sections.len()} section${if sections.len() == 1 { "" } else { "s" }}" }
+    skin.SettingResults { title, typed: skin.words_of(x.field.value), sections }
+}
+
+/// Measures the field, and tells a screen reader what was found when that changes. Call it before drawing.
+fn Browser.measure_setting_search(mut b: Browser, s: u64, sh: ui.Window) needs { ui.WindowHost } {
+    if b.on_settings(s).is_none() { return }
+    skin.measure_setting_field(mut b.screens[s].chrome.search.field, sh)
+    let title = if b.settings_view(s).search.results is .Some(r) { r.title.clone() } else { "" }
+    if title == b.screens[s].chrome.search.told { return }
+    if !title.is_empty() { let _ = sh.a11y_announce(title, true) }
+    b.screens[s].chrome.search.told = title
+}

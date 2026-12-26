@@ -1,0 +1,251 @@
+/// When the blood behind the new tab page moves, and that it takes nothing from the page.
+namespace app
+
+const SECOND: u64 = 1_000_000_000
+
+/// A window with one tab on the new tab page, drawn, at time 0.
+priv fn blank_desk() -> Desk {
+    let d = linux_desk(1)
+    let _ = d.browser.on(.Message { window: d.at, msg: .Do { command: .NewTab } })
+    d.draw()
+    d
+}
+
+priv fn Desk.host(mut d: Desk, kind: u32, x: i32, y: i32) {
+    d.browser.feel(d.at, ui.engine.HostEvent { kind, mods: 0, a: x * 16, b: y * 16, t_ns: 0 })
+}
+
+/// How many seconds the blood goes on by itself from `from`, looked at 60 times a second for a minute.
+priv fn Desk.runs(mut d: Desk, from: u64) -> f32 {
+    for i in 0u64..3600u64 { if d.browser.move_blood(d.at, from + i * SECOND / 60, .Movement).is_none() { return i.to_f32() / 60.0 } }
+    60.0
+}
+
+priv fn Desk.pool(d: Desk) -> skin.PoolView { d.browser.view(d.at).pool ?? skin.PoolView {} }
+
+test "a press on the blood splashes it and leaves the keyboard, what is typed and every control alone" {
+    let d = blank_desk()
+    d.kind("blod")
+    let _ = d.press(.Left, ui.Mods {})
+    let _ = d.browser.move_blood(d.at, SECOND, .Movement)
+    let before = d.pool()
+    for (x, y) in [(640.0f32, 685.0f32), (640.0, 150.0), (900.0, 500.0), (100.0, 690.0)] {
+        assert d.input(.Down { x, y }) == ""
+        assert d.input(.Up { x, y }) == ""
+    }
+    // The cursor is still before the last letter.
+    d.kind("o")
+    assert d.browser.view(d.at).body is .NewTab(p) && p.typed == "blood"
+    for i in 1u64..6u64 { let _ = d.browser.move_blood(d.at, SECOND + i * SECOND / 60, .Movement) }
+    let after = d.pool()
+    let top: f32 = 0.0
+    for h in after.surface { top = std.num.max(top, h.abs()) }
+    assert top > 1.0 && after.balls != before.balls
+    // The controls over it still get their own presses.
+    let line = skin.new_tab_words(d.browser.view(d.at), 1000.0, 700.0, SIDEBAR)[0]
+    let _ = d.input(.Down { x: line.x + 5.0, y: line.y + 20.0 })
+    let _ = d.input(.Up { x: line.x + 5.0, y: line.y + 20.0 })
+    d.kind("s")
+    assert d.browser.view(d.at).body is .NewTab(p) && p.typed.len() == 6
+    assert d.click(100.0, row_y(0)) != ""
+}
+
+test "on a new tab page in the front window it moves for ten seconds after the last pointer or key" {
+    let d = blank_desk()
+    let took = d.runs(0)
+    assert took > 9.5 && took < 11.5
+    let still = d.browser.view(d.at)
+    assert d.runs(20 * SECOND) == 0.0 && d.browser.view(d.at) == still
+    d.host(ui.engine.EV_MOVE, 500, 300)
+    let moved = d.runs(30 * SECOND)
+    assert moved > 9.5 && moved < 11.5
+    d.host(ui.engine.EV_KEY, 0, 0)
+    assert d.runs(50 * SECOND) > 9.5
+    // A window that cannot draw it does not move it.
+    d.host(ui.engine.EV_KEY, 0, 0)
+    assert d.browser.move_blood(d.at, 70 * SECOND, .Unready).is_none()
+}
+
+test "behind another window neither the pointer nor time moves it for long" {
+    let d = blank_desk()
+    let _ = d.event(.WindowBlurred { window: d.at })
+    assert d.runs(0) < 6.5
+    d.host(ui.engine.EV_MOVE, 500, 300)
+    assert d.runs(20 * SECOND) == 0.0
+}
+
+test "beside a web page it lies still until the window moves, and with the sidebar hidden it never does" {
+    let d = linux_desk(1)
+    let page = d.browser.view(d.at)
+    assert page.body is .NewTab(_) == false && page.pool.is_some()
+    let _ = d.runs(0)
+    let still = d.browser.view(d.at)
+    for (kind, x) in [(ui.engine.EV_MOVE, 100i32), (ui.engine.EV_KEY, 0), (ui.engine.EV_TEXT, 0)] { d.host(kind, x, 650) }
+    assert d.runs(20 * SECOND) == 0.0 && d.browser.view(d.at) == still
+    d.browser.window_went(d.at, 60.0, 0.0)
+    let took = d.runs(40 * SECOND)
+    assert took > 1.0 && took < 7.0
+    d.browser.window_went(d.at, 0.0, 0.0)
+    assert d.runs(60 * SECOND) == 0.0
+    let _ = d.browser.on(.Message { window: d.at, msg: .Do { command: .ToggleSidebar } })
+    d.browser.window_went(d.at, 60.0, 0.0)
+    assert d.browser.view(d.at).pool.is_none() && d.runs(80 * SECOND) == 0.0
+}
+
+test "the next picture is due a sixtieth or a thirtieth after the last one began, and never while movement rests" {
+    let d = blank_desk()
+    for (saves, lasts) in [(false, 16_666_667u64), (true, 33_333_333u64)] {
+        let _ = d.event(.PowerSaved { on: saves })
+        let now = if saves { 5 * SECOND } else { SECOND }
+        for _ in 0..20 {
+            assert d.browser.move_blood(d.at, now, .Movement) == .Some(now + lasts)
+            let picture = d.pool()
+            // An input that is drawn in between shows the blood as it was, and puts nothing off.
+            assert d.browser.move_blood(d.at, now + 5_000_000, .Movement) == .Some(now + lasts)
+            // After a slow frame it is due, and still waits.
+            assert d.browser.move_blood(d.at, now + lasts + 9_000_000, .Input) == .Some(now + lasts)
+            assert d.pool() == picture
+            now += lasts
+        }
+    }
+}
+
+test "find, settings and a web page have the pool beside them, and a page that fills the screen has none" {
+    let d = linux_desk(1)
+    let _ = d.runs(0)
+    let still = d.pool()
+    assert still.level < 700.0
+    // Looking for words is typing on a web page.
+    let _ = d.browser.on(.Message { window: d.at, msg: .Do { command: .FindInPage } })
+    d.kind("blood")
+    d.host(ui.engine.EV_KEY, 0, 0)
+    assert d.browser.view(d.at).find.is_some() && d.runs(10 * SECOND) == 0.0 && d.pool() == still
+    d.browser.window_went(d.at, 80.0, 0.0)
+    assert d.runs(20 * SECOND) > 1.0 && d.browser.view(d.at).find.is_some()
+    // A window that fills the screen keeps its sidebar. A page that does so covers it.
+    let _ = d.event(.WindowFilled { window: d.at, on: true })
+    assert d.browser.view(d.at).pool.is_some()
+    let page = d.browser.screens[0].shown ?? PageId { n: 0 }
+    let _ = d.event(.PageFilled { page, on: true })
+    d.browser.window_went(d.at, 80.0, 0.0)
+    assert d.browser.view(d.at).pool.is_none() && d.runs(30 * SECOND) == 0.0
+    let _ = d.event(.PageFilled { page, on: false })
+    assert d.browser.view(d.at).pool.is_some()
+    let _ = d.browser.on(.Message { window: d.at, msg: .Do { command: .OpenSettings } })
+    d.draw()
+    let _ = d.runs(40 * SECOND)
+    d.host(ui.engine.EV_MOVE, 600, 300)
+    assert d.runs(50 * SECOND) == 0.0
+    for ball in d.pool().balls { assert ball.r == 0.0 }
+    d.browser.window_went(d.at, 80.0, 0.0)
+    assert d.runs(60 * SECOND) > 1.0
+}
+
+test "where the desktop keeps the window's place to itself, taking it and letting go move the blood" {
+    for tells in [true, false] {
+        let d = blank_desk()
+        d.browser.knows_place = tells
+        let _ = d.runs(0)
+        let from = 20 * SECOND
+        let _ = d.event(.Message { window: d.at, msg: .Did { act: .MoveWindow } })
+        assert (d.runs(from) > 0.0) == !tells
+        // The desktop takes the pointer. Nothing is let go before it is back.
+        d.host(ui.engine.EV_MOVE, -1, -1)
+        assert d.runs(from * 2) == 0.0
+        d.host(ui.engine.EV_MOVE, 400, 20)
+        let _ = d.browser.move_blood(d.at, from * 3, .Movement)
+        for i in 1u64..20u64 { let _ = d.browser.move_blood(d.at, from * 3 + i * SECOND / 60, .Movement) }
+        let top: f32 = 0.0
+        for h in d.pool().surface { top = std.num.max(top, h.abs()) }
+        assert (top > 0.5) == !tells
+    }
+}
+
+test "less motion holds it still" {
+    let d = blank_desk()
+    let _ = d.event(.SystemLook { light: false, less_motion: true })
+    let picture = d.pool()
+    d.host(ui.engine.EV_MOVE, 500, 300)
+    d.browser.window_went(d.at, 90.0, 0.0)
+    assert d.runs(0) == 0.0 && d.pool() == picture
+    let _ = d.event(.SystemLook { light: false, less_motion: false })
+    assert d.runs(SECOND) > 1.0
+}
+
+test "a saved battery leaves it its answers, 30 pictures a second and three seconds at most" {
+    let d = blank_desk()
+    let _ = d.event(.PowerSaved { on: true })
+    assert d.runs(0) < 3.2
+    let still = d.browser.view(d.at)
+    d.host(ui.engine.EV_MOVE, 500, 300)
+    d.kind("x")
+    d.host(ui.engine.EV_KEY, 0, 0)
+    assert d.runs(10 * SECOND) == 0.0 && d.pool() == (still.pool ?? skin.PoolView {})
+    let (pictures, last) = (0u64, d.pool())
+    let _ = d.input(.Down { x: 640.0, y: 685.0 })
+    let _ = d.input(.Up { x: 640.0, y: 685.0 })
+    for i in 0u64..1000u64 {
+        assert d.browser.move_blood(d.at, 20 * SECOND + i * 1_000_000, .Movement).is_some()
+        let now = d.pool()
+        if now != last { pictures += 1 }
+        last = move now
+    }
+    assert pictures >= 25 && pictures <= 34
+    let left = d.runs(21 * SECOND)
+    assert left > 1.0 && left < 2.3
+    let _ = d.event(.Message { window: d.at, msg: .Do { command: .NewTab } })
+    let _ = d.event(.PowerSaved { on: false })
+}
+
+test "a pointer that wakes the window a thousand times a second gets no more pictures than a screen shows" {
+    let d = blank_desk()
+    let pictures: u64 = 0
+    let last = d.pool()
+    for i in 0u64..1000u64 {
+        d.host(ui.engine.EV_MOVE, 300 + (i % 400).to_i32(), 300)
+        assert d.browser.move_blood(d.at, i * 1_000_000, .Movement).is_some()
+        let now = d.pool()
+        if now != last { pictures += 1 }
+        last = move now
+    }
+    assert pictures > 50 && pictures <= 72
+}
+
+test "another theme, another backdrop, the slider at 0 and a page that fills the screen leave no blood moving" {
+    let d = blank_desk()
+    d.browser.change(NEW_TAB.plain(), "cathedral")
+    let _ = d.event(.Tick)
+    assert d.browser.view(d.at).pool.is_none() && d.runs(0) == 0.0
+    d.browser.change(NEW_TAB.plain(), "blood")
+    d.browser.change(BLOOD.plain(), "0")
+    let _ = d.event(.Tick)
+    assert d.runs(20 * SECOND) < 4.0
+    assert d.pool().level >= 700.0
+}
+test "two pages side by side have the pool beside them, and it moves only with the window" {
+    let d = linux_desk(3)
+    let _ = d.runs(0)
+    let (left, right) = (d.browser.model.windows[0].lists[0].tabs[0].id, d.browser.model.windows[0].lists[0].tabs[1].id)
+    let _ = d.browser.model.put_beside(left, right, true, 9)
+    let _ = d.event(.Tick)
+    let _ = d.browser.on(.Message { window: d.at, msg: .SelectTab { tab: left } })
+    d.draw()
+    let v = d.browser.view(d.at)
+    assert v.body is .Pair(_) && v.pool.is_some()
+    let _ = d.runs(10 * SECOND)
+    for (kind, x) in [(ui.engine.EV_MOVE, 100i32), (ui.engine.EV_KEY, 0), (ui.engine.EV_TEXT, 0)] { d.host(kind, x, 650) }
+    assert d.runs(20 * SECOND) == 0.0
+    for ball in d.pool().balls { assert ball.r == 0.0 }
+    d.browser.window_went(d.at, 80.0, 0.0)
+    assert d.runs(30 * SECOND) > 1.0
+    // A pane that nothing was chosen for is plain, with the command bar over it. It has no blood of its own.
+    let _ = d.browser.on(.Message { window: d.at, msg: .SelectTab { tab: d.browser.model.windows[0].lists[0].tabs[2].id } })
+    let _ = d.browser.on(.Message { window: d.at, msg: .Do { command: .SplitPane } })
+    d.draw()
+    assert d.browser.view(d.at).body is .Pair(pair) && pair.right.empty
+    let _ = d.runs(40 * SECOND)
+    d.host(ui.engine.EV_MOVE, 800, 400)
+    d.kind("blood")
+    assert d.runs(50 * SECOND) == 0.0
+    for ball in d.pool().balls { assert ball.r == 0.0 }
+}

@@ -13,6 +13,10 @@ void bloodia_place(uint64_t, float, float, float, float);
 @interface NSObject (BloodiaPage)
 - (void)tabDidChangeURL:(id)tab;
 @end
+@interface BloodiaTabs (Engine)
+- (void)window:(ArdiaCoreWindow *)owner didInsertTab:(ArdiaCoreTab *)tab opener:(ArdiaCoreTab *)opener disposition:(NSString *)how;
+- (void)window:(id)owner didRemoveTab:(ArdiaCoreTab *)tab;
+@end
 
 @interface TestWindow : NSWindow
 @property bool unseen;
@@ -28,6 +32,12 @@ void bloodia_place(uint64_t, float, float, float, float);
 @interface TestView : NSView
 @end
 @implementation TestView
+@end
+
+// The engine's name for the view around a page.
+@interface WebContentsViewCocoa : NSView
+@end
+@implementation WebContentsViewCocoa
 @end
 
 @implementation ArdiaCoreProfile
@@ -49,7 +59,7 @@ void bloodia_place(uint64_t, float, float, float, float);
 @implementation ArdiaCoreTab
 - (instancetype)init {
     self = [super init];
-    self.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
+    self.view = [[WebContentsViewCocoa alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
     TestView *inner = [[TestView alloc] initWithFrame:self.view.bounds];
     CALayer *tree = [CALayer layer];
     inner.layer = [CALayer layer];
@@ -77,7 +87,13 @@ void bloodia_place(uint64_t, float, float, float, float);
 @end
 
 static NSMutableArray<ArdiaCoreTab *> *tabs;
+@interface ArdiaCoreWindow ()
+@property NSArray<ArdiaCoreTab *> *holds;
+@property bool closed;
+@end
 @implementation ArdiaCoreWindow
+- (NSArray<ArdiaCoreTab *> *)tabsForProfile:(ArdiaCoreProfile *)profile { return self.holds; }
+- (void)close { self.closed = true; }
 - (instancetype)initWithContentRect:(NSRect)rect {
     self = [super init];
     _window = [[NSWindow alloc] initWithContentRect:rect styleMask:0 backing:NSBackingStoreBuffered defer:YES];
@@ -96,7 +112,9 @@ static NSMutableArray<ArdiaCoreTab *> *tabs;
 static NSMutableArray<NSString *> *told;
 static TestWindow *window;
 static NSView *canvas;
+static NSMutableArray<NSValue *> *arrivals;
 void tell(Notice notice, NSData *text) {
+    if (notice.kind == NoticeArrived) [arrivals addObject:[NSValue valueWithBytes:&notice objCType:@encode(Notice)]];
     if (notice.kind != NoticeCommitted && notice.kind != NoticeTitled) return;
     [told addObject:[[NSString alloc] initWithData:text ?: [NSData data] encoding:NSUTF8StringEncoding]];
 }
@@ -108,6 +126,8 @@ bool isQuitting(void) { return false; }
 void withProfile(NSString *name, void (^then)(ArdiaCoreProfile *)) { then([ArdiaCoreProfile new]); }
 bool routeEvent(NSEvent *event, uint32_t stage) { return false; }
 void closePicker(NSWindow *owner) {}
+void askClosing(void (^answer)(BOOL leave)) { answer(true); }
+void tellLink(ArdiaCoreTab *tab, NSDictionary *request) {}
 void *blood_mac_nswindow(uint64_t host) { return (__bridge void *)window; }
 void *blood_mac_view(uint64_t host) { return (__bridge void *)canvas; }
 
@@ -122,6 +142,11 @@ static void change(uint64_t from, uint64_t to) {
     bloodia_show(to);
     bloodia_hide(from);
 }
+static Notice arrival(NSUInteger at) {
+    Notice notice;
+    [arrivals[at] getValue:&notice size:sizeof notice];
+    return notice;
+}
 static id kept(BloodiaPage *page) { return [page valueForKey:@"oldPicture"]; }
 
 int main(void) {
@@ -129,6 +154,7 @@ int main(void) {
         [NSApplication sharedApplication];
         tabs = [NSMutableArray array];
         told = [NSMutableArray array];
+        arrivals = [NSMutableArray array];
         window = [[TestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         window.releasedWhenClosed = NO;
         canvas = [[NSView alloc] initWithFrame:window.contentView.bounds];
@@ -176,6 +202,64 @@ int main(void) {
         [two arriveAt:@"https://2.test/again" title:@"Page"];
         run(0.05);
         assert(([told isEqual:@[ @"https://2.test/again", @"Page" ]]));
+
+        // A window the engine asks for stays unseen until one of Blood's has taken its place, with every page in it.
+        ArdiaCoreWindow *made = askedWindow();
+        assert(made.window.alphaValue == 0 && made.window.ignoresMouseEvents);
+        made.holds = @[ [ArdiaCoreTab new], [ArdiaCoreTab new] ];
+        for (ArdiaCoreTab *tab in made.holds) [[BloodiaTabs shared] window:made didInsertTab:tab opener:nil disposition:@"foreground_tab"];
+        run(0.05);
+        assert(arrivals.count == 1 && arrival(0).window == 0);
+        assert(bloodia_open_window(1, 2));
+        ArdiaCoreWindow *old = windowNumbered(2).owner;
+        bloodia_open_page(20, 2, NULL, 0, NULL, 0, 0, arrival(0).value);
+        run(0.05);
+        assert(windowNumbered(2).owner == made && old.closed && !made.closed);
+        assert(arrivals.count == 2 && arrival(1).window == 2);
+
+        // One whose page nobody takes goes with it. A page of a window of ours goes to that window.
+        ArdiaCoreWindow *lost = askedWindow();
+        ArdiaCoreTab *page = [ArdiaCoreTab new];
+        [[BloodiaTabs shared] window:lost didInsertTab:page opener:nil disposition:@"foreground_tab"];
+        [[BloodiaTabs shared] window:lost didRemoveTab:page];
+        [[BloodiaTabs shared] window:made didInsertTab:[ArdiaCoreTab new] opener:nil disposition:@"background_tab"];
+        run(0.05);
+        assert(lost.closed && arrivals.count == 3 && arrival(2).window == 2 && arrival(2).flags == 1);
+
+        // When the first page of a window that waits closes, the next one asks for the window. The last one closes it.
+        ArdiaCoreWindow *left = askedWindow();
+        NSArray<ArdiaCoreTab *> *group = @[ [ArdiaCoreTab new], [ArdiaCoreTab new], [ArdiaCoreTab new] ];
+        for (ArdiaCoreTab *tab in group) [[BloodiaTabs shared] window:left didInsertTab:tab opener:nil disposition:@"foreground_tab"];
+        run(0.05);
+        assert(arrivals.count == 4);
+        [[BloodiaTabs shared] window:left didRemoveTab:group[0]];
+        run(0.05);
+        assert(!left.closed && arrivals.count == 5 && arrival(4).window == 0 && arrival(4).value == arrival(3).value + 1);
+        [[BloodiaTabs shared] window:left didRemoveTab:group[2]];
+        run(0.05);
+        assert(!left.closed && arrivals.count == 5);
+        [[BloodiaTabs shared] window:left didRemoveTab:group[1]];
+        run(0.05);
+        assert(left.closed && arrivals.count == 5);
+
+        // Until then nothing but the bridge may hold the window. It is still whole when Blood's takes it over.
+        __weak ArdiaCoreWindow *only;
+        ArdiaCoreTab *lone = [ArdiaCoreTab new];
+        @autoreleasepool {
+            only = askedWindow();
+            [[BloodiaTabs shared] window:only didInsertTab:lone opener:nil disposition:@"foreground_tab"];
+        }
+        run(0.05);
+        ArdiaCoreWindow *taken = takeAsked(lone);
+        assert(taken && taken == only && taken.window);
+
+        // For a right-click menu the page's view names the engine's window, once and in the same turn.
+        assert(two.view.window == window);
+        assert(![w.shown respondsToSelector:NSSelectorFromString(@"tab:shareFromContextMenu:")]);
+        assert(two.view.window == w.owner.window && two.view.window == window);
+        assert(![w.shown respondsToSelector:NSSelectorFromString(@"tab:shareFromContextMenu:")]);
+        run(0.05);
+        assert(two.view.window == window);
         [window orderOut:nil];
     }
     return 0;

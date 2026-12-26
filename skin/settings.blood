@@ -11,19 +11,21 @@ fn settings(mut v: ui.View<Act>, win: WindowView, s: SettingsView, look: Look) {
     let ground = v.style(ui.Style { clip_children: true, bg: .Some(p.surface) })
     place(mut v, "settings", at.area, ground) { mut v =>
         // In the page's own box, so a panel over it keeps them. A control takes a key first: the slider keeps Home and End.
-        for (key, by) in [(ui.KeyIn.Up, -LINE_STEP), (.Down, LINE_STEP), (.PageUp, -page), (.PageDown, page), (.Home, -ENDLESS), (.End, ENDLESS)] {
+        for (key, by) in [(ui.KeyIn.Up, -LINE_STEP), (.Down, LINE_STEP), (.PageUp, -page), (.PageDown, page), (.Home, -at.tall), (.End, at.tall)] {
             v.key(key, ui.Mods {}, .ScrollSettings { by })
         }
         let all = ui.Rect.new(0.0, -s.scroll, at.area.w, std.num.max(at.tall, at.area.h))
         place(mut v, "page", all, ui.StyleId.none()) { mut v =>
-            sections(mut v, if at.stacked { at.nav } else { at.nav.offset(0.0, s.scroll) }, at.stacked, s, look)
+            sections(mut v, if at.stacked { at.nav } else { at.nav.offset(0.0, s.scroll) }, at, s, look)
             let c = at.column
-            say(mut v, "title", s.section.sign().name, ui.Rect.new(c.x, c.y, c.w, 37.0), 34.0, p.bright)
+            say(mut v, "title", if s.search.results is .Some(r) { r.title } else { s.section.sign().name }, ui.Rect.new(c.x, c.y, c.w, 37.0), 34.0, p.bright)
             trim(mut v, ui.Rect.new(c.x, c.y + 56.0, c.w, TRIM_H), p.surface, look)
-            for i in 0..s.groups.len() { group(mut v, s.groups[i], at.groups[i], c, i, at.stacked && i == 0, win, look) }
+            if s.search.results is .Some(r) { found_settings(mut v, s, r, at, win, look) }
+            else { for i in 0..s.groups.len() { group(mut v, s.groups[i], at.groups[i], c, i, at.stacked && i == 0, win, look) } }
         }
+        if s.search.results.is_some() { v.key(.Escape, ui.Mods {}, .ClearSettingSearch) }
         // Inside the clip: the box around it reaches over the sidebar.
-        v.on_input() { move e => turned(e) }
+        if at.list_room() > 0.0 { v.on_input() { move e => if e.x < NAV_W { over_list(e) } else { turned(e) } } } else { v.on_input() { move e => turned(e) } }
         let room = at.room()
         if room > 0.0 {
             let bar = std.num.max(at.area.h * at.area.h / at.tall, 24.0)
@@ -33,9 +35,14 @@ fn settings(mut v: ui.View<Act>, win: WindowView, s: SettingsView, look: Look) {
     }
 }
 
-/// The wheel goes only to the front control that asks for input, so each control passes it on this way.
-priv fn turned(e: ui.InputEvent) -> ui.Reply<Act> {
-    if e.kind is .Wheel { dy, .. } && dy != 0.0 { .Send(.ScrollSettings { by: dy }) } else { .Pass }
+/// The wheel goes only to the front control that asks for input, so each control passes it on this way. Held down, Enter and
+/// Space press a control once.
+fn turned(e: ui.InputEvent) -> ui.Reply<Act> {
+    match e.kind {
+        .Wheel { dy, .. } if dy != 0.0 => .Send(.ScrollSettings { by: dy })
+        .Key { key: .Enter | .Space, repeat: true } => .Take
+        _ => .Pass
+    }
 }
 
 /// Has the page scroll to the control just drawn when the keyboard comes to it. One under the pointer is in sight, and
@@ -49,29 +56,59 @@ fn stays_in_sight(mut v: ui.View<Act>, at: ui.Rect) {
 /// not go.
 fn goes_up(mut v: ui.View<Act>) { v.on_key(.Tab, ui.Mods { shift: true }, .ToSections) }
 
-priv fn sections(mut v: ui.View<Act>, at: ui.Rect, stacked: bool, s: SettingsView, look: Look) {
+/// The title, the field, and a row for each section. In a low window the rows scroll below the field.
+priv fn sections(mut v: ui.View<Act>, at: ui.Rect, shape: SettingsShape, s: SettingsView, look: Look) {
     let p = look.p
     place(mut v, "nav", at, v.style(ui.Style { bg: .Some(p.page) })) { mut v =>
+        let stacked = shape.stacked
         let line = if stacked { ui.Rect.new(0.0, at.h - 1.0, at.w, 1.0) } else { ui.Rect.new(at.w - 1.0, 0.0, 1.0, at.h) }
         fill(mut v, "line", line, p.line)
         say(mut v, "title", "Settings", ui.Rect.new(25.0, 30.0, at.w - 40.0, 28.0), 20.0, p.bright)
-        for i in 0..s.sections.len() {
-            section(mut v, s.sections[i], s.sections[i] == s.section, ui.Rect.new(14.0, NAV_TOP + i.to_f32() * NAV_STEP, at.w - 29.0, NAV_ROW), stacked, look)
+        search_field(mut v, s.search, ui.Rect.new(25.0, FIELD_Y, at.w - 51.0, FIELD_FOOT), shape.area.h * 0.9, look)
+        // Above the column the list would push what was found out of sight.
+        if stacked && s.search.results.is_some() { return }
+        let clip = v.style(ui.Style { clip_children: true })
+        place(mut v, "rows", ui.Rect.new(0.0, NAV_TOP, at.w - 1.0, at.h - NAV_TOP - 1.0), clip) { mut v =>
+            for i in 0..s.sections.len() {
+                let row = ui.Rect.new(14.0, i.to_f32() * NAV_STEP - s.list_scroll, at.w - 29.0, NAV_ROW)
+                section(mut v, s.sections[i], s, row, shape, look)
+            }
         }
     }
 }
 
-/// A row of the list. Choosing the section that shows goes to its top.
-priv fn section(mut v: ui.View<Act>, which: Section, on: bool, at: ui.Rect, stacked: bool, look: Look) {
+/// A row of the list. Choosing the section that shows goes to its top. What was found is no section, so no row is chosen
+/// then, and those without a result step back.
+priv fn section(mut v: ui.View<Act>, which: Section, s: SettingsView, at: ui.Rect, shape: SettingsShape, look: Look) {
     let p = look.p
+    let on = which == s.section && s.search.results.is_none()
+    let away = s.search.results is .Some(r) && !r.sections.is_empty() && !r.sections.any({ f => f.section == which })
     let sign = which.sign()
-    let under = if on { p.pressed } else if v.hover_within(v.scope_id().child(sign.key).child("in")) { p.hover } else { p.page }
+    let over = v.hover_within(v.scope_id().child(sign.key).child("in"))
+    let under = if on { p.pressed } else if over { p.hover } else { p.page }
     place(mut v, sign.key, at, v.style(ui.Style { radius: 3.0, bg: .Some(under) })) { mut v =>
         press(mut v, if on { "${sign.name}, chosen" } else { sign.name }, at.w, at.h, look, false, .PickSection { section: which })
-        if stacked { stays_in_sight(mut v, at) }
+        if shape.stacked { stays_in_sight(mut v, ui.Rect.new(at.x, at.y + NAV_TOP, at.w, at.h + if which == s.sections[s.sections.len() - 1] { TITLED * 2.0 } else { 0.0 })) } else { list_row(mut v, at.offset(0.0, s.list_scroll), shape.list_room() > 0.0) }
         ring(mut v, at.w, at.h)
-        icon(mut v, "icon", sign.icon, ui.Rect.new(11.0, 9.5, 15.0, 15.0), if on { p.text } else { p.icon })
-        say(mut v, "name", sign.name, ui.Rect.new(37.0, 0.0, at.w - 48.0, at.h), 14.5, if on { p.bright } else { p.text })
+        icon(mut v, "icon", sign.icon, ui.Rect.new(11.0, 9.5, 15.0, 15.0), if on { p.text } else if away { p.off } else { p.icon })
+        say(mut v, "name", sign.name, ui.Rect.new(37.0, 0.0, at.w - 48.0, at.h), 14.5, if on { p.bright } else if away && !over { p.quiet } else { p.text })
+    }
+}
+
+/// The wheel over the list, where the list itself scrolls.
+priv fn over_list(e: ui.InputEvent) -> ui.Reply<Act> {
+    if e.kind is .Wheel { dy, .. } && dy != 0.0 { .Send(.ScrollSections { by: dy }) } else { turned(e) }
+}
+
+/// Has the list bring its row into sight with the keyboard, and scroll by the wheel over it.
+priv fn list_row(mut v: ui.View<Act>, at: ui.Rect, scrolls: bool) {
+    let over = v.hover_within(v.last_id())
+    v.on_input() { move e =>
+        match e.kind {
+            .Focus if scrolls && !over => .Send(.ShowSection { top: at.y, foot: at.bottom() })
+            _ if scrolls => over_list(e)
+            _ => turned(e)
+        }
     }
 }
 
@@ -79,16 +116,23 @@ priv fn section(mut v: ui.View<Act>, which: Section, on: bool, at: ui.Rect, stac
 priv fn group(mut v: ui.View<Act>, g: SettingGroup, at: GroupShape, column: ui.Rect, n: u64, top: bool, win: WindowView, look: Look) {
     let p = look.p
     say(mut v, "heading-$n", g.title, ui.Rect.new(column.x, at.top + 30.0, column.w, 25.0), 18.0, p.bright)
-    if !g.note.is_empty() { paragraph(mut v, "heading-note-$n", g.note, ui.Rect.new(column.x, at.top + 61.0, column.w, 20.0), 14.0, p.second) }
+    if !g.note.is_empty() { paragraph(mut v, "heading-note-$n", g.note, ui.Rect.new(column.x, at.top + 61.0, column.w, 20.0 + g.more_note(column.w)), 14.0, p.second) }
+    group_body(mut v, g, at, n, top, win, look)
+}
+
+/// What stands under the title: the same in its section and among what was found.
+fn group_body(mut v: ui.View<Act>, g: SettingGroup, at: GroupShape, n: u64, top: bool, win: WindowView, look: Look) {
     match g.body {
         .Cards { id, chosen, of } => cards(mut v, id, of, chosen, at, top, win, look)
-        .Rows { id, chosen, of, low } => rows_of(mut v, id, of, chosen, at.at, low, top, look)
-        .Options { of } => options(mut v, "options-$n", of, at, look)
+        .Rows { id, chosen, of, low } => rows_of(mut v, id, of, chosen, at.at, low, top, win, look)
+        .Options { of } => options(mut v, "options-$n", of, at, win, look)
+        .Open { section } => open_section(mut v, section, at.at, look)
+        .Sites { of, blank } => site_list(mut v, of, blank, at.at, win.sight(look.h), look)
     }
 }
 
 /// The box around rows, with its edge line over them.
-priv fn boxed(mut v: ui.View<Act>, key: str, at: ui.Rect, look: Look, body: |mut ui.View<Act>| -> ()) {
+fn boxed(mut v: ui.View<Act>, key: str, at: ui.Rect, look: Look, body: |mut ui.View<Act>| -> ()) {
     let p = look.p
     place(mut v, key, at, v.style(ui.Style { bg: .Some(p.raised) })) { mut v =>
         body(mut v)
@@ -96,11 +140,11 @@ priv fn boxed(mut v: ui.View<Act>, key: str, at: ui.Rect, look: Look, body: |mut
     }
 }
 
-priv fn rows_of(mut v: ui.View<Act>, id: str, of: Vec<ChoiceRow>, chosen: u64, at: ui.Rect, low: bool, top: bool, look: Look) {
-    boxed(mut v, "rows-$id", at, look) { mut v => for i in 0..of.len() { choice_row(mut v, id, of[i], i, i == chosen, at, low, top && i == 0, look) } }
+priv fn rows_of(mut v: ui.View<Act>, id: str, of: Vec<ChoiceRow>, chosen: u64, at: ui.Rect, low: bool, top: bool, win: WindowView, look: Look) {
+    boxed(mut v, "rows-$id", at, look) { mut v => for i in 0..of.len() { choice_row(mut v, id, of[i], i, i == chosen, at, low, top && i == 0, win, look) } }
 }
 
-priv fn choice_row(mut v: ui.View<Act>, id: str, c: ChoiceRow, i: u64, on: bool, all: ui.Rect, low: bool, top: bool, look: Look) {
+priv fn choice_row(mut v: ui.View<Act>, id: str, c: ChoiceRow, i: u64, on: bool, all: ui.Rect, low: bool, top: bool, win: WindowView, look: Look) {
     let p = look.p
     let key = "choice-$i"
     let over = v.hover_within(v.scope_id().child(key).child("in"))
@@ -117,33 +161,40 @@ priv fn choice_row(mut v: ui.View<Act>, id: str, c: ChoiceRow, i: u64, on: bool,
         let end = at.w - 48.0
         if low {
             let wide = std.num.min(words_width(mut v, c.name, ink).ceil() + 16.0, end - 16.0)
-            words(mut v, "name", c.name, ui.Rect.new(16.0, 0.0, wide, at.h), ink)
-            words(mut v, "note", c.note, ui.Rect.new(wide + 12.0, 0.0, end - wide - 12.0, at.h), Ink { size: 14.0, color: p.second, ..ink })
-        } else { two_lines(mut v, c.name, c.note, end - 16.0, ink, look) }
+            let (name, note) = (ui.Rect.new(16.0, 0.0, wide, at.h), ui.Rect.new(wide + 12.0, 0.0, end - wide - 12.0, at.h))
+            words(mut v, "name", c.name, name, ink)
+            mark_line(mut v, "name", c.name, name, 16.0, win.typed(), look)
+            words(mut v, "note", c.note, note, Ink { size: 14.0, color: p.second, ..ink })
+            mark_line(mut v, "note", c.note, note, 14.0, win.typed(), look)
+        } else { two_lines(mut v, c.name, c.note, end - 16.0, ink, win, look) }
         if on { icon(mut v, "check", icons.CHECK, ui.Rect.new(at.w - 32.0, (at.h - 16.0) / 2.0, 16.0, 16.0), p.second) }
     }
 }
 
 /// A name with its note below, `w` wide, in a tall row. Without a note the name stands in the middle.
-priv fn two_lines(mut v: ui.View<Act>, name: str, note: str, w: f32, ink: Ink, look: Look) {
-    if note.is_empty() { words(mut v, "name", name, ui.Rect.new(16.0, 0.0, w, TALL_ROW - 1.0), ink); return }
-    words(mut v, "name", name, ui.Rect.new(16.0, 12.0, w, 22.0), ink)
-    words(mut v, "note", note, ui.Rect.new(16.0, 34.0, w, 19.0), Ink { size: 14.0, color: look.p.second, ..ink })
+priv fn two_lines(mut v: ui.View<Act>, name: str, note: str, w: f32, ink: Ink, win: WindowView, look: Look) {
+    let at = if note.is_empty() { ui.Rect.new(16.0, 0.0, w, TALL_ROW - 1.0) } else { ui.Rect.new(16.0, 12.0, w, 22.0) }
+    words(mut v, "name", name, at, ink)
+    mark_line(mut v, "name", name, at, 16.0, win.typed(), look)
+    if note.is_empty() { return }
+    let below = ui.Rect.new(16.0, 34.0, w, 19.0)
+    words(mut v, "note", note, below, Ink { size: 14.0, color: look.p.second, ..ink })
+    mark_line(mut v, "note", note, below, 14.0, win.typed(), look)
 }
 
-priv fn options(mut v: ui.View<Act>, key: str, of: Vec<OptionRow>, g: GroupShape, look: Look) {
+priv fn options(mut v: ui.View<Act>, key: str, of: Vec<OptionRow>, g: GroupShape, win: WindowView, look: Look) {
     let p = look.p
     boxed(mut v, key, g.at, look) { mut v =>
         for i in 0..of.len() {
             let at = g.option(of, i)
             if i > 0 { fill(mut v, "line-$i", ui.Rect.new(1.0, at.y - 1.0, at.w, 1.0), p.line) }
-            place(mut v, "option-${of[i].id}", at, ui.StyleId.none()) { mut v => option(mut v, of[i], at.w, at.offset(g.at.x, g.at.y), look) }
+            place(mut v, "option-${of[i].id}", at, ui.StyleId.none()) { mut v => option(mut v, of[i], at.w, at.offset(g.at.x, g.at.y), win, look) }
         }
     }
 }
 
 /// `seen` is the row on the page, which scrolls into sight with its control.
-priv fn option(mut v: ui.View<Act>, o: OptionRow, w: f32, seen: ui.Rect, look: Look) {
+priv fn option(mut v: ui.View<Act>, o: OptionRow, w: f32, seen: ui.Rect, win: WindowView, look: Look) {
     let p = look.p
     let ink = Ink { size: 16.0, color: p.bright, under: p.raised, under_end: p.raised }
     let id = o.id.clone()
@@ -180,7 +231,7 @@ priv fn option(mut v: ui.View<Act>, o: OptionRow, w: f32, seen: ui.Rect, look: L
             at.x - 12.0
         }
     }
-    two_lines(mut v, o.name, o.note, left - 16.0, ink, look)
+    two_lines(mut v, o.name, o.note, left - 16.0, ink, win, look)
 }
 
 /// One line of our own words, in the middle of `at`'s height, with no fade.

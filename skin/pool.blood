@@ -28,6 +28,8 @@ pub struct Pool {
     shown: PoolShown = .Page
     front: bool = true
     still: bool = false
+    /// The computer saves its battery: the blood answers, and nothing else moves it.
+    sparing: bool = false
     /// 0 to 1, as the slider says.
     want: f32
     /// 0 to 1, on its way to `want`.
@@ -65,6 +67,9 @@ pub struct Pool {
     /// The last tenth of a second of `drift` changing. Enough of it throws beads.
     jerk: (f32, f32) = NOTHING
     next_throw: f32 = 0.0
+    /// How far the body still is from its new place, and how fast it goes there: the sidebar came or went beside it.
+    slide: f32 = 0.0
+    slides: f32 = 0.0
     side: f32 = 1.0
 }
 
@@ -72,11 +77,26 @@ const NOTHING: (f32, f32) = (0.0, 0.0)
 const STEP_NS: u64 = 8_333_333
 const STEP: f32 = 1.0 / 120.0
 /// After a longer gap than this the blood goes on from where it was.
-const LONGEST_NS: u64 = 100_000_000
+const LONGEST_NS: u64 = 250_000_000
 const SECOND: f32 = 1_000_000_000.0
 
-/// How deep the pool is for `blood` from 0 to 1, in a window 960 high.
-fn pool_depth(blood: f32) -> f32 { if blood > 0.0 { 30.0 + 110.0 * blood } else { 0.0 } }
+/// How deep the pool lies at rest in a window `h` high. In one of 960 that is 30 at the least, 82 at the usual amount and 135
+/// at the most.
+pub fn pool_at_rest(h: f32, blood: u8) -> f32 { pool_depth(h, std.num.min(blood, 100).to_f32()) }
+
+/// The same on the way from one amount to another.
+fn pool_depth(h: f32, blood: f32) -> f32 { if blood > 0.0 { (28.8 + 1.066 * blood) * h / 960.0 } else { 0.0 } }
+
+/// The still picture of `amount` blood, for whoever has no `Pool`.
+pub fn still_pool(place: PoolPlace, amount: u8, shown: PoolShown) -> PoolView {
+    let p = Pool.new(place, amount, FIRST_LOOK)
+    p.shown = shown
+    p.hold_still(true)
+    p.view()
+}
+
+/// How the body and its drops hang before they move: chosen by eye, so that everybody's first look is a good one.
+pub const FIRST_LOOK: u64 = 39
 
 /// Blood that has hung there for a while: it is all in its place at once. `amount` is the blood slider's, from 0 to 100.
 pub fn Pool.new(place: PoolPlace, amount: u8, seed: u64) -> Pool {
@@ -97,6 +117,10 @@ pub fn Pool.moving(p: Pool) -> bool { p.awake && !p.still }
 /// The pointer is at (x, y).
 pub fn Pool.pointer(mut p: Pool, x: f32, y: f32) {
     if p.shown is .Foot { return }
+    if p.sparing && !p.down {
+        p.hand = .None
+        return
+    }
     if p.hand is .None { p.trail = (x, y) }
     p.hand = .Some((x, y))
     p.poke()
@@ -110,8 +134,8 @@ pub fn Pool.pointer_gone(mut p: Pool) {
 /// The button went down: on the pool it splashes, on the body it breaks it up. Kept down, it pulls.
 pub fn Pool.press(mut p: Pool, x: f32, y: f32) {
     if p.shown is .Foot || p.want <= 0.0 { return }
-    p.pointer(x, y)
     p.down = true
+    p.pointer(x, y)
     if p.still { return }
     if p.in_pool(x, y, 28.0) {
         p.water.hit(x, 900.0, 58.0)
@@ -127,7 +151,7 @@ pub fn Pool.release(mut p: Pool) {
 }
 
 /// A key was pressed. It only keeps the blood awake.
-pub fn Pool.key(mut p: Pool) { if p.shown is .Page { p.poke() } }
+pub fn Pool.key(mut p: Pool) { if p.shown is .Page && !p.sparing { p.poke() } }
 
 /// The window went this far. Say it whenever the system does; how fast it went comes from the steps in between.
 pub fn Pool.window_moved(mut p: Pool, dx: f32, dy: f32) {
@@ -164,7 +188,13 @@ pub fn Pool.resized(mut p: Pool, place: PoolPlace) {
     }
     p.water.deepen(p.deep())
     p.clear_text()
-    if p.still { p.pose() } else { p.window_moved((place.w - old.w) * 0.5, (place.h - old.h) * 0.5) }
+    if p.still { return p.pose() }
+    if place.w != old.w || place.h != old.h { return p.window_moved((place.w - old.w) * 0.5, (place.h - old.h) * 0.5) }
+    // The sidebar takes a moment to come or go, and the words with it.
+    if to_x != x {
+        p.slide += x - to_x
+        p.poke()
+    }
 }
 
 /// The blood slider, from 0 to 100. At 0 all of it drains away.
@@ -189,10 +219,20 @@ pub fn Pool.show(mut p: Pool, shown: PoolShown) {
 pub fn Pool.in_front(mut p: Pool, front: bool) {
     if front == p.front { return }
     p.front = front
-    p.poke()
+    if !p.sparing { p.poke() }
 }
 
-/// For less motion and for battery saver: one picture, and no steps.
+/// While the computer saves its battery the blood only answers: a window that moves, a press, a new tab, another amount.
+/// Then it rests within three seconds. It may come and go at any time.
+pub fn Pool.spare(mut p: Pool, sparing: bool) {
+    if sparing == p.sparing { return }
+    p.sparing = sparing
+    if !p.down { p.hand = .None }
+    // What moves now comes to its end softly.
+    if p.awake { p.quiet = 0 }
+}
+
+/// For less motion: one picture, and no steps.
 pub fn Pool.hold_still(mut p: Pool, still: bool) {
     if still == p.still { return }
     p.still = still
@@ -212,14 +252,15 @@ priv fn Pool.poke(mut p: Pool) {
 
 priv fn Pool.fit(mut p: Pool) {
     let body = p.place.body
-    p.scale = std.num.clamp(std.num.min(body.h / 355.0, body.w / 960.0), 0.05, 1.25)
+    let across = std.num.min(body.w / 960.0, p.place.text.w / MIDDLE_W)
+    p.scale = std.num.clamp(std.num.min(body.h / 355.0, across), 0.05, 2.0)
     p.water.gap = std.num.max(p.place.w, 200.0) / 95.0
     p.thick = 0.84 + 0.6 * p.blood
 }
 
-/// The depth the pool should have now. It stays low in a low window, and under the text.
+/// The depth the pool should have now. It stays under the text.
 priv fn Pool.deep(p: Pool) -> f32 {
-    let usual = pool_depth(p.blood) * std.num.clamp(p.place.h / 960.0, 0.6, 1.4)
+    let usual = pool_depth(p.place.h, p.blood * 100.0)
     let room = std.num.max(p.place.h - p.place.text.bottom() - 44.0, 0.0)
     std.num.min(usual, room) * p.there
 }
@@ -238,6 +279,8 @@ priv fn Pool.pose(mut p: Pool) {
     p.blood = p.want
     p.there = if p.want > 0.0 { 1.0 } else { 0.0 }
     p.time = 3.0
+    p.slide = 0.0
+    p.slides = 0.0
     p.fit()
     p.water.flatten()
     p.water.deepen(p.deep())
@@ -251,7 +294,9 @@ fn Pool.in_pool(p: Pool, x: f32, y: f32, above: f32) -> bool {
 }
 
 /// Seconds until rest begins and ends. Only the front window's new tab page goes on by itself for a while.
-priv fn Pool.rest_from(p: Pool) -> (f32, f32) { if p.shown is .Page && p.front { (8.0, 10.0) } else { (1.6, 4.0) } }
+priv fn Pool.rest_from(p: Pool) -> (f32, f32) {
+    if p.sparing { (0.7, 2.7) } else if p.shown is .Page && p.front { (8.0, 10.0) } else { (1.6, 4.0) }
+}
 
 /// Seconds until everything should be at rest.
 fn Pool.rest_in(p: Pool) -> f32 { p.rest_from().1 - p.quiet.to_f32() / SECOND }
@@ -281,6 +326,7 @@ priv fn Pool.one_step(mut p: Pool) {
     p.pace += (1.0 - settle - p.pace) * 6.0 * STEP
     p.time += (STEP * p.pace).to_f64()
     p.ease()
+    p.follow_words()
     p.follow_window()
     p.follow_hand(settle)
     p.water.step(STEP, settle)
@@ -302,6 +348,18 @@ priv fn Pool.ease(mut p: Pool) {
 priv fn toward(x: f32, to: f32, near: f32) -> f32 {
     let next = x + (to - x) * 5.0 * STEP
     if (to - next).abs() < near { to } else { next }
+}
+
+/// The way `DRAWER` goes.
+priv fn Pool.follow_words(mut p: Pool) {
+    if p.slide == 0.0 && p.slides == 0.0 { return }
+    let quick = ui.motion.omega(DRAWER.enter)
+    p.slides -= (quick * quick * p.slide + 2.0 * quick * p.slides) * STEP
+    p.slide += p.slides * STEP
+    if p.slide.abs() < 0.2 && p.slides.abs() < 4.0 {
+        p.slide = 0.0
+        p.slides = 0.0
+    }
 }
 
 /// The window's movement comes in jumps. The liquid feels it as one smooth push, and another when the window stops.
@@ -395,7 +453,8 @@ pub fn Pool.view(p: Pool) -> PoolView {
         let r = p.radius(i)
         if r < 0.3 { continue }
         let left = if b.fate is .Sinking { 1.0 - ui.clamp01((b.age - late) / SINK) } else { 1.0f32 }
-        v.balls[i] = PoolBall { x: b.x - b.vx * late, y: b.y - b.vy * late, r: r * std.f32.sqrt(left) }
+        let slide = if b.fate is .Falling || i >= SPRAY { 0.0 } else { p.slide }
+        v.balls[i] = PoolBall { x: b.x - b.vx * late + slide, y: b.y - b.vy * late, r: r * std.f32.sqrt(left) }
     }
     v
 }

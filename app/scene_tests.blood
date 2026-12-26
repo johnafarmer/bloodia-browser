@@ -290,3 +290,13 @@ test "a tab opened by a key in the page after a long rest lets its blood run fro
         assert spreading > d.blood()
     }
 }
+
+test "what is drawn while the keyboard moves, with no pictures at hand, is never kept as the window's frame" {
+    let d = linux_desk(1)
+    let _ = d.open_settings()
+    // Only the keyboard's place changes, so the window has no other reason to be drawn again.
+    d.browser.screens[0].chrome.search.send(.Section)
+    d.now_ns += 16000000
+    d.browser.prepare(d.at, mut d.scene, d.now_ns)
+    assert !d.scene.staged && d.scene.wants_frame_now()
+}

@@ -1,0 +1,299 @@
+/// The field "Find a setting", by pointer and by keyboard.
+namespace app
+
+const BACK: ui.Mods = ui.Mods { shift: true }
+
+/// A window `w` by `h` with the settings open at Appearance. It has four settings, however many the app has.
+priv fn on_page(w: f32, h: f32) -> Desk {
+    let d = linux_desk(1)
+    d.browser.settings = Settings.with([START.plain(), THEME.plain(), BLOOD.plain(), SEARCH_ENGINE.plain()])
+    let _ = d.event(.WindowResized { window: d.at, width: w, height: h })
+    d.scene = ui.Scene.open<skin.Act>(2048, w, h)
+    d.draw()
+    let _ = d.open_settings()
+    d
+}
+
+/// The key for finding, and then the text.
+fn Desk.look_for(mut d: Desk, text: str) {
+    let _ = d.press(.Char { ch: 'f' }, COMMAND)
+    d.kind(text)
+}
+
+/// The title over what was found, or "" while a section shows.
+priv fn Desk.heading(d: Desk) -> str {
+    let .Some(v) = d.page() else { return "none" }
+    if v.search.results is .Some(r) { r.title.clone() } else { "" }
+}
+
+priv fn Desk.wanted(d: Desk) -> str { d.browser.screens[0].chrome.search.field.value.clone() }
+
+test "the key puts the keyboard in the field over settings, and searches the page over a page" {
+    let d = on_page(1000.0, 700.0)
+    d.look_for("dark")
+    assert d.scene.focused() == skin.setting_field() && d.wanted() == "dark" && d.heading() == "Found 1 setting"
+    assert d.page() is .Some(v) && v.search.typing && v.search.keys == keys_of(System.current(), .FindInPage)
+    // Again from a control, with the text ready to be typed over.
+    let _ = d.press(.Tab, NONE)
+    assert d.scene.focused() != skin.setting_field()
+    d.look_for("kagi")
+    assert d.wanted() == "kagi" && d.heading() == "Found 1 setting"
+    let _ = d.press(.Char { ch: '1' }, COMMAND)
+    let _ = d.press(.Char { ch: 'f' }, COMMAND)
+    assert d.browser.view(d.at).find is .Some(_) && d.browser.screens[0].chrome.finding
+}
+
+test "a click in the field types there, and letters typed anywhere else do nothing" {
+    let d = on_page(1000.0, 700.0)
+    d.kind("dark")
+    assert d.wanted() == "" && d.heading() == ""
+    let (x, y) = d.spot(ui.Rect.new(25.0, 66.0, 60.0, 33.0))
+    let _ = d.click(x, y)
+    d.kind("dark")
+    assert d.heading() == "Found 1 setting"
+}
+
+test "each letter finds anew from the top, blanks find nothing, and Escape brings the section back as it was" {
+    let d = on_page(1000.0, 400.0)
+    let _ = d.browser.act_on(.ScrollSettings { by: 60.0 })
+    d.look_for(" ")
+    assert d.heading() == "" && d.scrolled() == 60.0
+    d.kind("s")
+    assert d.heading() == "Found 4 settings" && d.scrolled() == 0.0
+    let _ = d.browser.act_on(.ScrollSettings { by: 50.0 })
+    d.kind("e")
+    assert d.heading() == "Found 2 settings" && d.scrolled() == 0.0
+    let _ = d.press(.Escape, NONE)
+    assert d.heading() == "" && d.wanted() == "" && d.scrolled() == 60.0
+    assert d.scene.focused() == skin.setting_field()
+    // With nothing to clear it goes to the section's row.
+    let _ = d.press(.Escape, NONE)
+    assert d.scene.focused() == skin.settings_section(.Appearance)
+}
+
+test "in a narrow window the key and Escape bring the field back into sight" {
+    let d = on_page(700.0, 460.0)
+    let _ = d.browser.act_on(.ScrollSettings { by: 300.0 })
+    d.look_for("dark")
+    assert d.scrolled() == 0.0
+    let _ = d.browser.act_on(.ScrollSettings { by: 300.0 })
+    let _ = d.press(.Escape, NONE)
+    assert d.scrolled() == 0.0 && d.scene.focused() == skin.setting_field()
+}
+
+test "the X does what Escape does" {
+    let d = on_page(1000.0, 700.0)
+    d.look_for("dark")
+    let (x, y) = d.spot(ui.Rect.new(174.0, 70.0, 26.0, 26.0))
+    let _ = d.click(x, y)
+    assert d.wanted() == "" && d.heading() == "" && d.scene.focused() == skin.setting_field()
+}
+
+test "with no match the page says so, and every section still leads somewhere" {
+    let d = on_page(1000.0, 700.0)
+    d.look_for("moonlight")
+    assert d.heading() == "No match" && d.page() is .Some(v) && v.groups.is_empty()
+    let _ = d.press(.Enter, NONE)
+    let _ = d.press(.Down, NONE)
+    assert d.scene.focused() == skin.setting_field()
+    let (x, y) = d.spot(ui.Rect.new(14.0, 114.0 + 74.0, 191.0, 34.0))
+    let _ = d.click(x, y)
+    assert d.heading() == "" && d.wanted() == "" && d.browser.screens[0].chrome.section == .Search
+}
+
+test "a section is found by its name, and opens" {
+    let d = on_page(1000.0, 700.0)
+    d.look_for("general")
+    assert d.heading() == "Found 1 section" && d.page() is .Some(v) && v.groups[0].body is .Open { section } && section == .General
+    let _ = d.press(.Enter, NONE)
+    let _ = d.press(.Enter, NONE)
+    assert d.heading() == "" && d.browser.screens[0].chrome.section == .General && d.scene.focused() == skin.settings_section(.General)
+}
+
+test "Enter only goes to the first setting, which then works right there" {
+    let d = on_page(1000.0, 700.0)
+    d.look_for("dark")
+    assert d.press(.Enter, NONE) == ""
+    assert d.browser.settings.choice(THEME) == .System
+    assert d.press(.Space, NONE) == "keep theme=dark"
+    let _ = d.press(.Tab, NONE)
+    assert d.press(.Enter, NONE) == "keep theme=light"
+    // What was typed and found stays, and the keyboard with it.
+    assert d.heading() == "Found 1 setting" && d.wanted() == "dark"
+    let _ = d.press(.Tab, NONE)
+    assert d.press(.Space, NONE) == "keep theme=system"
+}
+
+test "a folder is picked right there too" {
+    let d = on_page(1000.0, 700.0)
+    d.browser.settings = Settings.new()
+    d.look_for("downloads")
+    let _ = d.press(.Down, NONE)
+    assert d.press(.Enter, NONE) == "pick a folder" && d.heading() == "Found 1 setting"
+}
+
+test "a slider among what was found keeps its own keys, by pointer too" {
+    let d = on_page(1000.0, 700.0)
+    d.look_for("drops")
+    let _ = d.press(.Down, NONE)
+    assert d.press(.Right, NONE) == "keep blood=55" && d.press(.Home, NONE) == "keep blood=0"
+    let at = d.browser.settings_shape(0)
+    let (x, y) = (at.area.x + at.groups[0].at.right() - 40.0, at.area.y + at.groups[0].at.y + 35.0)
+    let _ = d.input(.Down { x, y })
+    let _ = d.input(.Move { x: x + 200.0, y })
+    assert d.input(.Up { x: x + 200.0, y }).starts_with("keep blood=100")
+    assert d.press(.Left, NONE) == "keep blood=95" && d.heading() == "Found 1 setting"
+}
+
+test "in a small window the keyboard reaches everything that was found and comes back, each in sight" {
+    let d = on_page(700.0, 460.0)
+    d.look_for("s")
+    let _ = d.press(.Down, NONE)
+    // Each control in turn: three ways to start, three themes, the slider and eleven engines, with two headings between.
+    for stop in 0..19 {
+        let _ = d.press(.Tab, NONE)
+        assert !(d.scene.focused() == skin.setting_field()) && !d.scene.focused().is_none()
+        assert d.scrolled() <= d.browser.settings_shape(0).room() && (stop < 12 || d.scrolled() > 0.0)
+    }
+    assert d.press(.Enter, NONE) == "keep engine=yahoo"
+    let foot = d.browser.settings_shape(0).groups[3].at.bottom()
+    assert foot - d.scrolled() <= d.browser.settings_shape(0).area.h
+    // Back over the same, and the first heading, to the field.
+    for _stop in 0..21 { let _ = d.press(.Tab, BACK) }
+    assert d.scene.focused() == skin.setting_field() && d.scrolled() == 0.0
+}
+
+test "a heading opens its section with the keyboard on what was found there" {
+    let d = on_page(700.0, 460.0)
+    d.look_for("drops")
+    let _ = d.press(.Down, NONE)
+    let _ = d.press(.Tab, BACK)
+    let _ = d.press(.Enter, NONE)
+    assert d.heading() == "" && d.browser.screens[0].chrome.section == .Appearance
+    let at = d.browser.settings_shape(0)
+    assert d.scrolled() > 0.0 && at.groups[1].at.bottom() - d.scrolled() <= at.area.h
+    assert d.press(.Right, NONE) == "keep blood=55"
+}
+
+test "a setting that no longer applies leaves the list, and any other change leaves it alone" {
+    let sharp = Switch { about: About { id: "sharp", section: .Appearance, name: "Sharp edges", only: .Some(Only { id: "theme", is: "light" }) }, usual: true }
+    let d = on_page(1000.0, 700.0)
+    d.browser.settings = Settings.with([THEME.plain(), sharp.plain(), BLOOD.plain()])
+    d.browser.change(THEME.plain(), "light")
+    d.look_for("s")
+    let ids = d.browser.screens[0].chrome.search.found.len()
+    let _ = d.browser.act_on(.PickSetting { id: "sharp", value: "off" })
+    assert d.browser.screens[0].chrome.search.found.len() == ids && d.heading() == "Found 3 settings"
+    let _ = d.browser.act_on(.PickSetting { id: "theme", value: "dark" })
+    assert d.heading() == "Found 2 settings" && d.wanted() == "s"
+}
+
+priv fn on_off(id: str, name: str, title: str) -> Setting {
+    let s = Switch { about: About { id: id.clone(), section: .Appearance, title: title.clone(), name: name.clone() }, usual: true }
+    s.plain()
+}
+
+test "settings that share a box in their section share one again only when they stand next to each other" {
+    let d = on_page(1000.0, 700.0)
+    d.browser.settings = Settings.with([on_off("a", "Red one", "First"), on_off("b", "Red two", ""), on_off("c", "Blue", "Second"), on_off("d", "Red three", "")])
+    d.look_for("red")
+    let .Some(v) = d.page() else { assert false; return }
+    assert v.groups.len() == 2 && v.groups[0].body is .Options { of } && of.len() == 2
+    assert v.groups[1].body is .Options { of } && of.len() == 1 && of[0].id == "d"
+}
+
+test "what was typed goes with the page, and stays under a menu" {
+    let d = on_page(1000.0, 700.0)
+    d.look_for("dark")
+    let _ = d.press(.Char { ch: 'l' }, COMMAND)
+    let _ = d.press(.Escape, NONE)
+    assert d.wanted() == "dark" && d.scene.focused() == skin.setting_field()
+    let _ = d.press(.Char { ch: '1' }, COMMAND)
+    let _ = d.open_settings()
+    assert d.wanted() == "" && d.heading() == "" && d.scene.focused() == skin.settings_section(.Appearance)
+}
+
+test "in a low window the list of sections scrolls below the field" {
+    let d = on_page(1000.0, 240.0)
+    let room = d.browser.settings_shape(0).list_room()
+    assert room > 0.0
+    // The wheel over a row and beside it scrolls the list, and over the column the column.
+    let area = d.browser.settings_shape(0).area
+    for x in [area.x + 60.0, area.x + 5.0] {
+        let _ = d.input(.Move { x, y: area.y + 160.0 })
+        let _ = d.input(.Wheel { x, y: area.y + 160.0, dy: 500.0 })
+        assert d.browser.screens[0].chrome.search.list_scroll == room && d.scrolled() == 0.0
+        let _ = d.input(.Wheel { x, y: area.y + 160.0, dy: -500.0 })
+        assert d.browser.screens[0].chrome.search.list_scroll == 0.0
+    }
+    let _ = d.input(.Move { x: area.x + 400.0, y: area.y + 160.0 })
+    let _ = d.input(.Wheel { x: area.x + 400.0, y: area.y + 160.0, dy: 30.0 })
+    assert d.browser.screens[0].chrome.search.list_scroll == 0.0 && d.scrolled() == 30.0
+    d.look_for("")
+    for _row in 0..3 { let _ = d.press(.Tab, NONE) }
+    assert d.scene.focused() == skin.settings_section(.Search) && d.browser.screens[0].chrome.search.list_scroll > 0.0
+    for _row in 0..2 { let _ = d.press(.Tab, BACK) }
+    assert d.scene.focused() == skin.settings_section(.General) && d.browser.screens[0].chrome.search.list_scroll == 0.0
+}
+
+/// The same window with every setting the app has.
+priv fn with_all(w: f32, h: f32) -> Desk {
+    let d = on_page(w, h)
+    d.browser.settings = Settings.new()
+    d
+}
+
+priv fn Desk.found_ids(d: Desk) -> str { std.text.join([f.id.clone() for f in d.browser.screens[0].chrome.search.found if !f.id.is_empty()], " ") }
+
+test "what stands behind a new tab is found by its name and its options, and what belongs to a picture only with one" {
+    let d = with_all(1000.0, 700.0)
+    for (text, ids) in [("new tab", "start new-tab"), ("cathedral", "new-tab"), ("picture", "new-tab"), ("dim", ""), ("wallpaper", "new-tab")] {
+        d.look_for(text)
+        assert d.found_ids() == ids
+    }
+    d.browser.picture = 1
+    d.browser.change(NEW_TAB.plain(), "picture")
+    for (text, ids) in [("dim", "dim"), ("picture", "new-tab picture dim"), ("cathedral", "new-tab")] {
+        d.look_for(text)
+        assert d.found_ids() == ids
+    }
+    // Another choice among what was found takes the picture's own settings with it.
+    d.look_for("picture")
+    let _ = d.browser.act_on(.PickSetting { id: "new-tab", value: "cathedral" })
+    assert d.found_ids() == "new-tab" && d.wanted() == "picture"
+}
+
+test "a picture is asked for from what was found, and nothing changes until there is one" {
+    let d = with_all(1000.0, 700.0)
+    d.look_for("cathedral")
+    let _ = d.press(.Down, NONE)
+    let _ = d.press(.Tab, NONE)
+    assert d.press(.Enter, NONE) == "keep new-tab=cathedral"
+    let _ = d.press(.Tab, NONE)
+    assert d.press(.Enter, NONE) == "pick a picture"
+    assert d.browser.settings.choice(NEW_TAB) == .Cathedral && d.heading() == "Found 1 setting"
+}
+
+/// Whether the whole of card `i` of the first setting found is in sight.
+priv fn Desk.shows_card(d: Desk, i: u64) -> bool {
+    let at = d.browser.settings_shape(0)
+    let card = at.groups[0].card(i)
+    card.y >= d.scrolled() - 0.5 && card.bottom() <= d.scrolled() + at.area.h + 0.5
+}
+
+test "in a small window Tab and Shift with Tab go over the cards that were found, each in sight with its name" {
+    let d = with_all(700.0, 460.0)
+    d.look_for("cathedral")
+    let _ = d.press(.Down, NONE)
+    for i in 0..3 {
+        assert d.scene.focused() == skin.setting_card("new-tab", ["blood", "cathedral", "picture"][i]) && d.shows_card(i)
+        if i < 2 { let _ = d.press(.Tab, NONE) }
+    }
+    for i in 0..3 {
+        assert d.scene.focused() == skin.setting_card("new-tab", ["picture", "cathedral", "blood"][i]) && d.shows_card(2 - i)
+        let _ = d.press(.Tab, BACK)
+    }
+    // Over the cards comes the heading, and over that the field.
+    let _ = d.press(.Tab, BACK)
+    assert d.scene.focused() == skin.setting_field() && d.scrolled() == 0.0
+}

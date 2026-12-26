@@ -90,9 +90,9 @@ test "left to itself the pool only loses, and none of it is lost" {
 
 test "the slider sets the depth, and at 0 there is nothing at all" {
     let at = place_of(1440.0, 960.0)
-    assert (Pool.new(at, 1, 1).water.depth - 31.0).abs() < 1.0
-    assert (Pool.new(at, 50, 1).water.depth - 85.0).abs() < 1.0
-    assert (Pool.new(at, 100, 1).water.depth - 140.0).abs() < 1.0
+    assert (Pool.new(at, 1, 1).water.depth - 30.0).abs() < 1.0
+    assert (Pool.new(at, 50, 1).water.depth - 82.0).abs() < 1.0
+    assert (Pool.new(at, 100, 1).water.depth - 135.0).abs() < 1.0
     let none = Pool.new(at, 0, 1)
     assert !none.moving() && none.view().level == 960.0
     none.press(700.0, 950.0)
@@ -110,7 +110,7 @@ test "slid to 0 the blood drains away and stops, and comes back" {
     for ball in b.pool.view().balls { assert ball.r == 0.0 }
     b.pool.amount(50)
     let _ = b.leave_alone(3)
-    assert (b.pool.water.depth - 85.0).abs() < 0.5 && b.pool.view().balls[0].r > 40.0
+    assert (b.pool.water.depth - 82.1).abs() < 0.5 && b.pool.view().balls[0].r > 40.0
 }
 
 test "it rests ten seconds after the last pointer or key, whatever happened, and an event wakes it" {
@@ -266,4 +266,64 @@ pub fn bench_pool_frame(mut b: std.perf.Bencher) -> u64 {
         if p.view().stir > 0.5 { sum += 1 }
     }
     sum
+}
+
+test "with the battery saved it answers and rests within three seconds, and by itself it does nothing" {
+    for frames in [30u64, 60u64] {
+        for what in 0u64..8u64 {
+            let b = Bench.new(60, 1)
+            b.pool.spare(true)
+            assert b.until_rest() < 3.2
+            // Nobody touches it: neither time, a pointer that passes nor a key wakes it.
+            b.pool.pointer(700.0, 400.0)
+            b.pool.key()
+            b.pool.in_front(false)
+            b.pool.in_front(true)
+            assert !b.pool.moving()
+            let still = b.pool.view()
+            match what {
+                0 => b.pool.press(500.0, 930.0)
+                1 => b.pool.press(860.0, 200.0)
+                2 => {
+                    b.pool.press(860.0, 200.0)
+                    b.pool.release()
+                }
+                3 => b.pool.window_moved(240.0, 60.0)
+                4 => b.pool.resized(place_of(1100.0, 700.0))
+                5 => b.pool.grabbed()
+                6 => {
+                    b.pool.show(.Foot)
+                    b.pool.show(.Page)
+                }
+                _ => b.pool.amount(90)
+            }
+            assert b.pool.moving()
+            let (from, changed) = (b.now, false)
+            while b.pool.moving() && b.now < from + 10 * SEC {
+                b.now += SEC / frames
+                b.pool.step(b.now)
+                if b.pool.view() != still { changed = true }
+                for i in CORE..SPRAY { assert !(b.pool.balls[i].fate is .Falling) }
+            }
+            assert changed && b.now - from < 32 * SEC / 10
+        }
+    }
+}
+
+test "the battery saver comes and goes without a jump" {
+    let b = Bench.new(50, 1)
+    let _ = b.shake(2.0, 1.5, 200.0)
+    for i in 0u64..12u64 {
+        let before = b.pool.view()
+        b.pool.spare(i % 2 == 0)
+        assert b.pool.view() == before
+        for _ in 0..20 { let _ = b.tick() }
+    }
+    // At rest it stays there, whichever way it goes.
+    b.pool.spare(true)
+    let _ = b.until_rest()
+    for on in [false, true, false] {
+        b.pool.spare(on)
+        assert !b.pool.moving()
+    }
 }

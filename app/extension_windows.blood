@@ -1,0 +1,99 @@
+/// What extensions see of Bloodia's windows, and the windows they ask for. The engine has a window of its own for each page, so
+/// without being told it would not know which pages lie together, in which order, and where the person is.
+///
+/// Told only while some profile has an extension that is on.
+namespace app
+
+/// One window, as `chrome.windows` and `chrome.tabs` are to show it.
+@derive(Eq, Show)
+pub struct WindowReport {
+    /// Its open pages, of every profile: the pins, then the others as the sidebar has them.
+    pub pages: Vec<PageId> = []
+    /// How many of them are pins.
+    pub pinned: u64 = 0
+    /// The page of the selected tab, if that tab has one.
+    pub active: Option<PageId> = .None
+    /// The person is in this window.
+    pub focused: bool = false
+    /// It fills the screen.
+    pub filled: bool = false
+    /// The requests that are done with this.
+    pub done: Vec<str> = []
+}
+
+/// What an extension asks for. Its addresses are only ever opened as pages.
+@derive(Eq, Show)
+pub struct WindowRequest {
+    /// The engine's name for the request.
+    pub request: str
+    /// A new window with these pages, for this profile. `None` for anything else, which Bloodia does not do.
+    pub open: Option<(ProfileId, Vec<str>)> = .None
+}
+
+/// A window that an extension waits for.
+struct Promise { request: str, window: WindowId }
+
+/// More pages than this in one request are left out.
+priv const MOST_PAGES: u64 = 50
+
+/// Opens a window for an extension. The engine answers it once the window is reported as done, and gives up after three seconds.
+fn Browser.window_wanted(mut b: Browser, asked: WindowRequest) {
+    let .Some((profile, addresses)) = asked.open else { return b.refuse_window(asked.request, "Bloodia can't do this for an extension yet") }
+    if b.quitting || b.model.profile(profile).is_none() { return b.refuse_window(asked.request, "Bloodia has no window for this") }
+    let first = if addresses.is_empty() { "" } else { opened_as(addresses[0]) }
+    b.carry(b.model.open_window(profile, first, b.tick()))
+    let window = b.model.windows[b.model.windows.len() - 1].id
+    for i in 1..std.num.max(1, std.num.min(addresses.len(), MOST_PAGES)) {
+        b.carry(b.model.open(window, NewTab { url: opened_as(addresses[i]), background: true }, b.tick()))
+    }
+    b.ext.promises.push(Promise { request: asked.request.clone(), window })
+}
+
+/// The page must not pass for one of Bloodia's own.
+priv fn opened_as(address: str) -> str { if is_own_page(address) { "about:blank" } else { address.clone() } }
+
+priv fn Browser.refuse_window(mut b: Browser, request: str, why: str) { b.out.push(.Extension { op: .RefuseWindow { request: request.clone(), why: why.clone() } }) }
+
+/// Called after every event: tells the engine of each window that is not as it was last told. The one the person is in goes
+/// first, so there are never two.
+fn Browser.report_windows(mut b: Browser) {
+    if b.ext.promises.is_empty() && !b.ext.shelves.any({ s => s.items.any({ e => e.on }) }) { return }
+    let there = [w.id for w in b.model.windows]
+    b.ext.reported.retain { r => there.contains(r.0) }
+    for request in [p.request.clone() for p in b.ext.promises if !there.contains(p.window)] { b.refuse_window(request, "The window did not open") }
+    b.ext.promises.retain { p => there.contains(p.window) }
+    for focused in [true, false] {
+        for window in [s.id for s in b.screens if s.ready] {
+            let report = b.window_report(window)
+            if report.focused != focused { continue }
+            let at = b.ext.reported.find_index { r => r.0 == window }
+            if at is .Some(i) { if b.ext.reported[i].1 == report { continue }; let _ = b.ext.reported.try_remove(i) }
+            let done = std.mem.take(mut report.done)
+            b.ext.promises.retain { p => !done.contains(p.request) }
+            b.ext.reported.push((window, report.clone()))
+            report.done = move done
+            b.out.push(.Extension { op: .Report { window, report } })
+        }
+    }
+}
+
+priv fn Browser.window_report(b: Browser, window: WindowId) -> WindowReport {
+    let (.Some(s), .Some(w)) = (b.screen(window), b.model.window(window)) else { return WindowReport {} }
+    let r = WindowReport { focused: b.focus == .Some(window) && b.screens[s].chrome.active, filled: b.screens[s].chrome.full.on }
+    for pinned in [true, false] {
+        for l in w.lists {
+            for t in l.tabs {
+                if t.pinned != pinned { continue }
+                if t.page is .Some(page) && b.is_open(page) {
+                    r.pages.push(page)
+                    if pinned { r.pinned += 1 }
+                    if l.profile == w.shows && l.selected == .Some(t.id) { r.active = .Some(page) }
+                }
+            }
+        }
+    }
+    // A new window is done when every page it was asked for is there.
+    let opening = b.pages.any { p => p.window == window && p.stage != .Open }
+    if !opening { r.done = [p.request.clone() for p in b.ext.promises if p.window == window] }
+    r
+}

@@ -1,0 +1,21 @@
+/// What is typed is marked where it begins a word, and nowhere else.
+namespace skin
+
+priv fn begun(text: str, typed: str) -> str { std.text.join([text[a..b].clone() for (a, b) in marked(text, words_of(typed))], "|") }
+
+test "only the typed part of a word is marked, however it is written" {
+    assert begun("Darkens pages that have no dark look", "dark") == "Dark|dark"
+    assert begun("Near-black stone", "BLACK st") == "black|st"
+    assert begun("Blood dark", "ark") == "" && begun("Blood dark", "") == "" && begun("", "a") == ""
+    // The longest of two that begin the same word.
+    assert begun("Search engine", "se search") == "Search"
+    assert begun("google.com", "goo com") == "goo|com"
+    assert begun("Each window's page", "s") == "" && begun("Each window's 'page'", "window's p") == "window's|p"
+}
+
+test "a letter that is longer or shorter as a small one is marked whole" {
+    assert begun("\u{c9}toile", "\u{e9}t") == "\u{c9}t"
+    for (text, typed) in [("\u{130}stanbul", "i"), ("\u{1e9e}x", "\u{df}"), ("\u{65e5}\u{672c}", "\u{65e5}")] {
+        for (a, b) in marked(text, words_of(typed)) { assert std.text.decode_char(text, a).len > 0 && b <= text.len() && (b == text.len() || text.byte(b) & 0xc0 != 0x80) }
+    }
+}

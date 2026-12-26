@@ -2,17 +2,17 @@
 namespace app
 
 /// Opens the page at Appearance.
-priv fn Desk.open_settings(mut d: Desk) -> str {
+fn Desk.open_settings(mut d: Desk) -> str {
     d.browser.screens[0].chrome.section = .Appearance
     d.press(.Char { ch: ',' }, COMMAND)
 }
 
-priv fn Desk.page(d: Desk) -> Option<skin.SettingsView> { if d.browser.view(d.at).body is .Settings(s) { .Some(s) } else { .None } }
+fn Desk.page(d: Desk) -> Option<skin.SettingsView> { if d.browser.view(d.at).body is .Settings(s) { .Some(s) } else { .None } }
 
-priv fn Desk.scrolled(d: Desk) -> f32 { d.browser.screens[0].chrome.settings_scroll }
+fn Desk.scrolled(d: Desk) -> f32 { d.browser.screens[0].chrome.settings_scroll }
 
 /// The middle of what `at` says of the page, in the window.
-priv fn Desk.spot(d: Desk, at: ui.Rect) -> (f32, f32) {
+fn Desk.spot(d: Desk, at: ui.Rect) -> (f32, f32) {
     let area = d.browser.settings_shape(0).area
     (area.x + at.x + at.w / 2.0, area.y + at.y + at.h / 2.0 - d.scrolled())
 }
@@ -20,7 +20,7 @@ priv fn Desk.spot(d: Desk, at: ui.Rect) -> (f32, f32) {
 test "the key opens the page in a tab, once, and brings it forward after that" {
     let d = linux_desk(2)
     let two = d.browser.page_at(1).n
-    assert d.open_settings() == "focus-window, hide $two"
+    assert d.open_settings() == "focus-window, hide $two, downloads-folder ?"
     let v = d.browser.view(d.at)
     assert v.body is .Settings(_) && v.title == "Settings"
     assert v.sidebar.host == "bloodia://settings" && v.sidebar.safety == .Settings
@@ -55,7 +55,7 @@ test "a theme card chooses its theme, and Tab and Enter do the same" {
     let k = linux_desk(1)
     let _ = k.open_settings()
     // Past the rest of the list.
-    for _stop in 0..2 { let _ = k.press(.Tab, NONE) }
+    for _stop in 0..3 { let _ = k.press(.Tab, NONE) }
     assert k.press(.Enter, NONE) == "keep theme=dark"
     // The keyboard stays on the card, so the next one is one Tab away.
     let _ = k.press(.Tab, NONE)
@@ -65,12 +65,12 @@ test "a theme card chooses its theme, and Tab and Enter do the same" {
 test "the slider moves the same blood, and its keys go on from the pointer" {
     let d = linux_desk(1)
     let _ = d.open_settings()
-    for _stop in 0..5 { let _ = d.press(.Tab, NONE) }
+    for _stop in 0..9 { let _ = d.press(.Tab, NONE) }
     assert d.press(.Right, NONE) == "keep blood=55"
     assert d.press(.Home, NONE) == "keep blood=0"
     let area = d.browser.settings_shape(0).area
-    let o = d.browser.settings_shape(0).groups[1].at
-    let (x, y) = (area.x + o.right() - 40.0, area.y + o.y + 35.0)
+    let o = d.browser.settings_shape(0).groups[2].at
+    let (x, y) = (area.x + o.right() - 40.0, area.y + o.y + 35.0 - d.scrolled())
     let _ = d.input(.Down { x, y })
     let _ = d.input(.Move { x: x + 200.0, y })
     assert d.input(.Up { x: x + 200.0, y }).starts_with("keep blood=100")
@@ -93,19 +93,22 @@ test "in a small window Tab reaches every control and back, each in sight" {
     d.scene = ui.Scene.open<skin.Act>(1024, 700.0, 460.0)
     d.draw()
     let _ = d.open_settings()
-    for _stop in 0..5 { let _ = d.press(.Tab, NONE) }
+    for _stop in 0..9 { let _ = d.press(.Tab, NONE) }
     assert d.press(.Right, NONE) == "keep blood=55"
     let shape = d.browser.settings_shape(0)
-    assert shape.groups[1].at.bottom() - d.scrolled() <= shape.area.h
-    for _stop in 0..4 { let _ = d.press(.Tab, ui.Mods { shift: true }) }
+    assert shape.groups[2].at.bottom() - d.scrolled() <= shape.area.h
+    for _stop in 0..7 { let _ = d.press(.Tab, ui.Mods { shift: true }) }
     assert d.scene.focused() == skin.settings_section(.Appearance) && d.scrolled() < 60.0
 }
 
 test "a long page scrolls by wheel and keys, stays in range, and follows the keyboard" {
     let d = linux_desk(1)
     let _ = d.open_settings()
+    d.browser.screens[0].chrome.section = .General
+    d.draw()
     let _ = d.press(.Down, NONE)
     assert d.scrolled() == 0.0
+    d.browser.screens[0].chrome.section = .Appearance
     let _ = d.event(.WindowResized { window: d.at, width: 700.0, height: 500.0 })
     d.scene = ui.Scene.open<skin.Act>(1024, 700.0, 500.0)
     d.draw()
@@ -120,8 +123,8 @@ test "a long page scrolls by wheel and keys, stays in range, and follows the key
     let _ = d.browser.act_on(.ScrollSettings { by: 100.0 })
     assert d.scrolled() == 100.0
     let shape = d.browser.settings_shape(0)
-    let _ = d.browser.act_on(.ShowSetting { top: shape.groups[1].at.y, foot: shape.groups[1].at.bottom() })
-    assert shape.groups[1].at.bottom() - d.scrolled() <= shape.area.h
+    let _ = d.browser.act_on(.ShowSetting { top: shape.groups[2].at.y, foot: shape.groups[2].at.bottom() })
+    assert shape.groups[2].at.bottom() - d.scrolled() <= shape.area.h
     // Made larger, the page has less to scroll.
     let _ = d.event(.WindowResized { window: d.at, width: 1440.0, height: 960.0 })
     assert d.scrolled() == 0.0

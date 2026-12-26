@@ -47,3 +47,34 @@ test "a file of a newer Bloodia gives the usual values and stays as it is" {
         assert std.sys.Fs.read("/r/state/settings")? == newer
     }
 }
+
+/// What the store has after the person changed this, as `Browser` has it written down.
+priv fn after(change: |mut app.Browser| -> ()) -> app.Settings needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = app.Browser.new(app.Model.new())
+    b.settings.restore(load_settings("/r"))
+    change(mut b)
+    for op in b.take_ops() { if op is .KeepSettings { body } { keep_settings("/r", body)? } }
+    restored("/r")
+}
+
+test "the new tab and its dimming come back after a restart, and a profile without them gets the blood" {
+    provide { std.sys.MemFs } {
+        keep_settings("/r", chosen([("theme", "light"), ("blood", "35")]))?
+        let old = restored("/r")
+        assert old.choice(app.NEW_TAB) == .Blood && old.amount(app.DIM) == 30 && old.choice(app.THEME) == .Light && old.amount(app.BLOOD) == 35
+        let now = after({ mut b => b.change(app.NEW_TAB.plain(), "picture"); b.change(app.DIM.plain(), "65") })?
+        assert now.choice(app.NEW_TAB) == .Picture && now.amount(app.DIM) == 65 && now.choice(app.THEME) == .Light && now.amount(app.BLOOD) == 35
+    }
+}
+
+test "a new tab or a dimming this build does not know shows the usual one, and stays written down" {
+    provide { std.sys.MemFs } {
+        for (id, value) in [("new-tab", "video"), ("dim", "81"), ("dim", "dark")] {
+            keep_settings("/r", chosen([(id.clone(), value.clone())]))?
+            let s = restored("/r")
+            assert s.choice(app.NEW_TAB) == .Blood && s.amount(app.DIM) == 30
+            let later = after({ mut b => b.change(app.THEME.plain(), "dark") })?
+            assert later.choice(app.THEME) == .Dark && load_settings("/r").contains(value)
+        }
+    }
+}

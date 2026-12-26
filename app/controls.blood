@@ -1,0 +1,142 @@
+/// Site controls: the panel under the icon in the address. It is about the page the window shows, and goes when that page
+/// goes to another site or out of sight.
+namespace app
+
+@derive(Copy)
+struct Controls {
+    page: PageId
+    /// The foot asks whether to clear the site's data.
+    clearing: bool = false
+}
+
+/// What each kind of `SITE_KINDS` is called, and what holds without an answer.
+struct SiteKind { sign: skin.SiteSign, name: str, usual: SiteSetting }
+
+fn site_kind_of(name: str) -> Option<SiteKind> {
+    .Some(match name {
+        "camera" => SiteKind { sign: .Camera, name: "Camera", usual: .Ask }
+        "microphone" => SiteKind { sign: .Microphone, name: "Microphone", usual: .Ask }
+        "location" => SiteKind { sign: .Location, name: "Location", usual: .Ask }
+        "notifications" => SiteKind { sign: .Notifications, name: "Notifications", usual: .Ask }
+        "popups" => SiteKind { sign: .Popups, name: "Pop-ups", usual: .Block }
+        "sound" => SiteKind { sign: .Sound, name: "Sound", usual: .Allow }
+        _ => return .None
+    })
+}
+
+fn SiteSetting.says(s: SiteSetting, kind: str) -> str { match s { .Ask => "Ask", .Allow => "Allowed", .Block => if kind == "sound" { "Muted" } else { "Blocked" } } }
+
+/// The answers a person can pick for a kind. Only what a site can ask for has "Ask".
+priv fn choices(kind: str) -> Vec<SiteSetting> { if site_kind_of(kind) is .Some(k) && k.usual == .Ask { [.Ask, .Allow, .Block] } else { [.Allow, .Block] } }
+
+/// The page whose site the controls are about, or would be.
+priv fn Browser.site_page(b: Browser, s: u64) -> Option<PageId> {
+    let page = b.shown_page(b.screens[s].id)?
+    let at = b.model.spot_of_page(page)?
+    if origin_of(b.model.at(at).url).is_empty() { .None } else { .Some(page) }
+}
+
+fn Browser.toggle_controls(mut b: Browser, s: u64) {
+    let open = b.screens[s].chrome.controls.is_some()
+    b.close_panels(s)
+    if open { return }
+    let .Some(page) = b.site_page(s) else { return }
+    b.screens[s].chrome.controls = .Some(Controls { page })
+    b.look_at_site(page)
+}
+
+fn Browser.close_controls(mut b: Browser, s: u64) {
+    if b.screens[s].chrome.controls.is_none() { return }
+    b.screens[s].chrome.controls = .None
+    b.site = .None
+    b.end_peek(s)
+}
+
+/// Whether the open controls are still about what the window shows.
+fn Browser.controls_fit(b: Browser, s: u64) -> bool {
+    let .Some(c) = b.screens[s].chrome.controls else { return true }
+    if b.site_page(s) != .Some(c.page) { return false }
+    let .Some(at) = b.model.spot_of_page(c.page) else { return false }
+    b.site is .Some(book) && book.origin == origin_of(b.model.at(at).url) && book.profile == b.model.windows[at.w].lists[at.l].profile
+}
+
+/// Asks before it clears, and `yes` is the answer.
+fn Browser.ask_to_clear(mut b: Browser, s: u64, asks: bool) {
+    if b.screens[s].chrome.controls is .Some(c) { b.screens[s].chrome.controls = .Some(Controls { page: c.page, clearing: asks }) }
+}
+
+fn Browser.clear_site(mut b: Browser, s: u64) {
+    if !(b.screens[s].chrome.controls is .Some(c) && c.clearing) { return }
+    if b.site is .Some(book) { b.out.push(.CallSites { profile: book.profile, call: .Clear { origin: book.origin.clone() } }) }
+    b.close_controls(s)
+}
+
+/// The engine's word for the kind that `sign` stands for. Rows, choices and answers all go by it: the panel leaves out what
+/// the engine does not know, so a row's place says nothing.
+priv fn kind_named(sign: skin.SiteSign) -> Option<str> {
+    for name in SITE_KINDS { if site_kind_of(name) is .Some(k) && k.sign == sign { return .Some(name.clone()) } }
+    .None
+}
+
+/// Saves the answer picked for a kind. What a site gets anyway is not saved, but taken back.
+fn Browser.pick_answer(mut b: Browser, sign: skin.SiteSign, id: u64) {
+    let .Some(name) = kind_named(sign) else { return }
+    let (profile, origin) = if b.site is .Some(site) && site.answer(name).is_some() { (site.profile, site.origin.clone()) } else { return }
+    let list = choices(name)
+    if id >= list.len() { return }
+    let usual = if site_kind_of(name) is .Some(k) { k.usual } else { return }
+    let setting: Option<SiteSetting> = if list[id] == usual { .None } else { .Some(list[id]) }
+    b.out.push(.CallSites { profile, call: .Answer { origin, kind: name, setting } })
+}
+
+/// The choices of a kind. The one that holds has the check.
+fn Browser.answer_items(b: Browser, sign: skin.SiteSign) -> Option<Vec<skin.MenuItem>> {
+    let name = kind_named(sign)?
+    let now = b.site?.answer(name)?
+    let list = choices(name)
+    .Some([.Entry { id: i, label: list[i].says(name), keys: "", enabled: true, checked: list[i] == now.setting } for i in 0..list.len()])
+}
+
+priv fn SiteBook.answer(b: SiteBook, kind: str) -> Option<SiteAnswer> {
+    let all = b.answers?
+    all.get_cloned(all.find_index({ a => a.kind == kind })?)
+}
+
+/// The engine's own steps.
+priv const ZOOMS: [u16; 17] = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500]
+
+fn Browser.zoom_page(mut b: Browser, s: u64, to: skin.ZoomTo) {
+    let .Some(page) = b.site_page(s) else { return }
+    let now = if b.live(page) is .Some(p) { b.pages[p].zoom } else { return }
+    let next: u16 = 100
+    match to {
+        .Usual => {}
+        .In => { next = now; for z in ZOOMS { if z > now { next = z; break } } }
+        .Out => { next = now; for z in ZOOMS { if z < now { next = z } } }
+    }
+    if next != now { b.out.push(.Zoom { page, percent: next }) }
+}
+
+fn Browser.controls_view(b: Browser, s: u64) -> Option<skin.ControlsView> {
+    let c = b.screens[s].chrome.controls?
+    let site = b.site?
+    let live = b.live(c.page)?
+    let at = b.model.spot_of_page(c.page)?
+    let rows: Vec<skin.SiteRow> = []
+    for name in SITE_KINDS {
+        let .Some(kind) = site_kind_of(name) else { continue }
+        let now = site.answer(name)
+        // The engine leaves out what it does not know. Before it answers, a row says nothing.
+        if now.is_none() && site.answers.is_some() { continue }
+        rows.push(skin.SiteRow {
+            sign: kind.sign, name: kind.name.clone()
+            says: if now is .Some(a) { a.setting.says(name) } else { "" }, yours: now is .Some(a) && a.saved
+        })
+    }
+    .Some(skin.ControlsView {
+        host: host_of(site.origin), icon: b.screens[s].picture(b.model.at(at).icon) ?? ui.ImageId.none(), rows, zoom: b.pages[live].zoom, clearing: c.clearing
+        connection: match b.pages[live].link_of(b.model.at(at).url) {
+            .Unknown => .Unknown, .Secure { issuer } => .Secure { issuer: issuer.clone() }, .Mixed => .Mixed, .Open => .Open, .BadCertificate => .BadCertificate
+        }
+    })
+}

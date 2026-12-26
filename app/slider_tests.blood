@@ -1,20 +1,22 @@
 /// The blood slider on the settings page, by pointer and by keyboard.
 namespace app
 
-/// A desk with the settings page open at Appearance.
+/// A desk with the settings page open at Appearance, scrolled to its end, where the slider is.
 priv fn at_appearance() -> Desk {
     let d = linux_desk(2)
     d.browser.screens[0].chrome.section = .Appearance
     let _ = d.click(256.0, 101.0)
+    let _ = d.browser.act_on(.ScrollSettings { by: 5000.0 })
+    d.draw()
     d
 }
 
 /// Where the slider has `value`, in the window. It ends 17 from the right of its box.
 priv fn Desk.slider_at(d: Desk, value: f32) -> (f32, f32) {
     let at = d.browser.settings_shape(0)
-    let row = at.groups[1].at
+    let row = at.groups[2].at
     let w = row.w * 0.3
-    (at.area.x + row.right() - 17.0 - w + 0.5 + (w - 1.0) * value / 100.0, at.area.y + row.y + 33.0)
+    (at.area.x + row.right() - 17.0 - w + 0.5 + (w - 1.0) * value / 100.0, at.area.y + row.y + 33.0 - d.browser.screens[0].chrome.settings_scroll)
 }
 
 const NONE: ui.Mods = ui.Mods {}
@@ -37,8 +39,8 @@ test "dragging changes the blood at every move, is caught at the usual amount, a
 
 test "Left, Right, Home and End move the slider that has the keyboard, and stop at the ends" {
     let d = at_appearance()
-    // Past the rest of the list and the three themes.
-    for _stop in 0..5 { let _ = d.press(.Tab, NONE) }
+    // Past the rest of the list the three themes and the three new tabs.
+    for _stop in 0..9 { let _ = d.press(.Tab, NONE) }
     let steps = [(ui.KeyIn.Right, "keep blood=55"), (ui.KeyIn.Left, "keep blood=50"), (ui.KeyIn.Home, "keep blood=0"), (ui.KeyIn.Left, ""), (ui.KeyIn.Right, "keep blood=5"), (ui.KeyIn.End, "keep blood=100"), (ui.KeyIn.Right, "")]
     for (key, ops) in steps { assert d.press(key, NONE) == ops }
 }

@@ -9,7 +9,11 @@ pub struct SettingsView {
     pub sections: Vec<Section>
     /// How far the page has scrolled, from 0 to `SettingsShape.room`.
     pub scroll: f32 = 0.0
+    /// How far the list of sections has, in a window too low for all of it.
+    pub list_scroll: f32 = 0.0
+    /// Of the section, or what was found.
     pub groups: Vec<SettingGroup>
+    pub search: SettingSearch = SettingSearch {}
 }
 
 /// What stands under one title.
@@ -24,6 +28,10 @@ pub enum GroupBody {
     Rows { id: str, chosen: u64, of: Vec<ChoiceRow>, low: bool }
     /// Settings with a control at the right, in one box.
     Options { of: Vec<OptionRow> }
+    /// Among what was found: a section by its name alone, with a way there.
+    Open { section: Section }
+    /// The sites a person has answered.
+    Sites { of: Vec<SiteEntry>, blank: NoSites }
 }
 
 /// `value` is what the choice gets.
@@ -46,28 +54,28 @@ pub enum Control {
 
 /// The drawing on a card: what the choice looks like. `still` has a line for each.
 @derive(Copy, Eq, Show)
-pub enum Still { WindowDark, WindowLight, WindowBoth }
+pub enum Still { WindowDark, WindowLight, WindowBoth, MovingBlood, Cathedral, OwnPicture }
 
 /// The page's parts. One shows once something in it works.
 @derive(Copy, Eq, Show, std.arena.Ordinal)
 pub enum Section { General, Appearance, Search, Passwords, Privacy, Tabs, Profiles, WebPages, Extensions, Shortcuts, Sync, Advanced }
 
-/// `words` are more to find it by, beside its name.
+/// `words` are more to find it by, beside its name: only for what is there, or a person is sent to a section for nothing.
 pub struct SectionSign { pub is: Section, pub key: str, pub name: str, pub icon: str, pub words: str }
 
 /// All of them, in the order of the list and of `Section`.
 pub const SECTIONS: [SectionSign; 12] = [
-    SectionSign { is: .General, key: "general", name: "General", icon: icons.APP_WINDOW, words: "start closing downloads links language" }
-    SectionSign { is: .Appearance, key: "appearance", name: "Appearance", icon: icons.PALETTE, words: "look theme background size sidebar window" }
-    SectionSign { is: .Search, key: "search", name: "Search", icon: icons.SEARCH, words: "engine suggestions command bar address" }
+    SectionSign { is: .General, key: "general", name: "General", icon: icons.APP_WINDOW, words: "basics" }
+    SectionSign { is: .Appearance, key: "appearance", name: "Appearance", icon: icons.PALETTE, words: "look style" }
+    SectionSign { is: .Search, key: "search", name: "Search", icon: icons.SEARCH, words: "" }
     SectionSign { is: .Passwords, key: "passwords", name: "Passwords", icon: icons.KEY, words: "logins sign in saved unlock" }
-    SectionSign { is: .Privacy, key: "privacy", name: "Privacy and sites", icon: icons.SHIELD, words: "permissions camera microphone location notifications blocking ads cookies clear data muted" }
-    SectionSign { is: .Tabs, key: "tabs", name: "Tabs", icon: icons.PANEL_TOP, words: "groups pins split view sleeping switcher" }
-    SectionSign { is: .Profiles, key: "profiles", name: "Profiles", icon: icons.USERS, words: "people work personal account" }
-    SectionSign { is: .WebPages, key: "web-pages", name: "Web pages", icon: icons.FILE_TEXT, words: "zoom dark reader translation picture in picture video" }
+    SectionSign { is: .Privacy, key: "privacy", name: "Privacy and sites", icon: icons.SHIELD, words: "site permissions camera microphone location notifications pop-ups sound answers" }
+    SectionSign { is: .Tabs, key: "tabs", name: "Tabs", icon: icons.ROWS, words: "groups pins split view sleeping switcher" }
+    SectionSign { is: .Profiles, key: "profiles", name: "Profiles", icon: icons.USER, words: "people work personal account" }
+    SectionSign { is: .WebPages, key: "web-pages", name: "Web pages", icon: icons.GLOBE, words: "zoom dark reader translation picture in picture video" }
     SectionSign { is: .Extensions, key: "extensions", name: "Extensions", icon: icons.PUZZLE, words: "addons plugins" }
     SectionSign { is: .Shortcuts, key: "shortcuts", name: "Shortcuts", icon: icons.KEYBOARD, words: "keys mouse gestures" }
-    SectionSign { is: .Sync, key: "sync", name: "Import and sync", icon: icons.REFRESH_CW, words: "bookmarks other browser devices" }
+    SectionSign { is: .Sync, key: "sync", name: "Import and sync", icon: icons.LEFT_RIGHT, words: "bookmarks other browser devices" }
     SectionSign { is: .Advanced, key: "advanced", name: "Advanced", icon: icons.WRENCH, words: "battery memory developer tools command line" }
 ]
 
@@ -75,5 +83,5 @@ pub fn Section.sign(s: Section) -> SectionSign { SECTIONS[std.arena.Ordinal.inde
 
 /// A section in the list, for the app to give the keyboard to.
 pub fn settings_section(section: Section) -> ui.Id {
-    ui.key("window").child("settings").child("in").child("page").child("in").child("nav").child("in").child(section.sign().key).child("in").child("hit")
+    ui.key("window").child("settings").child("in").child("page").child("in").child("nav").child("in").child("rows").child("in").child(section.sign().key).child("in").child("hit")
 }

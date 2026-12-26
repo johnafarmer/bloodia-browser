@@ -1,0 +1,111 @@
+/// What Bloodia asks of a platform about extensions, and what it hears. `EngineOp.Extension` and `Event.Extension` carry them.
+///
+/// The engine's calls take and give the same JSON on every system. `extension_news.blood` reads it, so a platform only
+/// passes it on. **The engine reports nothing of a profile before its list was asked for once in this run.**
+namespace app
+
+@derive(Eq, Show)
+pub enum ExtensionOp {
+    /// Asks for the profile's extensions with three calls: `ac_extensions_list` with `{}`, the same with `{"summary":true}`, and
+    /// `ac_extensions_load_health` with `{}`. Pass each answer on as it comes with `extensions_listed`, `extension_parts` and
+    /// `extensions_waiting`.
+    List { profile: ProfileId }
+    /// Does it with `ExtensionChange.call`. Nothing needs to be told after: the engine reports what changed.
+    Change { profile: ProfileId, extension: str, change: ExtensionChange }
+    /// Asks how these extensions' buttons are for the page, with `actionStates`. Pass the answer on with `extension_buttons_told`,
+    /// also a refusal.
+    ReadButtons { page: PageId, extensions: Vec<str> }
+    /// Presses the button, with `executeExtensionAction`. Pass the answer on with `extension_pressed`.
+    Press { page: PageId, extension: str }
+    /// Asks for the address of the extension's side panel for this page. Answer with `PanelFound`, or not at all.
+    FindPanel { page: PageId, extension: str }
+    /// Opens a page of the extension over `window`, not shown before it has said its size. `page` is the one it is for. Send
+    /// `ViewSized` as often as its size changes and `ViewClosed` when it closes itself or can not be opened.
+    OpenView { view: ViewId, window: WindowId, page: PageId, profile: ProfileId, address: str, kind: ViewKind }
+    /// Send nothing.
+    CloseView { view: ViewId }
+    /// Answers `Asked`, with `resolveExtensionInstall`.
+    Answer { request: str, yes: bool }
+    /// Tells the engine what extensions are to see of the window. On Linux with `extensionWindow`. The engine on macOS sees the
+    /// windows itself, so there it is nothing to do.
+    Report { window: WindowId, report: WindowReport }
+    /// Turns down `WindowWanted`, with words for the extension.
+    RefuseWindow { request: str, why: str }
+}
+
+/// What is changed about one extension in one profile.
+@derive(Eq, Show)
+pub enum ExtensionChange {
+    /// Turned on, the engine may first ask: see `QuestionKind.Again`.
+    Turn { on: bool }
+    /// Takes it out, with all it has saved. The engine asks nobody.
+    Remove
+    Reach { sites: SiteAccess }
+    /// Lets it read a site, or no longer. `site` is a pattern, see `site_pattern`.
+    Site { site: str, on: bool }
+    Pin { on: bool }
+    /// Puts it at this place among the pinned ones.
+    Place { at: u64 }
+    InPrivate { on: bool }
+}
+
+/// The engine's function for this change, and its JSON.
+pub fn ExtensionChange.call(c: ExtensionChange, extension: str) -> (str, str) {
+    let id = std.json.encode<str>(extension)
+    let option = match c {
+        .Turn { on } => return ("ac_extensions_set_enabled", "{\"id\":$id,\"enabled\":$on}")
+        .Remove => return ("ac_extensions_uninstall", "{\"id\":$id}")
+        .Reach { sites } => "\"siteAccess\":\"${sites.word() ?? ""}\""
+        .Site { site, on } => "\"${if on { "grantSite" } else { "revokeSite" }}\":${std.json.encode<str>(site)}"
+        .Pin { on } => "\"pinned\":$on"
+        .Place { at } => "\"pinnedIndex\":$at"
+        .InPrivate { on } => "\"incognito\":$on"
+    }
+    ("ac_extensions_configure", "{\"id\":$id,\"options\":{$option}}")
+}
+
+@derive(Eq, Show)
+pub enum ExtensionNews {
+    /// Something about the profile's extensions is not as it was.
+    Changed { profile: ProfileId }
+    /// All of them.
+    Listed { profile: ProfileId, items: Vec<Extension> }
+    Parts { profile: ProfileId, parts: Vec<ExtensionParts> }
+    /// How many the engine has turned off because their new version wants more.
+    Waiting { profile: ProfileId, count: u64 }
+    /// The engine did not give the list.
+    NotListed { profile: ProfileId }
+    /// Buttons of the profile may not be as they were.
+    ButtonsChanged { profile: ProfileId }
+    Buttons { page: PageId, buttons: Vec<ExtensionButton> }
+    /// What a press opens, if anything.
+    Pressed { page: PageId, extension: str, opens: Option<ViewKind> }
+    PanelFound { page: PageId, extension: str, address: str }
+    ViewSized { view: ViewId, width: u32, height: u32 }
+    ViewClosed { view: ViewId }
+    /// The engine asks, see `extension_asked`. Answered with `Answer`, exactly once unless `Withdrawn` comes first.
+    Asked { request: str, page: Option<PageId>, question: Option<ExtensionQuestion> }
+    /// The engine does not wait for the answer any more.
+    Withdrawn { request: str }
+    /// An extension asks for something about windows, see `extension_window_asked`. It is answered with a `Report` that has the
+    /// request in `done`, or with `RefuseWindow`.
+    WindowWanted(WindowRequest)
+}
+
+/// What the engine's short list says beside the full one.
+@derive(Eq, Show)
+pub struct ExtensionParts { pub id: str, pub has_button: bool, pub has_panel: bool, pub icon: Vec<u8> = [] }
+
+/// What the person does with an extension of `profile`, the one that was drawn.
+@derive(Eq, Show)
+pub enum ExtensionAct {
+    Change { id: str, change: ExtensionChange }
+    /// Lets it read the site that was typed.
+    AddSite { id: str, typed: str }
+    /// Presses its button for the page the window shows.
+    Press { id: str }
+    /// Puts the window's popup or side panel away.
+    CloseView { kind: ViewKind }
+    /// Answers the question that was drawn.
+    Answer { request: str, yes: bool }
+}

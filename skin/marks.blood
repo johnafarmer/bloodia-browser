@@ -1,0 +1,82 @@
+/// The words a person looks for, found again in what there is to read. Finding a setting and marking it use the same rule.
+namespace skin
+
+/// The words in small letters. Any other sign than a letter or a digit parts them, so `google.com` is two. `window's` is one.
+pub fn words_of(text: str) -> Vec<str> { [std.text.lower(text[a..b]) for (a, b) in word_spans(text)] }
+
+/// Where each word begins and ends, in bytes.
+priv fn word_spans(text: str) -> Vec<(u64, u64)> {
+    let spans: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..=text.len() {
+        if i < text.len() && (in_word(text.byte(i)) || (text.byte(i) == '\'' && i > from && i + 1 < text.len() && in_word(text.byte(i + 1)))) { continue }
+        if i > from { spans.push((from, i)) }
+        from = i + 1
+    }
+    spans
+}
+
+/// A byte from 0x80 on is part of a letter that is not in ASCII.
+priv fn in_word(b: u8) -> bool { b >= 0x80 || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') }
+
+/// The parts of `text` that begin a word as one of `typed` does, from `words_of`. The longest counts.
+fn marked(text: str, typed: Vec<str>) -> Vec<(u64, u64)> {
+    let parts: Vec<(u64, u64)> = []
+    for (a, b) in word_spans(text) {
+        let longest: u64 = 0
+        for t in typed { longest = std.num.max(longest, taken(text[a..b], t)) }
+        if longest > 0 { parts.push((a, a + longest)) }
+    }
+    parts
+}
+
+/// How many bytes at the start of `word` are `t`, or 0. A small letter can be longer than its capital.
+priv fn taken(word: str, t: str) -> u64 {
+    if !std.text.lower(word).starts_with(t) { return 0 }
+    let at: u64 = 0
+    while at < word.len() && std.text.lower(word[0..at]).len() < t.len() { at += std.text.decode_char(word, at).len }
+    at
+}
+
+/// Of the text's font, for each point of size: how high a line is, and how far below its top the letters stand.
+const LINE: f32 = 1.14
+const BASELINE: f32 = 0.894
+const MARK_DOWN: f32 = 3.0
+
+/// Marks what was typed in one line of text, drawn by `say` or `words` with the same `at` and `size`.
+fn mark_line(mut v: ui.View<Act>, key: str, text: str, at: ui.Rect, size: f32, typed: Vec<str>, look: Look) {
+    if typed.is_empty() { return }
+    let line = (size * 1.6).ceil()
+    mark_at(mut v, key, one_line(text), ui.Rect.new(at.x, at.y + (at.h - line) / 2.0, at.w, line), size, typed, look)
+}
+
+/// The same for text on as many lines as it needs, drawn by `paragraph`. The toolkit breaks a line before the word that has
+/// no more room, and so does this.
+fn mark_lines(mut v: ui.View<Act>, key: str, text: str, at: ui.Rect, size: f32, typed: Vec<str>, look: Look) {
+    if typed.is_empty() { return }
+    let font = ui.Font.sized(size, FACE)
+    let (line, count) = ("", 0u64)
+    for word in text.split(" ") {
+        let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+        if !line.is_empty() && v.measure_text(longer, font) > at.w {
+            mark_at(mut v, "$key-$count", line, at.offset(0.0, count.to_f32() * size * LINE), size, typed, look)
+            count += 1
+            line = word.clone()
+        } else { line = longer }
+    }
+    mark_at(mut v, "$key-$count", line, at.offset(0.0, count.to_f32() * size * LINE), size, typed, look)
+}
+
+/// The toolkit sets one line in the middle of its box, and text in a box for more at the top.
+priv fn mark_at(mut v: ui.View<Act>, key: str, line: str, at: ui.Rect, size: f32, typed: Vec<str>, look: Look) {
+    let font = ui.Font.sized(size, FACE)
+    let above = if at.h < size * LINE * 2.0 { (at.h - size * LINE) / 2.0 } else { 0.0 }
+    let foot = (at.y + above + size * BASELINE + MARK_DOWN).ceil()
+    let parts = marked(line, typed)
+    for i in 0..parts.len() {
+        let (a, b) = parts[i]
+        let from = v.measure_text(line[0..a], font)
+        let to = std.num.min(v.measure_text(line[0..b], font), at.w)
+        if to > from { fill(mut v, "mark-$key-$i", ui.Rect.new(at.x + from, foot, to - from, 1.0), look.p.second) }
+    }
+}

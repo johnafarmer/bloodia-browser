@@ -1,0 +1,103 @@
+/// Whether words on any picture can be read, and that the veil is no more than they need.
+namespace skin
+
+priv fn flat(shade: u8, w: u64, h: u64) -> Vec<u8> { [if i % 4 == 3 { 255u8 } else { shade } for i in 0..w * h * 4] }
+
+/// A window with one picture behind it.
+priv fn before(light: f32, shades: Shades) -> Look {
+    let p = palette(light)
+    let art = Art { picture_size: ui.Size { w: 1440.0, h: 960.0 }, picture_shades: shades }
+    Look { p, art, light, focused: true, w: 1440.0, h: 960.0, side: 280.0, backdrop: .Picture, pool: 1.0 }
+}
+
+priv fn line() -> Vec<ui.Rect> { [middle_shape(1440.0, 960.0, 280.0).line] }
+
+/// The contrast of the words with a spot of this brightness, dimmed and veiled.
+priv fn contrast(x: OnPhoto, spot: f32, dim: u8) -> f32 {
+    let seen = mix(mix(spot, brightness(palette(0.0).chrome), dim_alpha(dim)), brightness(palette(x.ink).chrome), x.veil) + 0.05
+    let least: f32 = 100.0
+    let p = photo_palette(x.ink)
+    for c in [p.text, p.bright, p.second] {
+        let word = brightness(c) + 0.05
+        least = least.min(word.max(seen) / word.min(seen))
+    }
+    least
+}
+
+test "words have a contrast of 4.5 on every spot of every picture, at every dimming, in both themes" {
+    for light in [0.0f32, 1.0] {
+        for dim in [0u8, 10, 30, 55, 80] {
+            for a in 0u64..18u64 {
+                for b in a..18 {
+                    let (dark, bright) = ((a * 15).to_u8(), (b * 15).to_u8())
+                    let look = before(light, Shades { dark: [dark; 768], light: [bright; 768] })
+                    let x = on_photo(line(), line(), dim, look)
+                    for shade in [dark, bright] { assert contrast(x, ui.Color.srgb(shade, shade, shade, 1.0).g, dim) >= 4.5 }
+                }
+            }
+        }
+    }
+}
+
+test "an even picture needs little or no veil, and snow gets ink in the dark window too" {
+    for light in [0.0f32, 1.0] {
+        for (shade, ink) in [(0u8, 0.0f32), (40, 0.0), (70, 0.0), (160, 1.0), (235, 1.0), (255, 1.0)] {
+            let x = on_photo(line(), line(), 0, before(light, Shades { dark: [shade; 768], light: [shade; 768] }))
+            assert x.veil == 0.0 && x.ink == ink
+        }
+    }
+}
+
+test "a picture that nobody has looked at counts as black and white everywhere" {
+    let look = before(0.0, Shades {})
+    let x = on_photo(line(), line(), 0, look)
+    assert x.veil > 0.0 && contrast(x, 0.0, 0) >= 4.5 && contrast(x, 1.0, 0) >= 4.5
+}
+
+test "typing never turns the words from bone to ink" {
+    let shades = Shades { dark: [0u8; 768], light: [40u8; 768] }
+    // Snow at the foot of the page, under the last rows only.
+    for i in SHADES_W * 15..PLACES { shades.dark[i] = 220; shades.light[i] = 255 }
+    let room = line()
+    for i in 0u64..8u64 { if middle_row(1440.0, 960.0, 280.0, i) is .Some(at) { room.push(at) } }
+    let look = before(0.0, shades)
+    let first = on_photo(line(), room, 0, look)
+    for n in 1..room.len() { assert on_photo(room.slice(0, n + 1), room, 0, look).ink == first.ink }
+}
+
+test "a picture is looked at in places, and a spot smaller than half a letter is lost" {
+    let w: u64 = 512
+    let h: u64 = 384
+    let px = flat(100, w, h)
+    // A white square of 16 in the first place, and one white pixel in the last.
+    for y in 0u64..16u64 { for x in 0u64..16u64 { for k in 0u64..3u64 { px[(y * w + x) * 4 + k] = 255 } } }
+    for k in 0u64..3u64 { px[(w * h - 1) * 4 + k] = 255 }
+    let s = shades_of(px, w, h)
+    assert s.light[0] == 255 && s.light[1] <= 101 && s.dark[1] >= 99
+    assert s.light[PLACES - 1] < 170
+    let (dark, light) = s.behind(ui.Rect.new(0.0, 0.0, 512.0, 384.0), ui.Rect.new(0.0, 0.0, 5.0, 5.0))
+    assert light == 1.0 && dark > 0.9
+}
+
+test "clear places, tiny pictures and no picture at all are looked at without a crash" {
+    let clear: Vec<u8> = [0u8 for _i in 0u64..4096u64]
+    let s = shades_of(clear, 32, 32)
+    assert s.dark[0] == 0 && s.light[0] == 255
+    let one = shades_of(flat(200, 1, 1), 1, 1)
+    assert one.light[0] >= 199 && one.light[0] <= 201 && one.dark[PLACES - 1] >= 199
+    for (w, h) in [(0u64, 0u64), (10, 10)] { assert shades_of([], w, h).light[5] == 255 }
+}
+
+test "the veil is whole under the words, reaches 400 past them, and has no edge" {
+    for light in [0.0f32, 1.0] {
+        let px = veil_pixels(light)
+        let mid = VEIL_SIDE / 2
+        assert px[(mid * VEIL_SIDE + mid) * 4 + 3] == 255
+        // The corner of the whole part.
+        assert px[((mid + 11) * VEIL_SIDE + mid + 20) * 4 + 3] == 255
+        for i in 0..VEIL_SIDE {
+            for k in [i, i * VEIL_SIDE, (VEIL_SIDE - 1) * VEIL_SIDE + i, i * VEIL_SIDE + VEIL_SIDE - 1] { assert px[k * 4 + 3] <= 2 }
+        }
+    }
+    assert VEIL_REACH >= 400.0
+}

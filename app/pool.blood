@@ -1,0 +1,125 @@
+/// The blood behind each window's new tab page. `skin.Pool` is how it moves; here is when: only where it can be seen, for a
+/// while after the person did something, and never for its own sake in a window that is not in front.
+namespace app
+
+/// What a window keeps of its blood.
+struct Blood {
+    /// One, made the first time there is any to see. A list, because only that can be changed where it lies.
+    pool: Vec<skin.Pool> = []
+    /// Whether any of it is in sight.
+    seen: bool = false
+    /// When it last moved on, on the clock of `move_blood`.
+    moved_at: u64 = 0
+    grip: Grip = .Free
+}
+
+/// The title bar while the person moves the window, where the desktop does not say how far. It takes the pointer away
+/// meanwhile, so the pointer that comes back has let go.
+@derive(Copy, Eq, Show)
+enum Grip { Free, Taken, Away }
+
+/// From the start of one picture of it to the start of the next: 60 a second, and 30 while the computer saves its battery.
+priv const FRAME_NS: u64 = 16_666_667
+priv const SPARE_FRAME_NS: u64 = 33_333_333
+/// A screen's ticks are not that even. One that comes this much early is not made to wait for the next.
+priv const EARLY_NS: u64 = 2_000_000
+
+/// Whose turn it is to have the window drawn.
+@derive(Copy, Eq, Show)
+pub enum Turn {
+    /// The window cannot show blood.
+    Unready
+    /// Input's alone. The window may be drawn for it, with the blood as it was.
+    Input
+    Movement
+}
+
+pub fn Turn.of(ready: bool, rested: bool) -> Turn { if !ready { .Unready } else if rested { .Movement } else { .Input } }
+
+/// Brings a window's blood in line with what the window shows now.
+fn Browser.pour(mut b: Browser, s: u64, v: skin.WindowView) {
+    let page = v.body is .NewTab(_)
+    let c: Blood = std.mem.replace(mut b.screens[s].chrome.blood, Blood {})
+    c.seen = v.backdrop == .Blood && !v.filled && (page || v.side_shown || v.peek)
+    if c.seen {
+        let place = skin.pool_place(v, b.screens[s].width, b.screens[s].height)
+        if c.pool.is_empty() && v.blood > 0 { c.pool.push(skin.Pool.new(place, v.blood, skin.FIRST_LOOK)) }
+        for p in mut c.pool {
+            p.resized(place)
+            p.show(if page { .Page } else { .Foot })
+            p.amount(v.blood)
+            p.in_front(v.focused)
+            p.spare(b.saves_power)
+            p.hold_still(b.less_motion)
+        }
+    }
+    b.screens[s].chrome.blood = move c
+}
+
+/// What the window draws of it. Without any there is nothing to say.
+fn Screen.pool(s: Screen) -> Option<skin.PoolView> {
+    let c: view Blood = s.chrome.blood
+    if !c.seen || c.pool.is_empty() { .None } else { .Some(c.pool[0].view()) }
+}
+
+/// Moves the window's blood on to `now_ns`, from a clock that only goes forward, when its next picture is due. Call it before
+/// `view`, whenever the window may be drawn. Returns when the picture after that is due, or `None` once the blood rests: then
+/// ask for no frame.
+pub fn Browser.move_blood(mut b: Browser, window: WindowId, now_ns: u64, turn: Turn) -> Option<u64> {
+    let .Some(s) = b.screen(window) else { return .None }
+    if turn == .Unready || !b.screens[s].chrome.blood.seen { return .None }
+    let lasts = if b.saves_power { SPARE_FRAME_NS } else { FRAME_NS }
+    let at = b.screens[s].chrome.blood.moved_at
+    let due = turn == .Movement && (now_ns < at || now_ns - at + EARLY_NS >= lasts)
+    let moving = false
+    for p in mut b.screens[s].chrome.blood.pool {
+        if due && p.moving() {
+            p.step(now_ns)
+            at = now_ns
+        }
+        moving = p.moving()
+    }
+    b.screens[s].chrome.blood.moved_at = at
+    if moving { .Some(at + lasts) } else { .None }
+}
+
+/// What the window's own events mean to its blood: the pointer, and that somebody types. Give it each one, beside the scene.
+pub fn Browser.feel(mut b: Browser, window: WindowId, e: ui.engine.HostEvent) {
+    let .Some(s) = b.screen(window) else { return }
+    let moves = e.kind == ui.engine.EV_MOVE
+    if !moves && e.kind != ui.engine.EV_KEY && e.kind != ui.engine.EV_TEXT && e.kind != ui.engine.EV_COMMIT { return }
+    let inside = e.a >= 0 && e.b >= 0
+    let grip = b.screens[s].chrome.blood.grip
+    let back = moves && inside && grip == .Away
+    if moves && !inside && grip == .Taken { b.screens[s].chrome.blood.grip = .Away }
+    if back { b.screens[s].chrome.blood.grip = .Free }
+    if !b.screens[s].chrome.blood.seen { return }
+    let front = b.screens[s].chrome.active
+    for p in mut b.screens[s].chrome.blood.pool {
+        if back { p.let_go() }
+        if !moves { p.key() }
+        else if !inside { p.pointer_gone() }
+        // Positions come in sixteenths of a point.
+        else if front { p.pointer(e.a.to_f32() / 16.0, e.b.to_f32() / 16.0) }
+    }
+}
+
+/// The desktop moved the window by this many points.
+pub fn Browser.window_went(mut b: Browser, window: WindowId, dx: f32, dy: f32) {
+    if dx == 0.0 && dy == 0.0 { return }
+    let .Some(s) = b.screen(window) else { return }
+    if !b.screens[s].chrome.blood.seen { return }
+    for p in mut b.screens[s].chrome.blood.pool { p.window_moved(dx, dy) }
+}
+
+fn Browser.press_pool(mut b: Browser, s: u64, x: f32, y: f32) { for p in mut b.screens[s].chrome.blood.pool { p.press(x, y) } }
+
+fn Browser.let_pool_go(mut b: Browser, s: u64) { for p in mut b.screens[s].chrome.blood.pool { p.release() } }
+
+/// The window was taken by its title bar.
+fn Browser.grip_window(mut b: Browser, s: u64) {
+    if b.knows_place { return }
+    b.screens[s].chrome.blood.grip = .Taken
+    if !b.screens[s].chrome.blood.seen { return }
+    for p in mut b.screens[s].chrome.blood.pool { p.grabbed() }
+}

@@ -1,0 +1,33 @@
+/// Site controls, in every state.
+namespace skin.gallery
+
+priv fn sited(sites: [ui.ImageId], frame: skin.Frame, light: bool, connection: skin.Connection) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    let rows: Vec<skin.SiteRow> = []
+    for (sign, name, says) in [
+        (skin.SiteSign.Camera, "Camera", "Ask"), (.Microphone, "Microphone", "Ask"), (.Location, "Location", "Ask"), (.Notifications, "Notifications", "Blocked")
+        (.Popups, "Pop-ups", "Blocked"), (.Sound, "Sound", "Allowed")
+    ] { rows.push(skin.SiteRow { sign, name: name.clone(), says: says.clone(), yours: sign == .Notifications }) }
+    if connection is .Open || connection is .Mixed || connection is .BadCertificate { win.sidebar.safety = .Open }
+    win.sidebar.controls = true
+    win.controls = .Some(skin.ControlsView { host: win.sidebar.host.clone(), icon: sites[PAINTING], connection: connection.clone(), rows })
+    win
+}
+
+fn sited_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
+    for light in [false, true] {
+        let end = if light { "-light" } else { "" }
+        list.push(Scene { name: "controls$end", w: 1440.0, h: 960.0, win: sited(sites, .Mac, light, .Secure { issuer: "Sectigo" }), page: true, over: .Some((150.0, 325.0)) })
+        list.push(Scene { name: "controls-open$end", w: 1440.0, h: 960.0, win: sited(sites, .Linux, light, .Open), page: true })
+        list.push(Scene { name: "controls-certificate$end", w: 1000.0, h: 700.0, win: sited(sites, .Linux, light, .BadCertificate), page: true })
+        let clear = sited(sites, .Mac, light, .Secure { issuer: "Sectigo" })
+        if clear.controls is .Some(c) { clear.controls = .Some(skin.ControlsView { host: c.host.clone(), icon: c.icon, connection: .Secure { issuer: "Sectigo" }, rows: c.rows.clone(), clearing: true }) }
+        list.push(Scene { name: "controls-clear$end", w: 1440.0, h: 960.0, win: move clear, page: true })
+        let choice = sited(sites, .Mac, light, .Secure { issuer: "Sectigo" })
+        let (x, y) = skin.choice_spot(choice, .Location) ?? (0.0, 0.0)
+        let items: Vec<skin.MenuItem> = [.Entry { id: 0, label: "Ask", keys: "", enabled: true, checked: true }, .Entry { id: 1, label: "Allowed", keys: "", enabled: true, checked: false }, .Entry { id: 2, label: "Blocked", keys: "", enabled: true, checked: false }]
+        choice.menu = .Some(skin.MenuView { x, y, w: skin.CHOICE_W, items: move items })
+        list.push(Scene { name: "controls-choice$end", w: 1440.0, h: 960.0, win: move choice, page: true })
+        list.push(Scene { name: "controls-low$end", w: 480.0, h: 400.0, win: sited(sites, .Linux, light, .Mixed), page: true })
+    }
+}

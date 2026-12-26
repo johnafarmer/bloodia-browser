@@ -79,6 +79,7 @@ test "the page, the command bar and the app have Ardia's keys" {
     assert same("ctrl+shift+g", "cmd+shift+g", .FindPrevious)
     assert same("ctrl+l F6 alt+d", "cmd+l ctrl+F5", .OpenCommandBar)
     assert same("ctrl+s ctrl+shift+l ctrl+shift+f", "cmd+s cmd+shift+l cmd+shift+f", .ToggleSidebar)
+    assert same("ctrl+j ctrl+alt+l", "cmd+shift+j cmd+alt+l", .OpenDownloads)
     assert same("ctrl+,", "cmd+,", .OpenSettings)
     assert same("ctrl+shift+q", "cmd+q", .Quit)
 }

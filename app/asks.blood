@@ -1,0 +1,83 @@
+/// What pages ask the person, and the one answer each question gets.
+///
+/// The engine waits until it has its answer or takes the question back. A question ends with its page, so nothing waits on
+/// a page that is gone.
+namespace app
+
+/// What a page wants to be allowed.
+@derive(Eq, Show)
+pub enum Want {
+    /// The engine's words for what the page wants to use, such as `camera`. Empty when the engine has no word for it.
+    Permission { things: Vec<str> }
+    /// A link that another app opens. `app` is empty when this computer has none for it. Only with `keeps` can the answer
+    /// be remembered.
+    OpenApp { scheme: str, app: str, keeps: bool }
+}
+
+/// A question that waits for its answer.
+@derive(Eq, Show)
+pub struct Ask {
+    /// The engine's name for the question.
+    pub id: str
+    pub page: PageId
+    /// Who asks, as the engine knows it and never as the page says. An embedded page asks under its own origin. Empty when
+    /// the engine does not know.
+    pub origin: str
+    pub want: Want
+}
+
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    Allow
+    Refuse
+    /// No answer. The page may ask again.
+    Dismiss
+}
+
+/// A permission question waits for the person. Links to other apps have no panel yet and are dismissed as they come, and so
+/// is a question the strip has no words for.
+fn Browser.asked(mut b: Browser, ask: Ask) {
+    let id = ask.id.clone()
+    b.take_ask(ask)
+    match ask.want {
+        .Permission { things } => if wish_of(things).is_none() { b.settle_ask(id, .Dismiss, false) }
+        .OpenApp { .. } => {
+            b.notify(.Some(ask.page), .Other)
+            b.settle_ask(id, .Dismiss, false)
+        }
+    }
+}
+
+/// Puts a question behind those its page asked before. A link to another app takes the place of an older one.
+fn Browser.take_ask(mut b: Browser, ask: Ask) {
+    if ask.want is .OpenApp { .. } { b.drop_links(ask.page) }
+    b.asks.push(ask.clone())
+    if b.live(ask.page).is_none() { b.settle_ask(ask.id, .Dismiss, false) }
+}
+
+/// The question to put to the person while this page is shown: the oldest it has.
+pub fn Browser.ask_of(b: Browser, page: PageId) -> Option<Ask> {
+    let at = b.asks.find_index({ a => a.page == page })?
+    b.asks.get_cloned(at)
+}
+
+/// Answers a question, once. One that is answered or gone already is left alone.
+fn Browser.settle_ask(mut b: Browser, id: str, verdict: Verdict, remember: bool) {
+    let .Some(at) = b.asks.find_index { a => a.id == id } else { return }
+    let .Some(ask) = b.asks.try_remove(at) else { return }
+    let keeps = match ask.want { .Permission { .. } => true, .OpenApp { keeps, .. } => keeps }
+    b.out.push(.Answer { ask, verdict, remember: remember && keeps && verdict != .Dismiss })
+}
+
+/// The engine took a question back, and wants no answer any more.
+fn Browser.ask_gone(mut b: Browser, id: str) { b.asks.retain { a => a.id != id } }
+
+/// The page is gone, or what ran it is.
+fn Browser.drop_asks(mut b: Browser, page: PageId) {
+    for id in [a.id.clone() for a in b.asks if a.page == page] { b.settle_ask(id, .Dismiss, false) }
+}
+
+/// The page went somewhere else. The engine takes permission questions back by itself then, but not links to other apps.
+fn Browser.drop_links(mut b: Browser, page: PageId) {
+    for id in [a.id.clone() for a in b.asks if a.page == page && a.want is .OpenApp { .. }] { b.settle_ask(id, .Dismiss, false) }
+}

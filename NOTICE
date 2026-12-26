@@ -27,10 +27,12 @@ Bloodia is an independent project. It is not made or endorsed by Ardia, by Anoma
   patches/blood-ui/ changes files of `ui` at v0.0.22, and those changes contain lines of the original. Blood's compiler
   and packages are downloaded, not held here.
 
-- The pictures in look/assets/ all come from one picture made with OpenAI's image tool on December 23, 2026:
+- The engraving's pictures in look/assets/ all come from one picture made with OpenAI's image tool on December 23, 2026:
   engraving-dark.jpg, and engraving-light.webp, moon.png and abbey-window.jpg made from it. "Engraving" names its style.
   Its references for style and layout were wallpapers of Bellerophon, a theme for Omarchy, copyright (c) 2026
   Ahmed Al Ali, https://github.com/janooh37-hue/omarchy-bellerophon-theme, MIT License (below).
+
+- docs/pictures/ shows Bloodia with three sites open in its sidebar. Their names and icons belong to Blood, Anomaly and Ardia.
 
 - Lucide, copyright (c) 2026 Lucide Icons and Contributors, https://lucide.dev, ISC License. Some of its icons come from
   Feather, copyright (c) 2013-present Cole Bemis, MIT License. Both texts are in docs/licenses/Lucide.txt.

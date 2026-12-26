@@ -1,0 +1,38 @@
+/// Where the answered sites stand.
+namespace skin
+
+priv fn entry(name: str, answers: u64, open: bool, sum: str) -> SiteEntry {
+    SiteEntry { origin: "https://$name", host: name.clone(), sum: sum.clone(), open, answers: [SiteAnswerRow { kind: "k$i", name: "Kind $i", says: "Allowed" } for i in 0..answers] }
+}
+
+priv fn listed_in(w: f32, of: Vec<SiteEntry>) -> (SettingsView, SettingsShape) {
+    let s = SettingsView { section: .Privacy, sections: [.Privacy], groups: [SettingGroup { title: "Sites", note: "Note", body: .Sites { of: of.clone(), blank: .None } }] }
+    (s.clone(), settings_shape(.Linux, w, 700.0, 280.0, s))
+}
+
+test "sites stand one below the other, and each answer's choices open under its own button" {
+    for w in [600.0f32, 700.0, 1000.0, 1440.0] {
+        let (s, at) = listed_in(w, [entry("a.test", 3, true, "3 allowed"), entry("b.test", 1, false, "Kind 0 allowed"), entry("c.test", 0, false, "Not known"), entry("d.test", 2, true, "2 allowed")])
+        let y = at.groups[0].at.y + 1.0
+        for name in ["a.test", "b.test", "c.test", "d.test"] {
+            let .Some(spot) = at.site_spot(s, "https://$name") else { assert false; return }
+            assert spot.y == y && spot.right() <= at.column.right()
+            y = spot.bottom()
+        }
+        assert y == at.groups[0].at.bottom()
+        let above: f32 = 0.0
+        for (name, kind) in [("a.test", "k0"), ("a.test", "k1"), ("a.test", "k2"), ("d.test", "k0"), ("d.test", "k1")] {
+            let (.Some((_, foot)), .Some(spot)) = (at.answer_spot(s, "https://$name", kind), at.site_spot(s, "https://$name")) else { assert false; return }
+            assert foot > above && foot - at.area.y > spot.y && foot - at.area.y - 5.0 < spot.bottom()
+            above = foot
+        }
+        assert at.answer_spot(s, "https://b.test", "k0").is_none() && at.answer_spot(s, "https://a.test", "other").is_none() && at.site_spot(s, "https://z.test").is_none()
+    }
+}
+
+test "in a narrow box taking back has a line of its own, so a site's name never gives way to it" {
+    for e in [entry("a.test", 2, true, "2 allowed"), entry("a.test", 0, false, "Not known")] {
+        assert e.height(NAME_LEAST - 1.0) >= e.height(NAME_LEAST) + ANSWER_H
+    }
+    assert entry("a.test", 2, false, "2 allowed").height(200.0) == SITE_H
+}

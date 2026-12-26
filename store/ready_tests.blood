@@ -1,0 +1,106 @@
+/// Profiles as each earlier build of Bloodia left them, made ready.
+namespace store
+
+priv const BLOCKED: str = "\"profile\":{\"content_settings\":{\"exceptions\":{\"geolocation\":{\"https://a.test:443,*\":{\"setting\":2}},\"notifications\":{\"https://b.test:443,*\":{\"setting\":1}}}}}"
+priv const FREED: str = "\"profile\":{\"content_settings\":{\"exceptions\":{\"geolocation\":{},\"notifications\":{\"https://b.test:443,*\":{\"setting\":1}}}}}"
+
+/// What the default profile holds after `ready_profiles`, and whether the file was written.
+priv fn readied(before: str) -> (str, bool) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = std.r#test.TempDir.with_prefix("bloodia-ready")?
+    defer dir.close_quiet()
+    let root = dir.path()
+    let path = "$root/Chromium/Default/Preferences"
+    std.sys.Fs.make_dir_all("$root/Chromium/Default")?
+    std.sys.write_text(path, before)?
+    // A write puts another file in place.
+    let file = std.sys.Fs.stat(path)?.inode
+    assert ready_profiles(root).is_empty()
+    (std.sys.Fs.read_text(path)?, std.sys.Fs.stat(path)?.inode != file)
+}
+
+test "a profile from each earlier build is made ready in one write, and then never again" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        for (build, before, after) in [
+            ("blocks for the person", "{$BLOCKED}", "{$FREED,\"bloodia_asks\":1}")
+            ("and refuses downloads", "{$BLOCKED,\"download_restrictions\":3}", "{$FREED,\"bloodia_asks\":1}")
+            ("asks, and refuses downloads: the block is the person's", "{\"bloodia_asks\":1,$BLOCKED,\"download_restrictions\":3}", "{\"bloodia_asks\":1,$BLOCKED}")
+        ] {
+            let (got, written) = readied(before)?
+            assert got == after && written && !build.is_empty()
+            assert readied(got)? == (got.clone(), false)
+        }
+        // From a build that asks and takes downloads there is nothing to do.
+        let now = "{\"bloodia_asks\":1,$BLOCKED}"
+        assert readied(now)? == (now.clone(), false)
+    }
+}
+
+test "a block the person gives in a new profile outlasts the next start" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-ready")?
+        defer dir.close_quiet()
+        let root = "${dir.path()}/root"
+        // The default one, and one made later in the run. The engine keeps the mark among its own values.
+        assert ready_profiles(root).is_empty()
+        ready_profile(root, "p02")?
+        for folder in ["Default", "Profile p02"] {
+            let path = "$root/Chromium/$folder/Preferences"
+            assert std.sys.Fs.read_text(path)? == "{\"bloodia_asks\":1}"
+            std.sys.write_text(path, "{\"bloodia_asks\":1,$BLOCKED}")?
+        }
+        assert ready_profiles(root).is_empty()
+        for folder in ["Default", "Profile p02"] { assert std.sys.Fs.read_text("$root/Chromium/$folder/Preferences")? == "{\"bloodia_asks\":1,$BLOCKED}" }
+    }
+}
+
+test "every profile is made ready, other folders stay, and one that can not be is told" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-ready")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        for folder in ["Default", "Profile p01", "Profile bad", "Other"] { std.sys.Fs.make_dir_all("$root/Chromium/$folder")? }
+        for folder in ["Profile p01", "Other"] { std.sys.write_text("$root/Chromium/$folder/Preferences", "{\"x\":{},\"download_restrictions\":3}")? }
+        // The engine sets aside what it can not read, and starts over without the mark.
+        std.sys.write_text("$root/Chromium/Default/Preferences", "{\"download_restrictions\":3")?
+        std.sys.Fs.make_dir_all("$root/Chromium/Profile bad/Preferences")?
+        assert ready_profiles(root) == ["$root/Chromium/Profile bad/Preferences"]
+        assert std.sys.Fs.read_text("$root/Chromium/Default/Preferences")? == "{\"bloodia_asks\":1}"
+        assert std.sys.Fs.read_text("$root/Chromium/Default/Preferences.bad")? == "{\"download_restrictions\":3"
+        assert std.sys.Fs.read_text("$root/Chromium/Profile p01/Preferences")? == "{\"x\":{},\"bloodia_asks\":1}"
+        assert std.sys.Fs.read_text("$root/Chromium/Other/Preferences")?.contains("download_restrictions")
+    }
+}
+
+test "a profile the engine never opened looks new again, whatever Bloodia wrote there" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-first")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let folder = "$root/Chromium/Default"
+        std.sys.Fs.make_dir_all("$root/Chromium")?
+        clear_unopened(root)?
+        assert is_untouched(root)?
+        std.sys.Fs.make_dir_all(folder)?
+        for ours in ["{\"download_restrictions\":3}", "{\"bloodia_asks\":1}", "{\"download_restrictions\":3,\"bloodia_asks\":1}"] {
+            std.sys.write_text("$folder/Preferences", ours)?
+            assert !is_untouched(root)?
+            clear_unopened(root)?
+            assert std.sys.Fs.list(folder)?.is_empty() && is_untouched(root)?
+        }
+        std.sys.write_text("$folder/Preferences.bloodia", "{")?
+        assert is_untouched(root)?
+        // Anything the engine put there makes it an old one, which nothing here takes away.
+        std.sys.write_text("$folder/Preferences", "{\"bloodia_asks\":1,\"kept\":true}")?
+        clear_unopened(root)?
+        assert !is_untouched(root)? && std.sys.Fs.read_text("$folder/Preferences")?.contains("kept")
+        std.sys.Fs.remove("$folder/Preferences")?
+        std.sys.write_text("$folder/Cookies", "kept")?
+        assert !is_untouched(root)?
+        std.sys.Fs.remove("$folder/Cookies")?
+        std.sys.write_text("$root/Chromium/Local State", "{}")?
+        assert !is_untouched(root)?
+        std.sys.Fs.remove("$root/Chromium/Local State")?
+        std.sys.Fs.make_dir_all("$root/Chromium/Profile p01")?
+        assert !is_untouched(root)?
+    }
+}

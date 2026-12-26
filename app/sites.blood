@@ -1,0 +1,115 @@
+/// What the engine has saved about sites, for each profile: the calls that read and change it, and what their replies say.
+/// Site controls and the settings page share them.
+///
+/// `Browser` sends a `SiteCall` as `EngineOp.CallSites`, and its reply comes back as `Event.SitesReplied`.
+namespace app
+
+/// The things a person can answer for a site, in the engine's words.
+pub const SITE_KINDS: [str; 6] = ["camera", "microphone", "location", "notifications", "popups", "sound"]
+
+@derive(Copy, Eq, Show)
+pub enum SiteSetting { Allow, Block, Ask }
+
+/// What a site may do of one kind.
+@derive(Eq, Show)
+pub struct SiteAnswer {
+    pub kind: str
+    pub setting: SiteSetting
+    /// Whether this was saved for the site. If not, it is what every site gets.
+    pub saved: bool
+}
+
+/// Something to ask of the engine about sites. An `origin` is one the engine named, such as `https://a.test`.
+@derive(Eq, Show)
+pub enum SiteCall {
+    /// The sites with a saved answer.
+    List
+    /// All answers of one site.
+    Read { origin: str }
+    /// Saves one answer. `None` takes the saved one back.
+    Answer { origin: str, kind: str, setting: Option<SiteSetting> }
+    /// Takes back every saved answer of the site.
+    Forget { origin: str }
+    /// Deletes the cookies and data of the site, and of those that share its registered name.
+    Clear { origin: str }
+}
+
+/// The engine's service for this call, and its arguments as JSON.
+pub fn SiteCall.service(c: SiteCall) -> (str, str) {
+    match c {
+        .List => ("ac_site_settings_origins", "{}")
+        .Read { origin } => ("ac_site_settings_get", "{\"origin\":${std.json.encode<str>(origin)}}")
+        .Answer { origin, kind, setting } => {
+            let value = match setting { .Some(.Allow) => "allow", .Some(.Block) => "block", .Some(.Ask) => "ask", .None => "default" }
+            ("ac_site_settings_set", "{\"origin\":${std.json.encode<str>(origin)},\"type\":${std.json.encode<str>(kind)},\"value\":\"$value\"}")
+        }
+        .Forget { origin } => ("ac_site_settings_reset", "{\"origin\":${std.json.encode<str>(origin)}}")
+        .Clear { origin } => ("ac_site_data_clear", "{\"origin\":${std.json.encode<str>(origin)},\"containers\":true}")
+    }
+}
+
+/// The sites in a reply to `List`. A reply that does not read as one fails, so that it never passes for "none".
+pub fn read_sites(reply: str) -> Vec<str> fails { std.json.Bad } { std.json.Cursor.new(reply).field("origins")?.decode<Vec<str>>()? }
+
+/// The answers in a reply to `Read`, in the order of `SITE_KINDS`. A kind this engine does not have is left out.
+pub fn read_answers(reply: str) -> Vec<SiteAnswer> fails { std.json.Bad } {
+    let all = std.json.Cursor.new(reply).field("settings")?
+    let found: Vec<SiteAnswer> = []
+    for kind in SITE_KINDS {
+        let Option.Some(at) = all.opt_field(kind)? else { continue }
+        let setting: SiteSetting = match at.field("value")?.as_str()? { "allow" => .Allow, "block" => .Block, "ask" => .Ask, _ => continue }
+        found.push(SiteAnswer { kind: kind.clone(), setting, saved: !at.field("isDefault")?.as_bool()? })
+    }
+    found
+}
+
+/// Whether the engine did what a call that changes something asked. Its refusals always hold an `error`.
+pub fn site_call_worked(reply: str) -> bool {
+    try { std.json.Cursor.new(reply).opt_field("error")?.is_none() } catch { std.json.Bad { .. } => false }
+}
+
+/// Whether both the cookies and the rest went.
+fn site_was_cleared(reply: str) -> bool {
+    let at = std.json.Cursor.new(reply)
+    try { at.opt_field("error")?.is_none() && at.opt_u64("cookies")?.is_some() && at.bool_or("storage", false)? } catch { std.json.Bad { .. } => false }
+}
+
+/// One site's answers, as far as the engine has told them.
+@derive(Eq, Show)
+pub struct SiteBook {
+    pub profile: ProfileId
+    pub origin: str
+    /// `None` until the engine has answered, and after a reply that does not read as one.
+    pub answers: Option<Vec<SiteAnswer>>
+}
+
+/// Reads the answers of the site this page is at. Only a site on the web has any.
+fn Browser.look_at_site(mut b: Browser, page: PageId) {
+    b.site = .None
+    let .Some(at) = b.model.spot_of_page(page) else { return }
+    let profile = b.model.windows[at.w].lists[at.l].profile
+    let origin = origin_of(b.model.at(at).url)
+    if origin.is_empty() { return }
+    b.site = .Some(SiteBook { profile, origin: origin.clone(), answers: .None })
+    b.out.push(.CallSites { profile, call: .Read { origin } })
+}
+
+/// After a change the answers are read again: the engine says what holds, not Bloodia. A reply about a site nobody looks at
+/// any more does nothing.
+fn Browser.sites_replied(mut b: Browser, profile: ProfileId, call: SiteCall, reply: str) {
+    b.site_list_replied(profile, call, reply)
+    // The panel is gone by now, and a person who asked for this must know when it did not happen.
+    if call is .Clear { .. } && b.focus is .Some(window) {
+        b.say(window, if site_was_cleared(reply) { "Cleared. Reload the page to see it" } else { "Could not clear this site's data" })
+    }
+    let .Some(book) = b.site else { return }
+    if book.profile != profile { return }
+    match call {
+        .List => {}
+        .Read { origin } => if origin == book.origin {
+            let answers: Option<Vec<SiteAnswer>> = try { .Some(read_answers(reply)?) } catch { std.json.Bad { .. } => .None }
+            b.site = .Some(SiteBook { profile, origin: origin.clone(), answers })
+        }
+        .Answer { origin, .. } | .Forget { origin } | .Clear { origin } => if origin == book.origin { b.out.push(.CallSites { profile, call: .Read { origin: origin.clone() } }) }
+    }
+}

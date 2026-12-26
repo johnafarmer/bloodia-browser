@@ -8,6 +8,7 @@
 
 @interface ArdiaCoreProfile : NSObject
 @property(readonly) NSString *path;
+@property(readonly) BOOL offTheRecord;
 @property BOOL passwordsOffered;
 @property BOOL addressesAutofilled;
 @property BOOL cardsAutofilled;
@@ -40,6 +41,7 @@
 @property(readonly) BOOL canGoForward;
 @property(readonly) BOOL audible;
 @property(readonly) NSDictionary *securityInfo;
+@property(nonatomic) double zoomFactor;
 @property(nonatomic) BOOL muted;
 // Behind the page while the engine has nothing of it to show.
 @property(nonatomic) NSColor *contentsBackgroundColor;
@@ -76,6 +78,7 @@
 - (ArdiaCoreTab *)openTab:(NSString *)url profile:(ArdiaCoreProfile *)profile foreground:(BOOL)foreground;
 - (ArdiaCoreTab *)duplicateTab:(ArdiaCoreTab *)source profile:(ArdiaCoreProfile *)profile foreground:(BOOL)foreground;
 - (NSInteger)adoptTab:(ArdiaCoreTab *)tab;
+- (NSArray<ArdiaCoreTab *> *)tabsForProfile:(ArdiaCoreProfile *)profile;
 - (void)activateTab:(ArdiaCoreTab *)tab;
 - (void)showInactive;
 - (void)close;

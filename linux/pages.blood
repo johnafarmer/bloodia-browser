@@ -10,6 +10,8 @@ struct Page {
     view: u64 = 0
     /// Counts the times the page was attached to a window, on Wayland.
     generation: u64 = 0
+    /// Another page opened it.
+    adopted: bool = false
     /// How many documents the page has had. An error page is not one.
     documents: i64 = 0
     /// The first document can accept typing after its first frame.
@@ -32,6 +34,13 @@ enum Asked {
     Layout { page: app.PageId }
     Leave { page: app.PageId }
     Icon { address: str }
+    Downloads { profile: app.ProfileId }
+    /// To open it.
+    Folder
+    /// To tell it.
+    FolderOf { profile: app.ProfileId }
+    AboutExtensions { what: ExtensionAnswer }
+    Sites { profile: app.ProfileId, call: app.SiteCall }
     Watch
 }
 
@@ -136,7 +145,23 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
             let args = "{\"pages\":[],\"icons\":[${quoted(address)}],\"size\":32}"
             service(handle, "ac_favicons_get", profile.engine_name(), args, .Icon { address: address.clone() })
         }
+        .ListDownloads { profile } => open_profile(handle, profile)
+        .CommandDownload { profile, key, command } => command_download(handle, profile, key, command)
+        .OpenFile { id, path } => if finds_file(handle, id, path) { hand_over(path, false) }
+        .ShowFile { id, path } => if finds_file(handle, id, path) { hand_over(path, true) }
+        .CheckFile { id, path } => { let _ = finds_file(handle, id, path) }
+        .ShowDownloadsFolder { profile } => service(handle, "ac_downloads_settings", profile.engine_name(), "{}", .Folder)
+        .AskDownloadsFolder { profile, change } => ask_folder(handle, profile, change)
+        // This engine never asks. `app` does, before it ends the app.
+        .AnswerClosing { .. } => {}
+        .Zoom { page, percent } => request(handle, "tab.op", "{\"key\":\"${page_key(page)}\",\"op\":\"setZoom\",\"factor\":${percent.to_f64() / 100.0}}", parent_of(handle, page), .Nothing)
+        .CallSites { profile, call } => {
+            let (name, args) = call.service()
+            service(handle, name, profile.engine_name(), args, .Sites { profile, call: call.clone() })
+        }
         .RefuseOffer { adopt } => request(handle, "tab.discard", "{\"adopt\":${quoted(adopt)}}", 0, .Nothing)
+        // The engine tells an app on Linux of no question (see `README.md`).
+        .Answer { .. } => {}
         .MoveWindow { window } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.move_window(w.host) }
         .Minimize { window } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.minimize_window(w.host) }
         .Maximize { window } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.maximize_window(w.host) }
@@ -145,8 +170,10 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
             request(handle, "tab.op", "{\"key\":\"${page_key(page)}\",\"op\":\"exitFullscreen\"}", parent_of(handle, page), .Nothing)
         }
         .AskFile { window, kind } => ask_file(handle, window, kind)
-        .UsePicture { file } => use_picture(handle, file)
+        .UsePicture { file, whole } => use_picture(handle, file, whole)
+        .DropPicture => drop_picture(handle)
         .KeepSettings { body } => keep_settings(handle, body)
+        .Extension { op: what } => ask_about_extensions(handle, what)
         .Quit => request(handle, "app.quit", "{}", 0, .Nothing)
     }
 }
@@ -175,10 +202,10 @@ priv fn carry_out_page(handle: u64, op: app.PageOp) needs { Live } {
             call_picker_off(handle, window)
         }
         .Open { page, window, profile, url, adopt, .. } => {
-            std.hot.with_box_mut<App, ()>(handle) { mut a => a.pages.push(Page { id: page, window }) }
+            std.hot.with_box_mut<App, ()>(handle) { mut a => a.pages.push(Page { id: page, window, adopted: !adopt.is_empty() }) }
             let name = profile.engine_name()
             let rest = if adopt.is_empty() { "\"url\":${quoted(url)},\"profile\":${quoted(name)}" } else { "\"adopt\":${quoted(adopt)}" }
-            watch_downloads(handle, name)
+            open_profile(handle, profile)
             request(handle, "tab.create", "{\"key\":\"${page_key(page)}\",$rest}", parent_of(handle, page), .Open { page })
         }
         .Load { page, url } => {
@@ -299,6 +326,11 @@ fn answered(move r: Request, text: str) needs { Live } {
             handle_events(handle, [app.Event.PageClosed { page }])
         }
         .Icon { address } => handle_events(handle, [app.Event.IconFetched { address: address.clone(), file: icon_file(text, address) }])
+        .Downloads { profile } => if !refused(text) { if app.downloads_listed(profile, text) is .Some(list) { handle_events(handle, [list]) } }
+        .Folder => if !refused(text) { open_folder(text) }
+        .FolderOf { profile } => if !refused(text) { if app.downloads_folder(profile, text) is .Some(folder) { handle_events(handle, [folder]) } }
+        .AboutExtensions { what } => extensions_answered(handle, what, text)
+        .Sites { profile, call } => handle_events(handle, [app.Event.SitesReplied { profile, call, reply: text.clone() }])
         .Watch => page_notice(handle, text)
     }
 }

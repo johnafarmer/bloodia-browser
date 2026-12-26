@@ -1,0 +1,330 @@
+/// The list of answered sites. What it shows is what the engine said, and a change goes to the site, the kind and the profile
+/// that the person saw, by two presses made anew.
+namespace app
+
+const OTHER_PROFILE: ProfileId = ProfileId { n: 7 }
+
+/// The settings page at Privacy and sites, before the engine has said anything.
+priv fn at_sites() -> Desk {
+    let d = linux_desk(1)
+    let _ = d.event(.WindowFocused { window: d.at })
+    let _ = d.press(.Char { ch: ',' }, COMMAND)
+    let _ = d.browser.act_on(.PickSection { section: .Privacy })
+    d.draw()
+    d
+}
+
+priv fn Desk.named(mut d: Desk, origins: [str]) -> str {
+    let list = std.text.join([std.json.encode<str>(o) for o in origins], ",")
+    d.event(.SitesReplied { profile: DEFAULT_PROFILE, call: .List, reply: "{\"origins\":[$list]}" })
+}
+
+/// `saved` as `camera=allow`, among kinds that were not saved.
+priv fn Desk.told_of(mut d: Desk, origin: str, saved: [str]) -> str {
+    let inside = "\"javascript\":{\"value\":\"allow\",\"isDefault\":true}"
+    for one in saved {
+        let parts = one.split("=")
+        inside.push(",\"${parts[0]}\":{\"value\":\"${parts[1]}\",\"isDefault\":false}")
+    }
+    d.event(.SitesReplied { profile: DEFAULT_PROFILE, call: .Read { origin: origin.clone() }, reply: "{\"settings\":{$inside}}" })
+}
+
+/// Two sites with answers, `call.test` unfolded.
+priv fn with_sites() -> Desk {
+    let d = at_sites()
+    let _ = d.named(["https://call.test", "https://map.test"])
+    let _ = d.told_of("https://call.test", ["notifications=block", "camera=allow", "clipboard=allow"])
+    let _ = d.told_of("https://map.test", ["location=allow"])
+    let _ = d.browser.act_on(.UnfoldSite { origin: "https://call.test" })
+    d.draw()
+    let _ = d.browser.take_ops()
+    d
+}
+
+priv fn Desk.entries(d: Desk) -> Vec<skin.SiteEntry> {
+    let .Some(v) = d.page() else { return [] }
+    for g in v.groups { if g.body is .Sites { of, .. } { return of.clone() } }
+    []
+}
+
+priv fn Desk.blank(d: Desk) -> skin.NoSites {
+    if d.page() is .Some(v) { for g in v.groups { if g.body is .Sites { blank, .. } { return blank } } }
+    .Unreadable
+}
+
+/// What the engine was asked to change since the last look.
+priv fn Desk.changed(mut d: Desk) -> str {
+    let out: Vec<str> = []
+    for op in d.browser.take_ops() {
+        let .CallSites { profile, call } = op else { continue }
+        match call {
+            .Answer { origin, kind, setting } => out.push("${profile.n} $origin $kind ${if setting is .Some(x) { x.says("") } else { "back" }}")
+            .Forget { origin } => out.push("${profile.n} $origin all back")
+            _ => {}
+        }
+    }
+    std.text.join(out, "; ")
+}
+
+test "the engine is asked when the list comes into sight, and for one site after the other" {
+    let d = linux_desk(1)
+    let _ = d.event(.WindowFocused { window: d.at })
+    assert !d.press(.Char { ch: ',' }, COMMAND).contains("sites")
+    assert d.browser.act_on(.PickSection { section: .Privacy }).contains("sites ac_site_settings_origins")
+    assert d.blank() == .Waiting
+    assert d.named(["https://a.test", "https://b.test"]) == "sites ac_site_settings_get"
+    assert [e.host.clone() for e in d.entries()] == ["a.test", "b.test"] && d.entries()[0].sum.is_empty()
+    assert d.browser.site_lists[0].reading == .Some("https://a.test")
+    assert d.told_of("https://a.test", ["camera=block"]) == "sites ac_site_settings_get"
+    assert d.told_of("https://b.test", ["camera=block"]) == ""
+    // It is asked again when the person comes back to it, and not while they stay.
+    assert d.event(.Tick) == ""
+    let _ = d.event(.WindowBlurred { window: d.at })
+    assert d.event(.WindowFocused { window: d.at }).contains("sites ac_site_settings_origins")
+}
+
+test "every answer the engine tells of shows, those Bloodia has no choices for too, and what was not saved does not" {
+    let d = with_sites()
+    let e = d.entries()[0]
+    assert [(a.name.clone(), a.says.clone()) for a in e.answers] == [("Camera", "Allowed"), ("Notifications", "Blocked"), ("What you copied", "Allowed")]
+    assert e.sum == "2 allowed, 1 blocked" && d.entries()[1].sum == "Location allowed"
+    let _ = d.told_of("https://map.test", ["newThing=allow", "sound=block"])
+    assert [(a.name.clone(), a.says.clone()) for a in d.entries()[1].answers] == [("Sound", "Muted"), ("newThing", "Allowed")]
+}
+
+test "a word the engine never used before, and a reply that does not read, never pass for an answer" {
+    let d = with_sites()
+    let _ = d.told_of("https://map.test", ["location=perhaps"])
+    assert d.entries()[1].sum == "Location not known" && d.entries()[1].answers[0].says == "Not known"
+    for reply in ["", "{\"error\":\"x\"}", "{\"settings\":{\"camera\":{\"value\":\"allow\"}}}"] {
+        let _ = d.event(.SitesReplied { profile: DEFAULT_PROFILE, call: .Read { origin: "https://map.test" }, reply: reply.clone() })
+        assert d.entries()[1].sum == "Not known" && d.entries()[1].answers.is_empty()
+    }
+    let _ = d.event(.SitesReplied { profile: DEFAULT_PROFILE, call: .List, reply: "{\"error\":\"x\"}" })
+    assert d.entries().is_empty() && d.blank() == .Unreadable
+    // Only a list the engine gave can be empty.
+    let _ = d.named([])
+    assert d.entries().is_empty() && d.blank() == .None
+}
+
+test "a site is listed by its whole name, and one that is no site of the web is not" {
+    let d = at_sites()
+    let _ = d.named(["https://a.test", "http://a.test", "https://a.test:8443", "null", "https://a.test/x", "file:///x", "https://a.test"])
+    for origin in ["https://a.test", "http://a.test", "https://a.test:8443"] { let _ = d.told_of(origin, ["camera=allow"]) }
+    assert [e.host.clone() for e in d.entries()] == ["a.test", "a.test (not secure)", "a.test:8443"]
+}
+
+test "a site without an answer goes, and nothing says a change was made before the engine does" {
+    let d = with_sites()
+    let _ = d.browser.act_on(.AskSiteAnswer { origin: "https://map.test", kind: "location" })
+    // It is folded, so it has no button and opens no choices.
+    assert d.browser.view(d.at).menu.is_none()
+    let _ = d.browser.act_on(.UnfoldSite { origin: "https://map.test" })
+    let _ = d.browser.act_on(.AskSiteAnswer { origin: "https://map.test", kind: "location" })
+    let _ = d.browser.act_on(.PickMenu { id: 0 })
+    assert d.entries()[1].sum == "Location allowed"
+    let call = SiteCall.Answer { origin: "https://map.test", kind: "location", setting: .None }
+    assert d.event(.SitesReplied { profile: DEFAULT_PROFILE, call: call.clone(), reply: "{\"ok\":true}" }) == "sites ac_site_settings_origins"
+    assert d.entries()[1].sum == "Location allowed"
+    let _ = d.named(["https://call.test"])
+    assert d.entries().len() == 1
+    // A refusal is told, and the list is read again all the same.
+    assert d.event(.SitesReplied { profile: DEFAULT_PROFILE, call, reply: "{\"error\":\"x\"}" }).contains("ac_site_settings_origins")
+    assert d.browser.view(d.at).notice == "Could not change what this site may do"
+}
+
+test "the choices change the site and the kind they were opened on, and go when their row moves" {
+    let d = with_sites()
+    let _ = d.browser.act_on(.AskSiteAnswer { origin: "https://call.test", kind: "notifications" })
+    assert d.browser.view(d.at).menu is .Some(m) && [if i is .Entry { label, checked, .. } { "$label $checked" } else { "" } for i in m.items] == ["Allowed false", "Blocked true", "Ask again false"]
+    // Something new below it moves nothing.
+    let _ = d.told_of("https://map.test", ["camera=allow", "location=allow"])
+    let _ = d.browser.take_ops()
+    let _ = d.browser.act(d.at, .Did { act: .PickMenu { id: 1 } })
+    assert d.changed() == "0 https://call.test notifications Allowed"
+    // A site or an answer above it does. Beside another row the choices would seem to be that one's.
+    for site in [true, false] {
+        let e = with_sites()
+        let _ = e.browser.act_on(.AskSiteAnswer { origin: "https://call.test", kind: "notifications" })
+        if site { let _ = e.named(["https://aaa.test", "https://call.test"]) } else { let _ = e.told_of("https://call.test", ["camera=allow", "microphone=allow", "notifications=block"]) }
+        assert e.browser.view(e.at).menu.is_none()
+        let _ = e.browser.act(e.at, .Did { act: .PickMenu { id: 1 } })
+        assert e.changed() == ""
+    }
+}
+
+test "choices go when their answer goes, and one that holds already is not saved again" {
+    let d = with_sites()
+    let _ = d.browser.act_on(.AskSiteAnswer { origin: "https://call.test", kind: "camera" })
+    let _ = d.browser.act(d.at, .Did { act: .PickMenu { id: 1 } })
+    assert d.changed() == ""
+    let _ = d.browser.act_on(.AskSiteAnswer { origin: "https://call.test", kind: "camera" })
+    let _ = d.told_of("https://call.test", ["notifications=block"])
+    assert d.browser.view(d.at).menu.is_none()
+    let _ = d.browser.act(d.at, .Did { act: .PickMenu { id: 1 } })
+    assert d.changed() == ""
+}
+
+test "a kind that Bloodia only lists can be taken back and never allowed" {
+    let d = with_sites()
+    let _ = d.browser.act_on(.AskSiteAnswer { origin: "https://call.test", kind: "clipboard" })
+    assert d.browser.view(d.at).menu is .Some(m) && [if i is .Entry { label, .. } { label.clone() } else { "" } for i in m.items] == ["Allowed", "Take back"]
+    let _ = d.browser.act(d.at, .Did { act: .PickMenu { id: 1 } })
+    assert d.changed() == ""
+    let _ = d.told_of("https://call.test", ["clipboard=block"])
+    for (id, does) in [(1u64, ""), (2, ""), (0, "0 https://call.test clipboard back")] {
+        let _ = d.browser.act_on(.AskSiteAnswer { origin: "https://call.test", kind: "clipboard" })
+        let _ = d.browser.act(d.at, .Did { act: .PickMenu { id } })
+        assert d.changed() == does
+    }
+}
+
+test "what every site gets anyway is taken back and not saved" {
+    let d = with_sites()
+    let _ = d.told_of("https://call.test", ["popups=allow", "sound=block"])
+    for (kind, id, does) in [("popups", 2u64, "popups back"), ("sound", 1, "sound back")] {
+        let _ = d.browser.act_on(.AskSiteAnswer { origin: "https://call.test", kind: kind.clone() })
+        assert d.browser.view(d.at).menu is .Some(m) && m.items.len() == 2
+        let _ = d.browser.act(d.at, .Did { act: .PickMenu { id } })
+        assert d.changed() == "0 https://call.test $does"
+    }
+}
+
+test "all answers of a site go back at once, and only of one that is listed" {
+    let d = with_sites()
+    let _ = d.browser.act(d.at, .Did { act: .TakeBackSite { origin: "https://other.test" } })
+    assert d.changed() == ""
+    let _ = d.browser.act(d.at, .Did { act: .TakeBackSite { origin: "https://call.test" } })
+    assert d.changed() == "0 https://call.test all back"
+}
+
+test "a reply about another profile changes nothing here, and another profile has a list of its own" {
+    let d = with_sites()
+    let _ = d.event(.SitesReplied { profile: OTHER_PROFILE, call: .List, reply: "{\"origins\":[]}" })
+    let _ = d.event(.SitesReplied { profile: OTHER_PROFILE, call: .Read { origin: "https://map.test" }, reply: "{\"settings\":{}}" })
+    assert d.entries().len() == 2 && d.entries()[1].sum == "Location allowed"
+    // The choices of one profile do nothing once the window shows the other.
+    let _ = d.browser.act_on(.AskSiteAnswer { origin: "https://call.test", kind: "camera" })
+    assert d.browser.model.make_profile("Two", OTHER_PROFILE.n)
+    let _ = d.browser.on(.Message { window: d.at, msg: .ShowProfile { profile: OTHER_PROFILE } })
+    assert d.browser.view(d.at).menu.is_none()
+    let _ = d.browser.act(d.at, .Did { act: .PickMenu { id: 2 } })
+    let _ = d.browser.act(d.at, .Did { act: .TakeBackSite { origin: "https://call.test" } })
+    assert d.changed() == ""
+    assert d.press(.Char { ch: ',' }, COMMAND).contains("ac_site_settings_origins") && d.entries().is_empty() && d.browser.lists_sites(0) == .Some(OTHER_PROFILE)
+}
+
+test "nothing of the list works while it is out of sight" {
+    let d = with_sites()
+    let _ = d.browser.act_on(.PickSection { section: .General })
+    let _ = d.browser.act(d.at, .Did { act: .TakeBackSite { origin: "https://call.test" } })
+    let _ = d.browser.act(d.at, .Did { act: .AskSiteAnswer { origin: "https://call.test", kind: "camera" } })
+    assert d.changed() == "" && d.browser.view(d.at).menu.is_none()
+    // Nor is anything kept of it: the next look starts from what the engine says then.
+    assert d.browser.site_lists.is_empty()
+    let _ = d.browser.act_on(.PickSection { section: .Privacy })
+    assert d.entries().is_empty() && d.blank() == .Waiting
+}
+
+test "a list in a window without the keyboard stays as it is" {
+    let d = with_sites()
+    let _ = d.event(.WindowBlurred { window: d.at })
+    assert d.entries().len() == 2
+}
+
+priv fn Desk.goes_to(mut d: Desk, id: ui.Id) -> bool {
+    for _stop in 0..40 {
+        if d.scene.focused() == id { return true }
+        d.sends(TAB, true)
+    }
+    false
+}
+
+test "allowing takes two presses made anew, and a key held on does neither" {
+    for press in [ENTER, SPACE] {
+        let d = with_sites()
+        assert d.goes_to(skin.answer_control("https://call.test", "notifications"))
+        d.holds(press)
+        assert d.browser.view(d.at).menu.is_none()
+        d.taps([press])
+        assert d.browser.view(d.at).menu is .Some(m) && m.active.is_none()
+        d.holds(press)
+        d.sends(DOWN, false)
+        d.holds(press)
+        assert d.browser.view(d.at).menu.is_some() && d.changed() == ""
+        d.taps([press])
+        assert d.browser.view(d.at).menu.is_none() && d.changed() == "0 https://call.test notifications Allowed"
+        // The keyboard is back on the button.
+        assert d.scene.focused() == skin.answer_control("https://call.test", "notifications")
+    }
+}
+
+test "a held key takes nothing back and unfolds nothing" {
+    let d = with_sites()
+    assert d.goes_to(skin.site_control("https://map.test"))
+    d.holds(ENTER)
+    assert !d.entries()[1].open
+    d.taps([ENTER])
+    assert d.entries()[1].open
+    d.taps([TAB])
+    d.holds(SPACE)
+    assert d.changed() == ""
+    d.taps([SPACE])
+    assert d.changed() == "0 https://map.test all back"
+}
+
+test "a click lands on the site and the kind it is over, and the choices open under it" {
+    let d = with_sites()
+    let at = d.browser.settings_shape(0)
+    let .Some(v) = d.page() else { assert false; return }
+    for (kind, id, does) in [("camera", 2u64, "camera Blocked"), ("notifications", 1, "notifications Allowed")] {
+        let .Some((x, y)) = at.answer_spot(v, "https://call.test", kind) else { assert false; return }
+        let _ = d.click(x + 100.0, y - 15.0)
+        assert d.browser.view(d.at).menu is .Some(m) && (m.x - x).abs() < 0.5 && (m.y - y).abs() < 0.5
+        let _ = d.browser.act(d.at, .Did { act: .PickMenu { id } })
+        assert d.changed() == "0 https://call.test $does"
+    }
+}
+
+test "in a small window every site and answer is reached by keyboard, each in sight" {
+    let d = with_sites()
+    let _ = d.event(.WindowResized { window: d.at, width: 700.0, height: 460.0 })
+    d.scene = ui.Scene.open<skin.Act>(2048, 700.0, 460.0)
+    d.draw()
+    let stops = [skin.site_control("https://call.test"), skin.answer_control("https://call.test", "camera"), skin.answer_control("https://call.test", "clipboard"), skin.site_control("https://map.test")]
+    for id in stops {
+        assert d.goes_to(id)
+        assert d.scrolled() <= d.browser.settings_shape(0).room()
+    }
+    let shape = d.browser.settings_shape(0)
+    let .Some(v) = d.page() else { assert false; return }
+    let .Some(at) = shape.site_spot(v, "https://map.test") else { assert false; return }
+    assert at.bottom() - d.scrolled() <= shape.area.h && at.y >= d.scrolled()
+}
+
+test "a long list is all there, however little of it is drawn" {
+    let d = at_sites()
+    let origins = ["https://s$i.test" for i in 100..400]
+    let _ = d.event(.SitesReplied { profile: DEFAULT_PROFILE, call: .List, reply: "{\"origins\":[${std.text.join([std.json.encode<str>(o) for o in origins], ",")}]}" })
+    for o in origins { let _ = d.browser.on(.SitesReplied { profile: DEFAULT_PROFILE, call: .Read { origin: o.clone() }, reply: "{\"settings\":{\"camera\":{\"value\":\"allow\",\"isDefault\":false}}}" }) }
+    assert d.entries().len() == 300 && d.browser.site_lists[0].reading.is_none()
+    let _ = d.press(.End, NONE)
+    assert d.scrolled() > 13000.0
+}
+
+test "site controls open the list with their site unfolded and the keyboard on it" {
+    let d = linux_desk(1)
+    let _ = d.event(.WindowFocused { window: d.at })
+    let _ = d.event(.PageChanged { page: d.browser.page_at(0), change: .Committed { url: "https://map.test/x", failed: false } })
+    let _ = d.browser.act_on(.OpenSiteList)
+    assert d.page() is .None
+    let _ = d.browser.act_on(.OpenControls)
+    let ops = d.browser.act_on(.OpenSiteList)
+    assert ops.contains("ac_site_settings_origins") && d.browser.view(d.at).controls.is_none()
+    d.draw()
+    let _ = d.named(["https://call.test", "https://map.test"])
+    let _ = d.told_of("https://call.test", ["camera=allow"])
+    let _ = d.told_of("https://map.test", ["location=allow"])
+    assert d.entries()[1].open && !d.entries()[0].open
+    assert d.scene.focused() == skin.site_control("https://map.test")
+}

@@ -1,0 +1,125 @@
+/// Extensions over the fake engine: which calls are made, and that its answers and its news arrive.
+namespace linux
+
+priv const IT: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+
+/// What was asked about extensions since the last call.
+priv fn about_extensions() -> Vec<str> needs { engine.fake.Fake } {
+    let lines = (engine.fake.Fake.log().to_str() ?? "").lines()
+    engine.fake.Fake.clear()
+    [l.clone() for l in lines if l.starts_with("ac_extensions") || l.contains("xtension") || l.contains("actionStates") || l.contains("sidePanelUrl")]
+}
+
+/// A page of the default profile is open, and its extensions were asked for.
+priv fn extended_desk() -> u64 needs { Live, engine.fake.Fake } fails { engine.Refused } {
+    let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+    engine.fake.Fake.clear()
+    handle
+}
+
+priv fn known(handle: u64) -> Vec<app.Extension> { std.hot.with_box<App, Vec<app.Extension>>(handle) { a => a.browser.extensions(app.DEFAULT_PROFILE) } }
+
+test "the first page of a profile has its extensions listed, once" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        assert about_extensions() == ["ac_extensions_list {\"summary\":true} ", "ac_extensions_load_health {} ", "ac_extensions_list {} "]
+        tell(handle, .Do { command: .NewTab })
+        tell(handle, .Go { address: "https://2.test/" })
+        assert about_extensions() == []
+        close_app(handle)
+    } }
+}
+
+test "the engine's news brings a new list, and its answer is known" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Test, std.sys.SystemFs, Desktop } {
+        let handle = extended_desk()?
+        engine.fake.Fake.answer_with(c"ac_extensions_list", c"{\"extensions\":[{\"id\":\"aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb\",\"name\":\"It\",\"enabled\":true,\"mayModify\":true,\"hasAction\":true}]}")
+        engine.fake.Fake.emit(c"engine", c"{\"topic\":\"extensions.changed\",\"payload\":{\"profile\":\"\",\"changes\":[]}}")
+        turn(handle)
+        // It waits a moment for more of the same.
+        assert about_extensions() == []
+        std.sys.Clock.sleep(std.time.millis(60))
+        turn(handle)
+        assert [l.clone() for l in about_extensions() if l.starts_with("ac_")].len() == 3
+        assert known(handle).len() == 1 && known(handle)[0].name == "It" && known(handle)[0].has_button
+        close_app(handle)
+    } }
+}
+
+test "each request becomes the engine's call, with its answer passed on" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = extended_desk()?
+        let key = key_at(handle, 0)
+        let page = page_of_key(key) ?? app.PageId { n: 0 }
+        let work = app.ProfileId { n: 255 }
+        let cases: Vec<(app.ExtensionOp, str)> = [
+            (.Change { profile: work, extension: IT, change: .Turn { on: false } }, "ac_extensions_set_enabled {\"id\":\"$IT\",\"enabled\":false} p00000000000000ff")
+            (.Change { profile: work, extension: IT, change: .Site { site: "https://a.test/*", on: true } }, "ac_extensions_configure {\"id\":\"$IT\",\"options\":{\"grantSite\":\"https://a.test/*\"}} p00000000000000ff")
+            (.ReadButtons { page, extensions: [IT] }, "tab.op {\"key\":\"$key\",\"op\":\"actionStates\",\"ids\":[\"$IT\"]} 42")
+            (.Press { page, extension: IT }, "tab.op {\"key\":\"$key\",\"op\":\"executeExtensionAction\",\"extensionId\":\"$IT\"} 42")
+            (.FindPanel { page, extension: IT }, "tab.op {\"key\":\"$key\",\"op\":\"sidePanelUrl\",\"extensionId\":\"$IT\"} 42")
+            (.Answer { request: "q\"1", yes: false }, "engine.op {\"op\":\"resolveExtensionInstall\",\"requestId\":\"q\\\"1\",\"accepted\":false} 0")
+            (.Answer { request: "q1", yes: true }, "engine.op {\"op\":\"resolveExtensionInstall\",\"requestId\":\"q1\",\"accepted\":true} 0")
+        ]
+        for (op, line) in cases {
+            carry_out(handle, .Extension { op: op.clone() })
+            assert about_extensions() == [line.clone()]
+        }
+        close_app(handle)
+    } }
+}
+
+test "every question of the engine's gets one no, whatever it says" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = extended_desk()?
+        let key = key_at(handle, 0)
+        let prompt = "{\"requestId\":\"install1\",\"id\":\"$IT\",\"name\":\"It\",\"version\":\"1\",\"type\":\"install\",\"icon\":\"\",\"permissions\":[]}"
+        for event in ["\"key\":\"$key\",\"profile\":\"\",\"prompt\":$prompt", "\"prompt\":$prompt", "\"profile\":\"\",\"prompt\":{\"requestId\":\"install1\",\"permissions\":7}"] {
+            provide { std.mem.Arena } { engine.fake.Fake.emit(c"bridge", std.ffi.CStr.from_str("{\"event\":\"extensionInstallPrompt\",$event}")?) }
+            let _ = engine.fake.Fake.turn()
+            assert about_extensions() == ["engine.op {\"op\":\"resolveExtensionInstall\",\"requestId\":\"install1\",\"accepted\":false} 0"]
+        }
+        close_app(handle)
+    } }
+}
+
+test "a person's yes reaches the engine once people are asked, and a question it gives up is not answered" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Test, std.sys.SystemFs, Desktop } {
+        let handle = extended_desk()?
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.browser.ext.shown = true }
+        let key = key_at(handle, 0)
+        for (n, dismissed) in [(1u64, false), (2, true)] {
+            let event = "{\"event\":\"extensionInstallPrompt\",\"key\":\"$key\",\"profile\":\"\",\"prompt\":{\"requestId\":\"install$n\",\"id\":\"$IT\",\"name\":\"It\",\"type\":\"install\",\"permissions\":[]}}"
+            provide { std.mem.Arena } { engine.fake.Fake.emit(c"bridge", std.ffi.CStr.from_str(event)?) }
+            turn(handle)
+            assert about_extensions() == []
+            if dismissed {
+                engine.fake.Fake.emit(c"bridge", c"{\"event\":\"extensionInstallDismissed\",\"requestId\":\"install2\"}")
+                turn(handle)
+            }
+            std.sys.Clock.sleep(std.time.millis(520))
+            tell(handle, .UseExtension { profile: app.DEFAULT_PROFILE, act: .Answer { request: "install$n", yes: true } })
+            assert about_extensions().len() == if dismissed { 0 } else { 1 }
+        }
+        close_app(handle)
+    } }
+}
+
+test "a window is described to extensions under its own name, and a request is answered" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = extended_desk()?
+        let key = key_at(handle, 0)
+        let page = page_of_key(key) ?? app.PageId { n: 0 }
+        carry_out(handle, .Extension { op: .Report { window: first_window(handle), report: app.WindowReport { pages: [page], pinned: 1, active: .Some(page), focused: true, done: ["r1"] } } })
+        carry_out(handle, .Extension { op: .Report { window: first_window(handle), report: app.WindowReport { filled: true } } })
+        carry_out(handle, .Extension { op: .Report { window: app.WindowId { n: 999 }, report: app.WindowReport {} } })
+        assert about_extensions() == [
+            "window.op {\"op\":\"extensionWindow\",\"tabs\":[\"$key\"],\"active\":\"$key\",\"pinned\":1,\"focused\":true,\"state\":\"normal\",\"done\":[\"r1\"]} 42"
+            "window.op {\"op\":\"extensionWindow\",\"tabs\":[],\"active\":null,\"pinned\":0,\"focused\":false,\"state\":\"fullscreen\",\"done\":[]} 42"
+        ]
+        engine.fake.Fake.emit(c"extensionRemoveWindow", c"{\"request\":\"r2\",\"window\":\"42\",\"profile\":\"\"}")
+        let _ = engine.fake.Fake.turn()
+        assert about_extensions() == ["window.op {\"op\":\"extensionRequestFailed\",\"request\":\"r2\",\"error\":\"Bloodia can't do this for an extension yet\"} 0"]
+        close_app(handle)
+    } }
+}

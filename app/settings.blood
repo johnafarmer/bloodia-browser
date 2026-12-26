@@ -30,7 +30,11 @@ priv fn Browser.show_settings(mut b: Browser, window: WindowId) {
 
 /// Whether window `s` shows the settings page now.
 fn Browser.on_settings(b: Browser, s: u64) -> Option<TabId> {
-    if b.screens[s].shown.is_some() { return .None }
+    if b.screens[s].shown.is_some() { .None } else { b.settings_tab(s) }
+}
+
+/// The settings page's tab, while it is the selected one.
+fn Browser.settings_tab(b: Browser, s: u64) -> Option<TabId> {
     let id = b.model.selected(b.screens[s].id)?
     if b.model.tab(id) is .Some(t) { if t.is_settings() { return .Some(id) } }
     .None
@@ -39,15 +43,18 @@ fn Browser.on_settings(b: Browser, s: u64) -> Option<TabId> {
 fn Browser.settings_view(b: Browser, s: u64) -> skin.SettingsView {
     let c: view Chrome = b.screens[s].chrome
     let profile = b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE
-    let sections = [x.is for x in skin.SECTIONS if b.settings.list.any({ y => y.about.section == x.is })]
+    let sections = [x.is for x in skin.SECTIONS if b.settings.fills(x.is)]
     let groups: Vec<skin.SettingGroup> = []
-    for what in b.settings.list { if what.about.section == c.section && b.settings.shows(what, profile) { b.add_setting(mut groups, what, profile) } }
-    skin.SettingsView { section: c.section, sections, scroll: c.settings_scroll, groups }
+    let search = b.setting_search_view(s)
+    if c.search.finds() { search.results = .Some(b.found_view(s, profile, mut groups)) }
+    else { for what in b.settings.list { if what.about.section == c.section && b.settings.shows(what, profile) { b.add_setting(mut groups, what, profile, what.about.title.is_empty()) } } }
+    if c.section == .Privacy && !c.search.finds() { groups.push(b.site_list_view(s, profile)) }
+    skin.SettingsView { section: c.section, sections, scroll: c.settings_scroll, list_scroll: c.search.list_scroll, groups, search }
 }
 
 /// Adds the setting as it stands for a person in `profile`: a choice under a title of its own, anything else in the last
-/// box, unless it has a title too.
-priv fn Browser.add_setting(b: Browser, mut groups: Vec<skin.SettingGroup>, what: Setting, profile: ProfileId) {
+/// box if it `joins` that.
+fn Browser.add_setting(b: Browser, mut groups: Vec<skin.SettingGroup>, what: Setting, profile: ProfileId, joins: bool) {
     let a: view About = what.about
     let now = b.settings.now(what, profile)
     let control: skin.Control = match what.kind {
@@ -63,10 +70,12 @@ priv fn Browser.add_setting(b: Browser, mut groups: Vec<skin.SettingGroup>, what
         }
         .Switch { .. } => .Switch { on: now == 1 }
         .Amount { least, most, catch, .. } => .Slider { value: now, least, most, mark: catch }
+        .Folder => .Button { words: "Change\u{2026}" }
         .Action { does } => .Button { words: b.action_words(does) }
     }
-    let row = skin.OptionRow { id: a.id.clone(), name: a.name.clone(), note: a.note.clone(), control }
-    if a.title.is_empty() && !groups.is_empty() {
+    let note = if what.kind is .Folder { b.folder_words(a.id, profile) } else { a.note.clone() }
+    let row = skin.OptionRow { id: a.id.clone(), name: a.name.clone(), note, control }
+    if joins && !groups.is_empty() {
         let last = groups.len() - 1
         if groups[last].body is .Options { .. } {
             if groups.try_remove(last) is .Some(g) {
@@ -97,6 +106,14 @@ fn Browser.show_setting(mut b: Browser, s: u64, top: f32, foot: f32) {
     b.screens[s].chrome.settings_scroll = skin.scroll_to_setting(h, b.screens[s].chrome.settings_scroll, top, foot)
     b.keep_settings_scroll(s)
 }
+
+/// Scrolls the list of sections just far enough to show the row from `top` to `foot`.
+fn Browser.show_section_row(mut b: Browser, s: u64, top: f32, foot: f32) {
+    let now = b.screens[s].chrome.search.list_scroll
+    b.screens[s].chrome.search.list_scroll = std.num.max(std.num.min(now, std.num.max(top - ROW_AIR, 0.0)), std.num.min(foot + ROW_AIR - b.settings_shape(s).rows_height(), top))
+}
+/// The next row stays partly in sight, or Tab would not go there.
+priv const ROW_AIR: f32 = 20.0
 
 /// Keeps the page's scroll inside its range, which changes with the window's size.
 fn Browser.keep_settings_scroll(mut b: Browser, s: u64) {

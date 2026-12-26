@@ -1,0 +1,233 @@
+namespace app
+
+priv fn Browser.press(mut b: Browser, n: u64, reply: skin.Reply) -> str { brief(b.on(.Message { window: b.window(0), msg: .Did { act: .Answer { n, reply } } })) }
+
+/// A browser at one second, whose shown page has asked for the camera as `p1`.
+priv fn asking() -> Browser {
+    let b = browsing(2)
+    b.set_clock(1000)
+    let _ = b.on(.Asked { ask: wants("p1", b.page_at(1), ["camera"]) })
+    b
+}
+
+priv fn Browser.wait(mut b: Browser, ms: u64) {
+    b.set_clock(b.clock + ms)
+    let _ = b.on(.Tick)
+}
+
+test "a question puts a strip over its page, the page moves down, and both undo with the answer" {
+    let b = browsing(1)
+    b.set_clock(1000)
+    let ops = b.on(.Asked { ask: wants("p1", b.page_at(0), ["camera", "microphone"]) })
+    let area = page_frame(800.0, 600.0)
+    let tall = skin.strip_height(area.width)
+    assert ops.contains(.PlacePage { window: b.window(0), frame: PageFrame { y: area.y + tall, height: area.height - tall, ..area } })
+    assert brief(ops) == "focus-window, place"
+    assert b.view(b.window(0)).strip is .Some(s) && s.host == "1.test" && s.wish == "wants to use your camera and microphone" && !s.ready
+    b.wait(500)
+    assert b.view(b.window(0)).strip is .Some(s) && s.ready
+    assert b.press(1, .Allow) == "answer p1 allow and remember, focus ${b.page_at(0).n}, place"
+    assert b.view(b.window(0)).strip.is_none()
+}
+
+test "no answer counts in the first half second, nor after the question changed" {
+    let b = asking()
+    b.wait(499)
+    let _ = b.press(1, .Allow)
+    assert b.asks.len() == 1
+    let _ = b.on(.Asked { ask: wants("p2", b.page_at(1), ["location"]) })
+    b.wait(1)
+    let _ = b.press(1, .Refuse)
+    // The next question is on the strip now. A press meant for the first one, or an early one, does nothing.
+    let _ = b.press(1, .Allow)
+    let _ = b.press(2, .Allow)
+    assert b.asks.len() == 1
+    b.wait(500)
+    assert b.press(2, .Allow).starts_with("answer p2 allow and remember")
+}
+
+test "only Allow gives anything" {
+    for (reply, says) in [(skin.Reply.NotNow, "answer p1 dismiss"), (.Refuse, "answer p1 refuse and remember"), (.Allow, "answer p1 allow and remember")] {
+        let b = asking()
+        b.wait(500)
+        assert b.press(1, reply).starts_with(says)
+    }
+}
+
+test "a hidden page's question waits for its tab, and the wait starts over each time" {
+    let b = browsing(2)
+    b.set_clock(1000)
+    let _ = b.on(.Asked { ask: wants("p1", b.page_at(0), ["camera"]) })
+    assert b.view(b.window(0)).strip.is_none() && b.asks.len() == 1
+    let _ = b.on(.Message { window: b.window(0), msg: .SelectTab { tab: b.tab_at(0) } })
+    b.wait(500)
+    assert b.view(b.window(0)).strip is .Some(s) && s.ready
+    let _ = b.on(.Message { window: b.window(0), msg: .SelectTab { tab: b.tab_at(1) } })
+    assert b.view(b.window(0)).strip.is_none() && b.asks.len() == 1
+    let _ = b.on(.Message { window: b.window(0), msg: .SelectTab { tab: b.tab_at(0) } })
+    assert b.view(b.window(0)).strip is .Some(s) && !s.ready
+}
+
+test "the press that brings the window back is no answer" {
+    let b = asking()
+    b.wait(500)
+    let _ = b.on(.WindowBlurred { window: b.window(0) })
+    b.wait(9000)
+    let _ = b.on(.WindowFocused { window: b.window(0) })
+    let _ = b.press(1, .Allow)
+    assert b.asks.len() == 1
+}
+
+test "leaving, closing and crashing never allow" {
+    let gone = asking()
+    let _ = gone.on(.AskGone { id: "p1" })
+    assert gone.view(gone.window(0)).strip.is_none()
+    let crashed = asking()
+    assert brief(crashed.on(.PageChanged { page: crashed.page_at(1), change: .Crashed })).starts_with("answer p1 dismiss")
+    let closed = asking()
+    let ops = brief(closed.on(.PageClosed { page: closed.page_at(1) }))
+    assert ops.contains("answer p1 dismiss") && !ops.contains("allow")
+}
+
+test "a press in the page gives it the keyboard, and the question stays" {
+    let b = asking()
+    assert b.holds_keyboard(0)
+    assert brief(b.on(.PagePressed { window: b.window(0), page: .Some(b.page_at(1)) })).contains("focus ${b.page_at(1).n}")
+    assert !b.holds_keyboard(0) && b.view(b.window(0)).strip.is_some()
+}
+
+test "an embedded page asks under its own name, inside the other" {
+    let b = browsing(1)
+    let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "https://1.test/", failed: false } })
+    let _ = b.on(.Asked { ask: Ask { origin: "https://frame.test:8443/", ..wants("p1", b.page_at(0), ["location"]) } })
+    assert b.view(b.window(0)).strip is .Some(s) && s.host == "frame.test:8443" && s.inside == "1.test" && s.wish == "wants to know where you are"
+}
+
+test "a question with a thing we have no word for is dismissed" {
+    let b = browsing(1)
+    let unknown: Vec<Vec<str>> = [[], ["newThing"], ["camera", "newThing"]]
+    for things in unknown { assert brief(b.on(.Asked { ask: wants("p1", b.page_at(0), things) })) == "answer p1 dismiss" }
+    assert wish_of(["camera", "clipboard", "midi"]) is .Some(w) && w.0 == "wants to use your camera, what you copied and your music devices"
+}
+
+test "a page that fills the screen leaves it to ask, and can not fill it while it asks" {
+    let b = browsing(1)
+    let page = b.page_at(0)
+    let window = b.window(0)
+    b.set_clock(1000)
+    let _ = b.on(.PageFilled { page, on: true })
+    let _ = b.on(.WindowFilled { window, on: true })
+    let ops = b.on(.Asked { ask: wants("p1", page, ["camera"]) })
+    assert ops.contains(.LeaveFullScreen { page }) && ops.contains(.FillScreen { window, on: false })
+    assert !b.view(window).filled && b.view(window).strip.is_some()
+    // The window takes its time. Only once it is back does the half second count.
+    b.wait(450)
+    let _ = b.on(.WindowFilled { window, on: false })
+    b.wait(450)
+    let _ = b.press(1, .Allow)
+    assert b.asks.len() == 1
+    assert b.on(.PageFilled { page, on: true }).contains(.LeaveFullScreen { page })
+    assert !b.view(window).filled && b.view(window).strip.is_some()
+    b.wait(50)
+    assert b.press(1, .Refuse).starts_with("answer p1 refuse")
+}
+
+/// A pair whose right half the person is in, at one second.
+priv fn pair_asking(left: bool) -> (Browser, PageId, PageId) {
+    let b = browsing_split()
+    b.set_clock(1000)
+    let (one, two) = (b.page_at(1), b.page_at(2))
+    let _ = b.on(.Asked { ask: wants("p1", if left { one } else { two }, ["camera"]) })
+    (b, one, two)
+}
+
+priv fn Browser.pane_top(b: Browser, page: PageId) -> f32 { if b.live(page) is .Some(p) && b.pages[p].pane is .Some(f) { f.y } else { -1.0 } }
+
+test "in split view only the half that asks moves down, and the other keeps the keyboard" {
+    let (b, left, right) = pair_asking(true)
+    assert b.pane_top(left) > b.pane_top(right) + 60.0
+    assert b.view(b.window(0)).strip is .Some(s) && !s.on_right && s.host == "1.test"
+    assert !b.holds_keyboard(0) && b.keyboard_page(b.window(0)) == .Some(right)
+    b.wait(500)
+    let _ = b.press(1, .Refuse)
+    assert b.pane_top(left) == b.pane_top(right) && b.asks.is_empty()
+}
+
+test "going to the half that asks by keyboard puts the keys on its strip, and a press in its page does not" {
+    let (b, left, right) = pair_asking(true)
+    b.wait(500)
+    let _ = b.do(.NextPane)
+    assert b.holds_keyboard(0) && b.view(b.window(0)).strip is .Some(s) && !s.ready && !s.keyed
+    assert b.do(.NextPane).contains("focus ${right.n}")
+    assert !b.holds_keyboard(0) && b.view(b.window(0)).strip.is_some()
+    assert brief(b.on(.PagePressed { window: b.window(0), page: .Some(left) })).contains("focus ${left.n}")
+    assert !b.holds_keyboard(0) && b.view(b.window(0)).strip.is_some()
+}
+
+test "when both halves ask, the person's own goes first, and the wait starts over when the strip moves" {
+    let (b, _, right) = pair_asking(true)
+    b.wait(500)
+    let _ = b.on(.Asked { ask: wants("p2", right, ["location"]) })
+    assert b.view(b.window(0)).strip is .Some(s) && s.on_right && !s.ready
+    // This press was meant for the first question.
+    let _ = b.press(1, .Allow)
+    let _ = b.press(2, .Allow)
+    assert b.asks.len() == 2
+    b.wait(500)
+    assert b.press(2, .Allow).starts_with("answer p2 allow")
+    assert b.view(b.window(0)).strip is .Some(s) && !s.on_right && !s.ready && b.asks.len() == 1
+}
+
+test "a page does not fill the screen over the question of the page beside it" {
+    let (b, _, right) = pair_asking(true)
+    assert b.on(.PageFilled { page: right, on: true }).contains(.LeaveFullScreen { page: right })
+    assert !b.view(b.window(0)).filled && b.view(b.window(0)).strip.is_some()
+}
+
+test "Escape while typing a search ends the search and answers nothing" {
+    let b = asking()
+    b.wait(500)
+    let _ = b.do(.FindInPage)
+    assert b.hold(0) == .Find && b.view(b.window(0)).strip.is_some()
+    let _ = b.on(.KeyPressed { window: b.window(0), chord: Chord { key: "Escape" } })
+    assert b.view(b.window(0)).find.is_none() && b.asks.len() == 1 && b.hold(0) is .Strip { .. }
+}
+
+priv fn Browser.toggles(mut b: Browser) { let _ = b.on(.Message { window: b.window(0), msg: .Did { act: .ToggleDownloads } }) }
+
+test "a question waits while the person has the downloads list open, and starts over after it" {
+    let b = browsing(1)
+    b.set_clock(1000)
+    let _ = b.on(.WindowFocused { window: b.window(0) })
+    b.toggles()
+    let _ = b.on(.Asked { ask: wants("p1", b.page_at(0), ["camera"]) })
+    assert b.lists() && b.view(b.window(0)).strip.is_none() && b.asks.len() == 1
+    b.wait(5000)
+    b.toggles()
+    assert !b.lists() && b.view(b.window(0)).strip is .Some(s) && !s.ready && !s.keyed
+    // Opened over a question that the keyboard is on, it takes the question away until it closes.
+    b.wait(500)
+    let _ = b.on(.Message { window: b.window(0), msg: .Did { act: .KeyStrip { n: b.screens[0].chrome.strip.n, to: .Refuse } } })
+    b.toggles()
+    assert b.lists() && b.view(b.window(0)).strip.is_none() && b.hold(0) != .Strip { n: b.screens[0].chrome.strip.n, ready: true, at: .Refuse }
+    b.toggles()
+    assert b.view(b.window(0)).strip is .Some(s) && !s.ready && !s.keyed
+}
+
+test "a list that a download opened gives way to a question, and none opens over one" {
+    let b = browsing(1)
+    b.set_clock(1000)
+    let _ = b.on(.WindowFocused { window: b.window(0) })
+    let _ = b.on(.DownloadChanged { profile: DEFAULT_PROFILE, item: DownloadItem { risky: true, ..coming("a") } })
+    assert b.lists()
+    let _ = b.on(.Asked { ask: wants("p1", b.page_at(0), ["camera"]) })
+    assert !b.lists() && b.view(b.window(0)).strip.is_some()
+    b.wait(500)
+    let n = b.screens[0].chrome.strip.n
+    let _ = b.on(.DownloadChanged { profile: DEFAULT_PROFILE, item: DownloadItem { risky: true, started: 9, ..coming("b") } })
+    // The strip stands as it did, its keys are still off, and the button tells.
+    assert !b.lists() && b.view(b.window(0)).strip is .Some(s) && s.n == n && s.ready && !s.keyed
+    assert b.view(b.window(0)).sidebar.downloads is .Some(d) && d.mark == .Waits
+    let _ = b.press(n, .Refuse)
+    assert b.asks.is_empty() && !b.lists()
+}

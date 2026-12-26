@@ -1,0 +1,32 @@
+namespace skin
+
+priv fn sited() -> Desk {
+    let d = desk(.Mac, .Page)
+    d.win.controls = .Some(ControlsView {
+        host: "a.test", connection: .Secure { issuer: "Test CA" }
+        rows: [SiteRow { sign: .Camera, name: "Camera", says: "Ask", yours: false }, SiteRow { sign: .Sound, name: "Sound", says: "", yours: false }]
+    })
+    d
+}
+
+test "the panel hangs from the address, crosses the sidebar's edge and is a cover" {
+    let d = sited()
+    let at = covers(d.win, 1000.0, 700.0)[0]
+    assert at.y == parts(.Mac, 280.0, 2).pins - 1.0 && at.right() > 280.0
+    assert covers(d.win, 1000.0, 300.0)[0].bottom() <= 300.0
+}
+
+test "each part of the panel says what was done to it, and a press outside closes it" {
+    let d = sited()
+    let w = open(d)
+    // The panel's top is at 133. The camera's row starts 115 below it, and the zoom's row 80 below that.
+    click(mut w, mut d, 100.0, 262.0)
+    // The sound's row has no answer yet.
+    click(mut w, mut d, 100.0, 294.0)
+    click(mut w, mut d, 326.0, 342.0)
+    click(mut w, mut d, 289.0, 342.0)
+    click(mut w, mut d, 252.0, 342.0)
+    click(mut w, mut d, 100.0, 388.0)
+    click(mut w, mut d, 800.0, 500.0)
+    assert d.did == [Act.PickSite { sign: .Camera }, Act.Zoom { to: .In }, Act.Zoom { to: .Usual }, Act.Zoom { to: .Out }, Act.AskToClear, Act.CloseControls]
+}

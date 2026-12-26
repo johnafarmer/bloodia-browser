@@ -1,0 +1,147 @@
+/// Site controls by real presses: each row changes its own kind, and a key that is held on changes nothing.
+namespace app
+
+const UP: i32 = 0xF700
+const DOWN: i32 = 0xF701
+
+/// The engine's word and the row's name for each kind.
+const NAMED_KINDS: [(str, str); 6] = [("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups"), ("sound", "Sound")]
+
+/// A window with site controls open, from an engine that does not know `unknown`.
+priv fn panel_without(unknown: str) -> Desk {
+    let d = Desk.new(1)
+    let _ = d.event(.WindowFocused { window: d.at })
+    let _ = d.event(.PageChanged { page: d.browser.page_at(0), change: .Committed { url: "https://1.test/", failed: false } })
+    let _ = d.browser.act_on(.OpenControls)
+    let known = ""
+    for (kind, _) in NAMED_KINDS {
+        if kind == unknown { continue }
+        if !known.is_empty() { known.push(",") }
+        known.push("\"$kind\":{\"isDefault\":true,\"value\":\"${if kind == "popups" { "block" } else if kind == "sound" { "allow" } else { "ask" }}\"}")
+    }
+    let _ = d.event(.SitesReplied { profile: DEFAULT_PROFILE, call: .Read { origin: "https://1.test" }, reply: "{\"settings\":{$known}}" })
+    let _ = d.browser.take_ops()
+    d
+}
+
+/// What the engine was asked to change since the last look, as `kind` or `clear`.
+priv fn Desk.changes(mut d: Desk) -> Vec<str> {
+    let list: Vec<str> = []
+    for op in d.browser.take_ops() {
+        if op is .CallSites { call, .. } { match call { .Answer { kind, .. } => list.push(kind.clone()), .Clear { .. } => list.push("clear"), _ => {} } }
+    }
+    list
+}
+
+/// The top of the panel's row `i`, counted as it is seen.
+priv fn Desk.row_top(d: Desk, i: u64) -> f32 { skin.parts(d.browser.frame, SIDEBAR, 0).pins + 113.0 + i.to_f32() * 32.0 }
+
+priv fn Desk.pointed(mut d: Desk, x: f32, y: f32) {
+    let at = d.at
+    for input in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] {
+        d.scene.input_with(mut d.browser, input, { b, mut v => draw(b, at, skin.Art {}, mut v) }, { mut b, move act, move cmds => on_message(mut b, at, move act, move cmds) })
+        d.draw()
+    }
+}
+
+test "every row opens and changes its own kind, also below one the engine does not know" {
+    for unknown in ["", "camera", "microphone", "popups"] {
+        let left: Vec<(str, str)> = [k.clone() for k in NAMED_KINDS if k.0 != unknown]
+        for i in 0..left.len() {
+            let d = panel_without(unknown)
+            assert d.browser.view(d.at).controls is .Some(c) && c.rows.len() == left.len() && c.rows[i].name == left[i].1
+            let top = d.row_top(i)
+            d.pointed(100.0, top + 16.0)
+            let Option.Some(m) = d.browser.view(d.at).menu else { assert false; return }
+            // The menu hangs 5 below the row that was pressed.
+            assert (m.y - top - 37.0).abs() < 1.5
+            assert d.changes().is_empty()
+            d.pointed(m.x + 60.0, m.y + 21.0 + (m.items.len() - 1).to_f32() * 32.0)
+            assert d.changes() == [left[i].0.clone()]
+        }
+    }
+}
+
+priv fn in_panel(key: str) -> ui.Id { ui.key("window").child("controls").child("in").child("panel").child("in").child("all").child("page").child(key).child("in").child("hit") }
+
+/// Holds Tab until the keyboard is on `at`. True when it comes there.
+priv fn Desk.walks_to(mut d: Desk, at: ui.Id) -> bool {
+    for _ in 0..60 {
+        if d.scene.focused() == at { return true }
+        d.sends(TAB, true)
+    }
+    false
+}
+
+test "keys held on can walk the panel and its choices, but press nothing there" {
+    for press in [ENTER, SPACE] {
+        let d = panel_without("")
+        assert d.walks_to(in_panel("site-0"))
+        d.holds(press)
+        assert d.browser.view(d.at).menu.is_none()
+        d.taps([press])
+        assert d.browser.view(d.at).menu.is_some()
+        d.holds(press)
+        assert d.walks_to(skin.menu_entry(1))
+        d.holds(press)
+        assert d.browser.view(d.at).menu.is_some() && d.changes().is_empty()
+        d.taps([press])
+        assert d.browser.view(d.at).menu.is_none() && d.changes() == ["camera"]
+    }
+}
+
+test "an arrow held on goes to Allowed, and Enter and Space held on do not pick it" {
+    for press in [ENTER, SPACE] {
+        let d = panel_without("")
+        assert d.walks_to(in_panel("site-0"))
+        d.taps([press])
+        d.sends(DOWN, true)
+        d.sends(DOWN, true)
+        assert d.browser.view(d.at).menu is .Some(m) && m.active == .Some(1)
+        d.holds(press)
+        assert d.browser.view(d.at).menu.is_some() && d.changes().is_empty()
+        d.taps([press])
+        assert d.browser.view(d.at).menu.is_none() && d.changes() == ["camera"]
+    }
+}
+
+test "a site is cleared only by keys pressed anew" {
+    let d = panel_without("")
+    assert d.walks_to(in_panel("clear"))
+    d.holds(ENTER)
+    assert d.browser.view(d.at).controls is .Some(c) && !c.clearing
+    d.taps([ENTER])
+    assert d.browser.view(d.at).controls is .Some(c) && c.clearing
+    assert d.walks_to(in_panel("yes"))
+    d.holds(ENTER)
+    assert d.changes().is_empty()
+    d.taps([ENTER])
+    assert d.changes() == ["clear"]
+}
+
+test "keys held on do not zoom" {
+    let d = panel_without("")
+    for key in ["more", "less"] {
+        assert d.walks_to(ui.key("window").child("controls").child("in").child("panel").child("in").child("all").child("page").child("zoom").child("in").child(key).child("in").child("hit"))
+        d.holds(ENTER)
+        assert [op.clone() for op in d.browser.take_ops() if op is .Zoom { .. }].is_empty()
+    }
+}
+
+test "in any menu Down and Up walk the rows, and Enter or Space pressed anew picks the one they are on" {
+    for press in [ENTER, SPACE] {
+        let d = Desk.new(3)
+        let _ = d.event(.WindowFocused { window: d.at })
+        let id = d.browser.tab_at(0).n
+        let _ = d.browser.act_on(.AskTabMenu { id, x: 50.0, y: 200.0 })
+        d.draw()
+        // Before an arrow no row has the keyboard.
+        d.taps([press])
+        assert d.browser.view(d.at).menu is .Some(m) && m.active.is_none()
+        d.taps([DOWN, DOWN, UP])
+        d.holds(press)
+        assert d.browser.view(d.at).menu.is_some() && !d.browser.model.windows[0].lists[0].tabs[0].pinned
+        d.taps([press])
+        assert d.browser.view(d.at).menu.is_none() && d.browser.model.windows[0].lists[0].tabs[0].pinned
+    }
+}

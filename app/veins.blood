@@ -28,7 +28,7 @@ fn Browser.bleed(mut b: Browser, s: u64, v: skin.WindowView) {
         let picked: Option<u64> = if list.selected is .Some(id) { .Some(id.n) } else { .None }
         let same = f.profile == .Some(list.profile)
         // Nothing is kept for later: blood that nobody could see does not come once somebody looks.
-        let seen = v.blood > 0 && (v.side_shown || v.peek || v.body is .NewTab(_))
+        let seen = v.blood > 0 && (v.side_shown || v.peek || (v.body is .NewTab(_) && v.backdrop == .Cathedral))
         if !same || !seen || b.less_motion { f.settle() }
         if same && seen && !b.less_motion { f.follow_tabs(b.model, list, picked) }
         f.follow_loads(b.model, window, list, b.clock, same && seen && !b.less_motion)

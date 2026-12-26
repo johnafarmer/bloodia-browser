@@ -1,0 +1,182 @@
+/// Keys on the strip, as the system sends them: pressed anew, or held on. A page that has the keyboard first must never have
+/// its keys answer.
+namespace app
+
+const RIGHT: i32 = 0xF703
+const TAB: i32 = 9
+const ENTER: i32 = 13
+const ESCAPE: i32 = 27
+const SPACE: i32 = 32
+
+/// A key as macOS sends it. A held one comes again and again with the mark for a repeat.
+fn Desk.sends(mut d: Desk, key: i32, held: bool) {
+    let at = d.at
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: if held { ui.engine.MOD_REPEAT } else { 0 }, a: key, b: 0, t_ns: 0 }
+    let _ = ui.engine.dispatch_host_event_with(ev, mut d.scene, mut d.browser, { b, mut v => draw(b, at, skin.Art {}, mut v) }, { mut b, move act, move cmds => on_message(mut b, at, move act, move cmds) })
+    d.draw()
+}
+
+fn Desk.taps(mut d: Desk, keys: [i32]) { for key in keys { d.sends(key, false) } }
+
+fn Desk.holds(mut d: Desk, key: i32) { for _ in 0..5 { d.sends(key, true) } }
+
+priv fn Desk.waits(mut d: Desk, ms: u64) {
+    d.browser.set_clock(d.browser.clock + ms)
+    let _ = d.event(.Tick)
+}
+
+priv fn Desk.asked(d: Desk) -> bool { d.browser.asks.len() == 1 }
+
+/// The answer the engine got, if any.
+priv fn Desk.answer(mut d: Desk) -> str { brief([op.clone() for op in d.browser.take_ops() if op is .Answer { .. }]) }
+
+/// A page has just asked for the camera. Nothing counts for half a second.
+priv fn asks_now() -> Desk {
+    let d = Desk.new(1)
+    d.browser.set_clock(1000)
+    let _ = d.event(.WindowFocused { window: d.at })
+    let _ = d.event(.Asked { ask: wants("p1", d.browser.page_at(0), ["camera"]) })
+    d
+}
+
+test "Right held over the wait, then Space, gives nothing" {
+    let d = asks_now()
+    d.holds(RIGHT)
+    d.waits(500)
+    d.holds(RIGHT)
+    d.taps([SPACE])
+    d.holds(SPACE)
+    d.taps([ENTER])
+    assert d.asked() && d.answer() == ""
+}
+
+test "Right, Right and Space tapped, as in a game, give nothing" {
+    let d = asks_now()
+    d.taps([RIGHT, SPACE])
+    d.waits(500)
+    d.taps([RIGHT, RIGHT, SPACE, ENTER, RIGHT, SPACE])
+    assert d.asked() && d.answer() == ""
+}
+
+test "a Tab held since before the question, or pressed while it waits, does not arm it" {
+    for early in [false, true] {
+        let d = asks_now()
+        if early { d.taps([TAB]) }
+        d.holds(TAB)
+        d.waits(500)
+        d.holds(TAB)
+        d.taps([RIGHT, SPACE, ENTER])
+        assert d.asked() && d.answer() == ""
+    }
+}
+
+test "Space held while the strip comes answers nothing, also after a Tab" {
+    let d = asks_now()
+    d.holds(SPACE)
+    d.waits(500)
+    d.holds(SPACE)
+    d.taps([TAB])
+    d.holds(SPACE)
+    d.holds(ENTER)
+    assert d.asked() && d.answer() == ""
+}
+
+test "the first Tab goes to \"Don't allow\", and Allow takes one more key and a fresh Enter or Space" {
+    let ways: Vec<(Option<i32>, i32, str)> = [(.None, ENTER, "refuse"), (.Some(RIGHT), ENTER, "allow"), (.Some(TAB), SPACE, "allow")]
+    for (move_on, press, says) in ways {
+        let d = asks_now()
+        d.waits(500)
+        d.taps([TAB])
+        assert d.scene.focused() == skin.strip_button(.Refuse)
+        if move_on is .Some(key) { d.taps([key]) }
+        d.holds(press)
+        assert d.asked()
+        d.taps([press])
+        assert !d.asked() && d.answer() == "answer p1 $says and remember"
+    }
+}
+
+test "holding on does not move the keyboard to Allow" {
+    let d = asks_now()
+    d.waits(500)
+    d.taps([TAB])
+    d.holds(TAB)
+    d.holds(RIGHT)
+    assert d.scene.focused() == skin.strip_button(.Refuse)
+}
+
+test "Escape is not now, by a fresh press" {
+    let d = asks_now()
+    d.waits(500)
+    d.holds(ESCAPE)
+    assert d.asked()
+    d.taps([ESCAPE])
+    assert !d.asked() && d.answer() == "answer p1 dismiss"
+}
+
+test "leaving and coming back disarms it" {
+    let d = asks_now()
+    d.waits(500)
+    d.taps([TAB, RIGHT])
+    let _ = d.event(.WindowBlurred { window: d.at })
+    let _ = d.event(.WindowFocused { window: d.at })
+    d.taps([SPACE])
+    d.waits(500)
+    d.taps([RIGHT, SPACE, ENTER])
+    assert d.asked() && d.answer() == ""
+    d.taps([TAB])
+    assert d.scene.focused() == skin.strip_button(.Refuse)
+}
+
+test "a panel or a search over it disarms it" {
+    for command in [Command.OpenCommandBar, .FindInPage] {
+        let d = asks_now()
+        d.waits(500)
+        d.taps([TAB, RIGHT])
+        let _ = d.browser.do(command)
+        d.draw()
+        d.taps([ESCAPE])
+        assert d.asked() && d.browser.hold(0) is .Strip { .. }
+        d.taps([ENTER, SPACE, RIGHT, ENTER])
+        assert d.asked()
+    }
+}
+
+test "Tab and the arrows go from button to button as they stand" {
+    let d = asks_now()
+    d.waits(500)
+    for (key, on) in [(TAB, skin.Reply.Refuse), (RIGHT, .Allow), (RIGHT, .Allow), (TAB, .NotNow), (RIGHT, .Refuse), (TAB, .Allow)] {
+        d.taps([key])
+        assert d.scene.focused() == skin.strip_button(on)
+    }
+}
+
+/// Where the pointer is on "Allow", from the strip's own numbers.
+priv fn Desk.on_allow(d: Desk) -> (f32, f32) { (d.browser.screens[0].width - 40.0, skin.page_area(d.browser.frame, 1000.0, 700.0, SIDEBAR).y + 32.0) }
+
+priv fn Desk.points(mut d: Desk, input: ui.Input) {
+    let at = d.at
+    d.scene.input_with(mut d.browser, input, { b, mut v => draw(b, at, skin.Art {}, mut v) }, { mut b, move act, move cmds => on_message(mut b, at, move act, move cmds) })
+    d.draw()
+}
+
+test "a pointer held on Allow since another question answers nothing when it is let go" {
+    for gone in [true, false] {
+        let d = asks_now()
+        d.waits(500)
+        let (x, y) = d.on_allow()
+        d.points(.Move { x, y })
+        d.points(.Down { x, y })
+        // The next question takes the strip, because the engine took the first back or the person's page asks for more.
+        if gone { let _ = d.event(.AskGone { id: "p1" }) } else { d.browser.settle_ask("p1", .Dismiss, false) }
+        let _ = d.event(.Asked { ask: wants("p2", d.browser.page_at(0), ["location"]) })
+        d.waits(500)
+        let _ = d.browser.take_ops()
+        d.points(.Up { x, y })
+        assert d.asked() && d.answer() == ""
+        // A press of its own does answer.
+        d.points(.Down { x, y })
+        d.points(.Up { x, y })
+        assert d.answer() == "answer p2 allow and remember"
+    }
+}

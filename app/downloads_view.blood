@@ -1,0 +1,101 @@
+/// The downloads list and its button in words and numbers, for `skin`.
+namespace app
+
+fn Browser.downloads_view(b: Browser, s: Screen) -> Option<skin.DownloadsView> {
+    if s.chrome.downloads.is_none() { return .None }
+    .Some(skin.DownloadsView { rows: [d.row() for d in b.downloads_in(s.id)], scroll: s.chrome.downloads_scroll })
+}
+
+/// What the button says of the downloads of the profile the window shows. The line counts all that is on its way together.
+fn Browser.downloads_button(b: Browser, s: Screen) -> skin.DownloadsButton {
+    let v = skin.DownloadsButton { open: s.chrome.downloads.is_some() }
+    let here: u64 = 0
+    let all: u64 = 0
+    for d in b.downloads_in(s.id) {
+        if d.is_held() { v.mark = .Waits }
+        else if d.unseen && v.mark == .None { v.mark = .New }
+        if !d.is_coming() { continue }
+        v.coming = true
+        if d.item.total is .Some(t) { here += std.num.min(d.item.received, t); all += t }
+    }
+    if all > 0 { v.part = .Some((here.to_f64() / all.to_f64()).to_f32()) }
+    v
+}
+
+fn Download.row(d: Download) -> skin.DownloadRow {
+    let (name, ending) = d.name()
+    // The engine starts to load before it knows what to call the file.
+    if ending.is_empty() && d.item.state == .Coming { name = "Preparing" }
+    let state: skin.DownloadState = match d.item.state {
+        .Coming if d.is_held() => .Held
+        .Coming => .Coming { part: d.part(), paused: d.item.paused }
+        .Done => if d.gone { .Gone } else { .Done }
+        .Failed => .Failed
+        .Cancelled => .Cancelled
+    }
+    skin.DownloadRow { id: d.id.n, name, ending, note: d.note(), kind: kind_of(d.item.name), state }
+}
+
+priv fn Download.part(d: Download) -> Option<f32> {
+    let total = d.item.total?
+    .Some((std.num.min(d.item.received, total).to_f64() / total.to_f64()).to_f32())
+}
+
+fn Download.note(d: Download) -> str {
+    let here = size_words(d.item.received)
+    match d.item.state {
+        .Coming if d.is_held() => if d.is_insecure() { "Not a secure download" } else { "This type of file can do harm" }
+        .Coming => {
+            let out = if d.item.total is .Some(t) { "$here of ${size_words(t)}" } else { here }
+            if d.item.paused { out.push(", paused") } else if d.seconds_left() is .Some(s) { out.push(", ${time_words(s)} left") }
+            out
+        }
+        .Done => if d.gone { "Deleted" } else { size_words(d.item.total ?? d.item.received) }
+        .Cancelled => "Cancelled"
+        .Failed => {
+            let why = d.trouble().words()
+            if why.is_empty() { "Failed" } else { "Failed: $why" }
+        }
+    }
+}
+
+priv fn DownloadTrouble.words(t: DownloadTrouble) -> str {
+    match t {
+        .NotAllowed => "no permission to save here"
+        .DiskFull => "the disk is full"
+        .NameTooLong => "the name is too long"
+        .TooLarge => "the file is too large"
+        .NotWritten => "the file could not be written"
+        .Blocked => "blocked"
+        .Network => "the network stopped"
+        .Server => "the server stopped"
+        .Passing => "try again"
+        .Unknown => ""
+    }
+}
+
+/// "512 bytes", "84 KB", "32.4 MB". A thousand bytes to the KB, as both systems' file windows count.
+fn size_words(n: u64) -> str {
+    if n < 1000 { return if n == 1 { "1 byte" } else { "$n bytes" } }
+    // Rounded up here, or the next unit would start at "1000 KB".
+    if n < 999500 { return "${(n + 500) / 1000} KB" }
+    let (unit, sign): (u64, str) = if n < 999950000 { (100000, "MB") } else if n < 999950000000 { (100000000, "GB") } else { (100000000000, "TB") }
+    let tenths = (n + unit / 2) / unit
+    "${tenths / 10}.${tenths % 10} $sign"
+}
+
+fn time_words(s: u64) -> str {
+    let (n, unit) = if s < 60 { (s, "second") } else if s < 3600 { ((s + 59) / 60, "minute") } else { ((s + 3599) / 3600, "hour") }
+    if n == 1 { "1 $unit" } else { "$n ${unit}s" }
+}
+
+fn kind_of(name: str) -> skin.FileKind {
+    let parts = std.text.lower(name).split(".")
+    if parts.len() < 2 { return .Other }
+    match parts[parts.len() - 1] {
+        "zip" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "tar" | "deb" | "rpm" | "dmg" | "pkg" | "iso" | "jar" => .Archive
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "heic" | "svg" | "bmp" | "tif" | "tiff" | "ico" => .Picture
+        "pdf" | "txt" | "md" | "csv" | "doc" | "docx" | "odt" | "rtf" | "html" | "epub" | "xls" | "xlsx" | "ods" | "ppt" | "pptx" | "json" | "xml" => .Text
+        _ => .Other
+    }
+}

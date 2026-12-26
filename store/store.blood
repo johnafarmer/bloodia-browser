@@ -114,11 +114,9 @@ pub fn Store.take_all(mut s: Store, m: app.Model) -> Vec<Write> {
     out
 }
 
-/// See `let_ask`. For a profile made in this run.
-pub fn Store.let_ask(s: Store, name: str) needs { std.sys.Fs } fails { std.sys.IoError } { let_ask(s.root, name)? }
+/// See `ready_profile`. For a profile made in this run.
+pub fn Store.ready_profile(s: Store, name: str) needs { std.sys.Fs } fails { std.sys.IoError } { ready_profile(s.root, name)? }
 
-/// See `refuse_downloads`. For a profile made in this run.
-pub fn Store.refuse_downloads(s: Store, name: str) needs { std.sys.Fs } fails { std.sys.IoError } { refuse_downloads(s.root, name)? }
 
 /// When `take_due` next has something to give, for a timer. `None` when all is saved or not looked at yet.
 pub fn Store.next_due(s: Store) -> Option<u64> {

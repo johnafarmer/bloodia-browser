@@ -1,0 +1,17 @@
+namespace mac
+
+test "a permission question keeps the engine's origin and its words" {
+    let e = event_of(Notice { kind: 36, page: 7 }, "{\"id\":\"p1\",\"origin\":\"https://a.test/\",\"things\":[\"camera\",\"microphone\"]}")
+    assert e is .Some(.Asked { ask }) && ask.id == "p1" && ask.page == app.PageId { n: 7 } && ask.origin == "https://a.test/"
+    assert e is .Some(.Asked { ask }) && ask.want == .Permission { things: ["camera", "microphone"] }
+}
+
+test "a link to another app says whether its answer can be kept" {
+    let e = event_of(Notice { kind: 36, page: 7 }, "{\"id\":\"x1\",\"origin\":\"\",\"scheme\":\"mailto\",\"app\":\"Mail\",\"keeps\":true}")
+    assert e is .Some(.Asked { ask }) && ask.want == .OpenApp { scheme: "mailto", app: "Mail", keeps: true }
+}
+
+test "a question that does not read as one asks nothing, and one taken back is named" {
+    for text in ["", "[]", "{\"id\":\"p1\"}", "{\"id\":\"p1\",\"origin\":\"\",\"things\":\"camera\"}"] { assert event_of(Notice { kind: 36, page: 7 }, text) is .None }
+    assert event_of(Notice { kind: 32 }, "p1") is .Some(.AskGone { id: "p1" })
+}

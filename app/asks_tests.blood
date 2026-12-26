@@ -1,0 +1,72 @@
+namespace app
+
+fn wants(id: str, page: PageId, things: Vec<str>) -> Ask { Ask { id: id.clone(), page, origin: "https://1.test/", want: .Permission { things: things.clone() } } }
+
+priv fn link(id: str, page: PageId, keeps: bool) -> Ask { Ask { id: id.clone(), page, origin: "https://1.test", want: .OpenApp { scheme: "mailto", app: "Mail", keeps } } }
+
+test "a link to another app is dismissed as it comes, and nothing is remembered" {
+    let b = browsing(1)
+    assert brief(b.on(.Asked { ask: link("x1", b.page_at(0), true) })) == "answer x1 dismiss, cover 1"
+    assert b.asks.is_empty()
+}
+
+test "a question from a page that is not there is dismissed" {
+    let b = browsing(1)
+    assert brief(b.on(.Asked { ask: wants("p1", PageId { n: 99 }, ["location"]) })) == "answer p1 dismiss"
+    b.take_ask(wants("p2", PageId { n: 0 }, ["location"]))
+    assert brief(b.take_ops()) == "answer p2 dismiss" && b.asks.is_empty()
+}
+
+test "questions wait in line for each page, and each is answered once" {
+    let b = browsing(2)
+    let (first, second) = (b.page_at(0), b.page_at(1))
+    b.take_ask(wants("p1", first, ["camera"]))
+    b.take_ask(wants("p2", second, ["location"]))
+    b.take_ask(wants("p3", first, ["notifications"]))
+    assert b.ask_of(first) is .Some(a) && a.id == "p1"
+    assert b.ask_of(second) is .Some(a) && a.id == "p2"
+    b.settle_ask("p1", .Allow, true)
+    b.settle_ask("p1", .Refuse, true)
+    assert brief(b.take_ops()) == "answer p1 allow and remember"
+    assert b.ask_of(first) is .Some(a) && a.id == "p3"
+}
+
+test "a dismissal is never remembered, nor is a link whose answer the engine cannot keep" {
+    let b = browsing(1)
+    let page = b.page_at(0)
+    b.take_ask(wants("p1", page, ["camera"]))
+    b.settle_ask("p1", .Dismiss, true)
+    b.take_ask(link("x1", page, false))
+    b.settle_ask("x1", .Allow, true)
+    assert brief(b.take_ops()) == "answer p1 dismiss, answer x1 allow"
+}
+
+test "a question the engine took back is not answered" {
+    let b = browsing(1)
+    let page = b.page_at(0)
+    b.take_ask(wants("p1", page, ["camera"]))
+    assert b.on(.AskGone { id: "p1" }).is_empty()
+    b.settle_ask("p1", .Allow, true)
+    assert b.take_ops().is_empty() && b.ask_of(page).is_none()
+}
+
+test "a page that closes or crashes takes its own questions with it" {
+    let b = browsing(2)
+    let (first, second) = (b.page_at(0), b.page_at(1))
+    b.take_ask(wants("p1", first, ["camera"]))
+    b.take_ask(wants("p2", second, ["camera"]))
+    assert brief(b.on(.PageChanged { page: first, change: .Crashed })).starts_with("answer p1 dismiss")
+    assert brief(b.on(.PageClosed { page: second })).contains("answer p2 dismiss")
+    assert b.asks.is_empty()
+}
+
+test "a page that goes elsewhere loses its link to another app, and the engine speaks for the rest" {
+    let b = browsing(1)
+    let page = b.page_at(0)
+    b.take_ask(wants("p1", page, ["camera"]))
+    b.take_ask(link("x1", page, true))
+    b.take_ask(link("x2", page, true))
+    assert brief(b.take_ops()) == "answer x1 dismiss"
+    assert brief(b.on(.PageChanged { page, change: .Committed { url: "https://2.test/", failed: false } })).contains("answer x2 dismiss")
+    assert b.ask_of(page) is .Some(a) && a.id == "p1"
+}

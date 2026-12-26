@@ -14,10 +14,7 @@ fn Browser.file_picked(mut b: Browser, window: WindowId, kind: FileKind, path: O
     b.asking = .None
     let .Some(file) = path else { return }
     match kind {
-        .Image => {
-            b.pictures.picked = .Some((window, file.clone()))
-            b.next_picture()
-        }
-        .Folder => {}
+        .Image => b.pictures.picked = .Some((window, file.clone()))
+        .Folder => b.folder_picked(file)
     }
 }

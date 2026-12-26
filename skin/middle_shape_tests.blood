@@ -1,0 +1,55 @@
+/// Where the middle layout puts the new tab page's words.
+namespace skin
+
+test "over blood the line and the pages stand in the middle of the page, where they were drawn" {
+    let at = middle_shape(1440.0, 960.0, 280.0)
+    assert at.line == ui.Rect.new(600.0, 401.0, 520.0, 52.0) && at.rows == 477.0 && at.hosts
+    // With the sidebar hidden they move over and keep their size.
+    assert middle_shape(1440.0, 960.0, 0.0).line == ui.Rect.new(460.0, 401.0, 520.0, 52.0)
+    let small = middle_shape(1000.0, 700.0, 280.0)
+    assert small.line == ui.Rect.new(432.0, 287.0, 416.0, 44.0) && small.rows == 345.0
+}
+
+test "at every size the words are in the middle, inside the page and above the pool at its deepest" {
+    for (w, h) in [(1000.0f32, 700.0f32), (1024.0, 738.0), (1440.0, 960.0), (2200.0, 1300.0), (760.0, 520.0)] {
+        for side in [0.0f32, 200.0, 280.0, 400.0] {
+            let line = middle_shape(w, h, side).line
+            assert line.x >= side + 23.0 && line.right() <= w - 23.0
+            assert (line.x + line.w / 2.0 - (side + w) / 2.0).abs() <= 1.0
+            let n: u64 = 0
+            while middle_row(w, h, side, n) is .Some(at) {
+                assert at.x == line.x && at.w == line.w && at.y >= line.bottom() && at.bottom() < h - pool_at_rest(h, 100)
+                n += 1
+            }
+            assert n >= 3
+        }
+    }
+}
+
+test "the pool is low and thin, and there is none at 0" {
+    assert pool_at_rest(960.0, 0) == 0.0
+    for (blood, deep) in [(1u8, 30.0f32), (50, 82.0), (100, 135.0)] { assert (pool_at_rest(960.0, blood) - deep).abs() < 0.5 }
+    assert pool_at_rest(1300.0, 50) > pool_at_rest(960.0, 50)
+}
+
+test "the boxes with words are the line and each page in sight, and none on a web page" {
+    let pages: Vec<Recent> = [Recent { id: i, title: "Page", host: "a.example" } for i in 0u64..20u64]
+    for backdrop in [Backdrop.Blood, Backdrop.Cathedral, Backdrop.Picture] {
+        let d = desk(.Linux, .NewTab(NewTabView { recent: pages.clone() }))
+        d.win.backdrop = backdrop
+        let words = new_tab_words(d.win, 1440.0, 960.0, 280.0)
+        assert words[0] == backdrop.shape(1440.0, 960.0, 280.0).line
+        assert words.len() > 3 && words.len() < 20
+        for i in 1..words.len() { assert backdrop.row(1440.0, 960.0, 280.0, i - 1) == .Some(words[i]) }
+        d.win.body = .Page
+        assert new_tab_words(d.win, 1440.0, 960.0, 280.0).is_empty()
+    }
+}
+
+test "blood and a picture show from under the last tab on, and not at all once the tabs scroll" {
+    assert sink_below(960.0, 300.0, 960.0) == Sink { solid: 316.0, clear: 456.0, scrolls: false }
+    // The pool stands clear until the tabs are nearly on it, and then sinks.
+    assert sink_below(960.0, 750.0, 860.0).clear == 860.0
+    assert sink_below(960.0, 840.0, 860.0).clear == 896.0
+    assert sink_below(960.0, 941.0, 860.0) == Sink { solid: 960.0, clear: 960.0, scrolls: true }
+}

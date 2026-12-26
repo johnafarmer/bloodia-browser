@@ -1,0 +1,96 @@
+/// The engine's words about downloads, which are the same JSON on every system. Text in it comes from pages.
+namespace app
+
+/// What `{"topic", "payload"}` says. The topics "downloads.listed" and "downloads.folder" are the macOS bridge's own.
+/// `None` when it is about something else or does not read as expected.
+pub fn download_news(json: str) -> Option<Event> {
+    try {
+        let at = std.json.Cursor.new(json)
+        let topic = at.str_or("topic", "")?
+        if !topic.starts_with("downloads.") { return .None }
+        let news = at.field("payload")?
+        let .Some(profile) = ProfileId.from_folder(news.str_or("profile", "")?) else { return .None }
+        match topic {
+            "downloads.changed" => .Some(.DownloadChanged { profile, item: item_in(news.field("download")?)? ?? return .None })
+            "downloads.listed" => .Some(.DownloadsListed { profile, items: items_in(news)? })
+            "downloads.removed" => .Some(.DownloadRemoved { profile, key: news.str_or("id", "")? })
+            "downloads.folder" => folder_in(profile, news)?
+            _ => .None
+        }
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// The answer to `ac_downloads_list`.
+pub fn downloads_listed(profile: ProfileId, json: str) -> Option<Event> {
+    try {
+        .Some(.DownloadsListed { profile, items: items_in(std.json.Cursor.new(json))? })
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// The answer to `ac_downloads_settings` and `ac_downloads_set_settings`.
+pub fn downloads_folder(profile: ProfileId, json: str) -> Option<Event> { folder_in(profile, std.json.Cursor.new(json)) catch { std.json.Bad { .. } => .None } }
+
+priv fn folder_in(profile: ProfileId, at: std.json.Cursor) -> Option<Event> fails { std.json.Bad } {
+    let path = at.str_or("folder", "")?
+    if !path.starts_with("/") { return .None }
+    .Some(.DownloadsFolder(DownloadsFolder { profile, path, fixed: at.bool_or("managed", false)? }))
+}
+
+priv fn items_in(at: std.json.Cursor) -> Vec<DownloadItem> fails { std.json.Bad } {
+    let rows = at.field("downloads")?
+    let items: Vec<DownloadItem> = []
+    while rows.next_elem()? is .Some(row) { if item_in(row)? is .Some(item) { items.push(move item) } }
+    items
+}
+
+/// `None` for one without a name of the engine's, or in a state this version does not know.
+priv fn item_in(at: std.json.Cursor) -> Option<DownloadItem> fails { std.json.Bad } {
+    let key = at.str_or("id", "")?
+    let state: DownloadState = match at.str_or("state", "")? {
+        "downloading" => .Coming
+        "finished" => .Done
+        "failed" => .Failed
+        "cancelled" => .Cancelled
+        _ => return .None
+    }
+    if key.is_empty() { return .None }
+    let total = bytes(at.f64_or("total", 0.0)?)
+    .Some(DownloadItem {
+        key, state, name: at.str_or("filename", "")?, address: at.str_or("url", "")?, path: at.str_or("path", "")?
+        paused: at.bool_or("paused", false)?, risky: at.bool_or("dangerous", false)?, received: bytes(at.f64_or("received", 0.0)?)
+        total: if total > 0 { .Some(total) } else { .None }, speed: bytes(at.f64_or("speed", 0.0)?)
+        error: at.opt_str("error")? ?? "", started: bytes(at.f64_or("startTime", 0.0)?)
+    })
+}
+
+/// The engine counts in fractions, and says -1 for what it does not know.
+priv fn bytes(n: f64) -> u64 { if n > 0.0 && n < 9007199254740992.0 { n.to_u64() } else { 0 } }
+
+/// The profile in the engine's news: `engine_name` the other way round. On Linux it is that name, on macOS the folder's path.
+fn ProfileId.from_folder(path: str) -> Option<ProfileId> {
+    let parts = path.split("/")
+    let folder = parts[parts.len() - 1].clone()
+    if path.is_empty() || folder == "Default" { return .Some(DEFAULT_PROFILE) }
+    let name = if folder.starts_with("Profile ") { folder["Profile ".len()..folder.len()].clone() } else { folder }
+    if name.starts_with("p") { ProfileId.from_hex(name[1..name.len()]) } else { .None }
+}
+
+/// Why a download failed, in kinds a person can do something about.
+@derive(Copy, Eq, Show)
+pub enum DownloadTrouble { NotAllowed, DiskFull, NameTooLong, TooLarge, NotWritten, Blocked, Network, Server, Passing, Unknown }
+
+pub fn Download.trouble(d: Download) -> DownloadTrouble {
+    match d.item.error {
+        "FILE_ACCESS_DENIED" => .NotAllowed
+        "FILE_NO_SPACE" => .DiskFull
+        "FILE_NAME_TOO_LONG" => .NameTooLong
+        "FILE_TOO_LARGE" => .TooLarge
+        "FILE_FAILED" | "FILE_TOO_SHORT" | "FILE_HASH_MISMATCH" | "FILE_SAME_AS_SOURCE" => .NotWritten
+        "FILE_BLOCKED" | "LOCAL_DOWNLOAD_BLOCKED" | "FILE_VIRUS_INFECTED" | "FILE_SECURITY_CHECK_FAILED" => .Blocked
+        "FILE_TRANSIENT_ERROR" => .Passing
+        "NETWORK_FAILED" | "NETWORK_TIMEOUT" | "NETWORK_DISCONNECTED" | "NETWORK_SERVER_DOWN" | "NETWORK_INVALID_REQUEST" => .Network
+        "SERVER_FAILED" | "SERVER_NO_RANGE" | "SERVER_BAD_CONTENT" | "SERVER_UNAUTHORIZED" | "SERVER_CERT_PROBLEM" | "SERVER_FORBIDDEN" => .Server
+        "SERVER_UNREACHABLE" | "SERVER_CONTENT_LENGTH_MISMATCH" | "SERVER_CROSS_ORIGIN_REDIRECT" => .Server
+        _ => .Unknown
+    }
+}

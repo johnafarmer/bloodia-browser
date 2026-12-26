@@ -1,0 +1,136 @@
+/// The strip over a page that asks for something: which question is on it, and when a press on it counts.
+///
+/// A window's strip has the oldest question of the page it shows, so a hidden page's question waits for its tab. Of a pair's
+/// two pages the one the person is in goes first. A press or a key counts only once the question has been in sight for `skin.STRIP_WAIT_MS`, and the wait starts again when the
+/// question changes, when its tab comes back and when the window does. Only `Reply.Allow` gives anything.
+namespace app
+
+struct Strip {
+    /// Counts the strips of the window. An answer names the one it is for.
+    n: u64 = 0
+    /// The question's id. Empty when there is no strip.
+    ask: str = ""
+    /// Whose question it is. The strip lies over this page.
+    page: Option<PageId> = .None
+    /// When it may be answered.
+    due: Option<u64> = .None
+    /// It has the keyboard until the person presses the page.
+    keys: bool = false
+    /// The button the keyboard is put on, after a first Tab. Until then a key may still belong to what the person did in the
+    /// page, and does nothing.
+    at: Option<skin.Reply> = .None
+}
+
+/// Puts the question of the page on screen on the strip, or takes the strip away. A page still under its new tab page is not
+/// in sight, so its question waits.
+fn Browser.put_strip(mut b: Browser, s: u64) {
+    // Keys that went to another panel meanwhile say nothing about this one.
+    if b.screens[s].chrome.has_panel() || b.screens[s].chrome.finding { b.screens[s].chrome.strip.at = .None }
+    let ask = b.ask_in_sight(s)
+    // A list that a download has opened gives way. Its button says what waits there.
+    if ask.is_some() { b.close_downloads(s) }
+    let next = if ask is .Some(a) { a.id.clone() } else { "" }
+    let page: Option<PageId> = if ask is .Some(a) { .Some(a.page) } else { .None }
+    // Over the other half of a pair it leaves the keyboard where the person is.
+    let here = page.is_some() && page == b.screens[s].shown
+    if b.screens[s].chrome.strip.ask == next {
+        if !here && std.mem.replace(mut b.screens[s].chrome.strip.keys, false) { b.give_keyboard(b.screens[s].id) }
+        return
+    }
+    let shown = !next.is_empty()
+    // A page that fills the screen gives it back first: the question must be seen, beside the sidebar no page can paint.
+    if shown { b.leave_fill(s) }
+    let n = b.screens[s].chrome.strip.n + 1
+    b.screens[s].chrome.strip = Strip { n, ask: next, page, due: if shown { .Some(b.clock + skin.STRIP_WAIT_MS) } else { .None }, keys: here }
+    if b.screens[s].chrome.active { b.give_keyboard(b.screens[s].id) }
+}
+
+/// While the person has the downloads list open, a question waits as if it were not in sight: the list hangs over the page.
+fn Browser.ask_in_sight(b: Browser, s: u64) -> Option<Ask> {
+    if b.screens[s].chrome.downloads == .Some(.Asked) { return .None }
+    if b.screens[s].shown is .Some(page) && !b.leaves_home(s) { if b.ask_of(page) is .Some(ask) { return .Some(ask) } }
+    b.ask_of(b.screens[s].beside?)
+}
+
+/// The keys go to the strip once the person has gone, with the keyboard, to the half that asks.
+fn Browser.enter_strip(mut b: Browser, s: u64) {
+    if b.screens[s].chrome.strip.page.is_none() || b.screens[s].chrome.strip.page != b.screens[s].shown { return }
+    b.hold_strip(s)
+    b.screens[s].chrome.strip.keys = true
+}
+
+/// What the strip leaves of a page's place.
+fn Browser.below_strip(b: Browser, s: u64, page: PageId, place: ui.Rect) -> ui.Rect {
+    if b.screens[s].chrome.strip.page != .Some(page) || b.strip_view(s).is_none() { place } else { skin.strip_and_page(place, true).1 }
+}
+
+/// The person was somewhere else, so the press that brought them back is no answer.
+fn Browser.hold_strip(mut b: Browser, s: u64) {
+    if b.screens[s].chrome.strip.ask.is_empty() { return }
+    b.screens[s].chrome.strip.due = .Some(b.clock + skin.STRIP_WAIT_MS)
+    b.screens[s].chrome.strip.at = .None
+}
+
+/// The person moved the keyboard on the strip, so its keys are for the strip from now on. The first move is never to "Allow".
+fn Browser.key_strip(mut b: Browser, s: u64, n: u64, to: skin.Reply) {
+    if b.screens[s].chrome.strip.n != n || b.screens[s].chrome.strip.due.is_some() { return }
+    b.screens[s].chrome.strip.at = .Some(if b.screens[s].chrome.strip.at.is_none() { .Refuse } else { to })
+    b.screens[s].chrome.strip.keys = true
+}
+
+/// An answer to a strip that is gone, or one that came too early, does nothing.
+fn Browser.reply(mut b: Browser, s: u64, n: u64, reply: skin.Reply) {
+    if b.screens[s].chrome.strip.n != n || b.screens[s].chrome.strip.due.is_some() { return }
+    let id = b.screens[s].chrome.strip.ask.clone()
+    match reply {
+        .Allow => b.settle_ask(id, .Allow, true)
+        .Refuse => b.settle_ask(id, .Refuse, true)
+        .NotNow => b.settle_ask(id, .Dismiss, false)
+    }
+}
+
+fn Browser.strip_view(b: Browser, s: u64) -> Option<skin.StripView> {
+    let c: view Chrome = b.screens[s].chrome
+    let t: view Strip = c.strip
+    let ask = b.ask_of(t.page?)?
+    if t.ask != ask.id || (t.page != b.screens[s].shown && t.page != b.screens[s].beside) { return .None }
+    let .Permission { things } = ask.want else { return .None }
+    let (wish, sign) = wish_of(things)?
+    let tab = b.model.tab(b.model.tab_of_page(ask.page)?)?
+    let (host, page) = (host_of(ask.origin), host_of(tab.url))
+    let inside = if host == page { "" } else { page }
+    .Some(skin.StripView {
+        n: t.n, host, inside, wish, sign, ready: t.due.is_none(), keyed: t.at.is_some()
+        on_right: tab.split is .Some(half) && half.right
+    })
+}
+
+/// The engine's words for things a page can want, and ours to follow "wants to use".
+priv const NOUNS: [(str, str); 24] = [
+    ("camera", "your camera"), ("microphone", "your microphone"), ("cameraPanTiltZoom", "your camera and turn it"), ("location", "your location")
+    ("notifications", "notifications"), ("clipboard", "what you copied"), ("midi", "your music devices"), ("multipleDownloads", "more than one download")
+    ("localFonts", "the list of your fonts"), ("idleDetection", "the times you are away"), ("storageAccess", "its cookies here"), ("windowManagement", "your screens and windows")
+    ("fileSystem", "your files"), ("keyboardLock", "all your keys"), ("pointerLock", "your pointer"), ("protocolHandler", "links of its own kind")
+    ("sensors", "your motion sensors"), ("localNetwork", "devices on your network"), ("vr", "your headset"), ("ar", "your camera and the room around you")
+    ("handTracking", "the movements of your hands"), ("identityProvider", "your sign-in"), ("webAppInstallation", "an app of its own"), ("diskQuota", "more of your disk")
+]
+
+/// What a page wants, in our words. `None` when there is a thing among them that we have no word for: a person can not
+/// agree to what the strip does not name.
+fn wish_of(things: [str]) -> Option<(str, skin.Sign)> {
+    if things.len() == 0 { return .None }
+    let sign: skin.Sign = match things[0] { "camera" => .Camera, "microphone" => .Microphone, "location" => .Location, "notifications" => .Notifications, _ => .Other }
+    if things.len() == 1 && sign == .Location { return .Some(("wants to know where you are", sign)) }
+    if things.len() == 1 && sign == .Notifications { return .Some(("wants to send you notifications", sign)) }
+    let named: Vec<str> = []
+    for thing in things {
+        let found = ""
+        for (word, noun) in NOUNS { if word == thing { found = noun.clone() } }
+        if found.is_empty() { return .None }
+        named.push(found)
+    }
+    if named.len() == 2 && things[0] == "camera" && things[1] == "microphone" { return .Some(("wants to use your camera and microphone", sign)) }
+    let all = named[0].clone()
+    for i in 1..named.len() { all.push(if i + 1 == named.len() { " and " } else { ", " }); all.push(named[i]) }
+    .Some(("wants to use $all", sign))
+}

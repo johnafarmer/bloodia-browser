@@ -6,25 +6,22 @@ pub struct NewTab {
     pub url: str = ""
     /// The tab whose page or link asked for it.
     pub opener: Option<TabId> = .None
+    /// Its profile, when it has no opener. `None` is the one the window shows.
+    pub profile: Option<ProfileId> = .None
     pub background: bool = false
     /// The engine's id of a page it already made, when a page opened this one.
     pub adopt: str = ""
 }
 
 /// Opens a tab in the profile the window shows. One with an opener goes below it in the opener's profile, joins its group,
-/// and in the background goes below the tabs that opener already opened. It stays in the background when the window shows
-/// another profile. Any other goes to the end.
+/// and in the background goes below the tabs that opener already opened. Any other goes to the end. A tab stays in the
+/// background when the window shows another profile than the tab's.
 pub fn Model.open(mut m: Model, window: WindowId, move new: NewTab, now: u64) -> Vec<PageOp> {
     let .Some(w) = m.window_index(window) else { return [] }
-    let l = m.list_for(w, m.windows[w].shows)
-    if new.opener is .Some(from) {
-        if m.spot(from) is .Some(s) {
-            if s.w == w && s.l != l {
-                l = s.l
-                new.background = true
-            }
-        }
-    }
+    let l = m.list_for(w, new.profile ?? m.windows[w].shows)
+    if new.opener is .Some(from) { if m.spot(from) is .Some(s) { if s.w == w { l = s.l } } }
+    let shown = m.windows[w].lists[l].profile == m.windows[w].shows
+    if !shown { new.background = true }
     let opener = m.windows[w].lists[l].index_of(new.opener)
     if opener.is_some() && !new.background { m.windows[w].lists[l].forget_openers() }
     let id = TabId { n: m.mint() }
@@ -40,7 +37,7 @@ pub fn Model.open(mut m: Model, window: WindowId, move new: NewTab, now: u64) ->
     m.windows[w].lists[l].tidy()
     if m.spot(id) is .Some(s) {
         if !new.adopt.is_empty() || !m.at(s).asked.is_empty() { m.open_page(s, .None, new.adopt) }
-        if !new.background || m.windows[w].lists[l].selected == .None { m.activate(s, now) }
+        if !new.background || shown && m.windows[w].lists[l].selected == .None { m.activate(s, now) }
     }
     m.finish()
 }
@@ -271,6 +268,8 @@ pub enum PageChange {
     /// How the page at `url` came. Said again whenever it changes, and also of a page that is still on its way.
     Linked { link: Link, url: str }
     Sound { playing: bool }
+    /// The size the page is shown at, in percent.
+    Zoomed { percent: u16 }
     /// What ran the page is gone. The engine shows its own notice in the page's place until the page is loaded again.
     Crashed
     /// The engine could not make the page.
@@ -304,8 +303,8 @@ pub fn Model.page_changed(mut m: Model, page: PageId, change: PageChange, now: u
             if m.at(s).loading != loading { m.windows[s.w].lists[s.l].tabs[s.t].progress = 0 }
             m.windows[s.w].lists[s.l].tabs[s.t].loading = loading
         }
-        // The session does not keep this: `Live` does, while the page is open.
-        .Linked { .. } => {}
+        // The session does not keep these: `Live` does, while the page is open.
+        .Linked { .. } | .Zoomed { .. } => {}
         .Progress { percent } => if m.at(s).loading { m.windows[s.w].lists[s.l].tabs[s.t].progress = std.num.min(percent, 100) }
         .CanGo { back, forward } => {
             m.windows[s.w].lists[s.l].tabs[s.t].can_go_back = back

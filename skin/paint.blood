@@ -12,6 +12,13 @@ struct Look {
     pub w: f32
     pub h: f32
     pub side: f32
+    pub backdrop: Backdrop
+    /// How much of the blood in the background has come in.
+    pub pool: f32
+    /// The same for the person's picture.
+    pub own: f32 = 1.0
+    /// A press that no control takes is one on the blood.
+    pub feels: bool = false
 }
 
 fn fixed(w: f32, h: f32, style: ui.StyleId) -> ui.Box {
@@ -218,6 +225,19 @@ fn press(mut v: ui.View<Act>, label: str, w: f32, h: f32, look: Look, tint: bool
         radius: 3.0
     })
     v.button_box("hit", one_line(label), .Fixed { pt: w }, .Fixed { pt: h }, style, act.clone())
+}
+
+/// `hit` for a control on which Enter and Space count only when they are pressed anew.
+fn hit_anew(mut v: ui.View<Act>, label: str, w: f32, h: f32, look: Look, tint: bool, act: Act) {
+    press(mut v, label, w, h, look, tint, act)
+    only_anew(mut v)
+    ring(mut v, w, h)
+}
+
+/// Has the `press` just drawn take an Enter or Space that repeats, and do nothing with it. A key held on since another
+/// control had the keyboard must not press this one.
+fn only_anew(mut v: ui.View<Act>) {
+    v.on_input() { move e => if e.kind is .Key { key, repeat: true } && (key == .Enter || key == .Space) { .Take } else { .Pass } }
 }
 
 /// Where the keyboard's ring shows for the `press` beside it. The toolkit draws it 3.5 outside a shape, so this one is

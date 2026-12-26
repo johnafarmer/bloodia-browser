@@ -153,6 +153,7 @@ fn Win.inputs(mut w: Win, mut b: app.Browser, x11: bool, mut seen: Vec<app.Event
     let count: u64 = 0
     while count < 32 && events.get(count).kind != 0 {
         let e = events.get(count)
+        b.feel(window, e)
         // Sizes come in sixteenths of a point.
         if pointer_left(window, e) is .Some(event) { seen.push(event) }
         if e.kind == ui.engine.EV_RESIZE { seen.push(.WindowResized { window, width: e.a.to_f32() / 16.0, height: e.b.to_f32() / 16.0 }) }
@@ -167,8 +168,23 @@ fn Win.inputs(mut w: Win, mut b: app.Browser, x11: bool, mut seen: Vec<app.Event
     count > 0
 }
 
+/// Passes on how far the desktop moved the window, where it says so.
+fn follow_move(handle: u64, window: app.WindowId) needs { ui.NativeWindowHost } {
+    std.hot.with_box_mut<App, ()>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return }
+        let by: [f32; 2] = [0.0, 0.0]
+        if ui.NativeWindowHost.window_moved(a.windows[w].window.host_handle(), mut by) != 0 { a.browser.window_went(window, by[0], by[1]) }
+    }
+}
+
 @derive(Copy)
-enum Drawn { Idle, Drew, Animates }
+enum Drawn {
+    Idle
+    Drew
+    /// Only the blood behind the page moves. Its next picture is due then, on the window host's clock.
+    Flows { due: u64 }
+    Animates
+}
 
 fn draw_window(handle: u64, window: app.WindowId) -> Drawn needs { Live } {
     let a = std.hot.box_take<App>(handle)
@@ -176,17 +192,24 @@ fn draw_window(handle: u64, window: app.WindowId) -> Drawn needs { Live } {
         std.hot.box_put<App>(handle, move a)
         return .Idle
     }
-    let drawn = if a.windows[i].announced { a.windows[i].draw(mut a.browser) } else { Drawn.Idle }
+    let rested = ui.WindowHost.now_ns() >= a.rest_until
+    let drawn = if a.windows[i].announced { a.windows[i].draw(mut a.browser, rested) } else { Drawn.Idle }
     std.hot.box_put<App>(handle, move a)
     drawn
 }
 
-priv fn Win.draw(mut w: Win, mut b: app.Browser) -> Drawn needs { ui.WindowHost } {
+/// `rested` is whether movement has waited as long as its last frame took.
+priv fn Win.draw(mut w: Win, mut b: app.Browser, rested: bool) -> Drawn needs { ui.WindowHost } {
     let window = w.id
     for (address, file) in b.missing_pictures(window) { b.set_picture(window, address, skin.pictures.site_icon(mut w.window, file.view_of())) }
     for image in b.take_unused_pictures(window) { w.window.release_image(image) }
     b.prepare(window, mut w.scene, ui.WindowHost.now_ns())
     b.measure(window, w.window)
+    if !w.art.pool_ready && w.window.pool_ready() {
+        w.art.pool_ready = true
+        w.scene.invalidate()
+    }
+    let flows = b.move_blood(window, ui.WindowHost.now_ns(), app.Turn.of(w.art.pool_ready, rested))
     let art = w.art
     let now = Option.Some(b.view(window))
     if w.drawn != now {
@@ -202,5 +225,5 @@ priv fn Win.draw(mut w: Win, mut b: app.Browser) -> Drawn needs { ui.WindowHost 
     let active = w.scene.wants_frame()
     let draws = !(kind is .Idle) || w.window.has_pending_submit()
     if draws || w.window.needs_active_disarm(active) { let _ = w.window.present(mut w.scene, kind, active) }
-    if w.scene.wants_frame_now() { .Animates } else if draws { .Drew } else { .Idle }
+    if w.scene.wants_frame_now() { .Animates } else if flows is .Some(due) { .Flows { due } } else if draws { .Drew } else { .Idle }
 }

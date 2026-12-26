@@ -13,8 +13,13 @@ struct Chrome {
     /// When the closing bar has faded.
     bar_gone: Option<u64> = .None
     menu: Option<OpenMenu> = .None
+    /// The downloads list is open.
+    downloads: Option<Listed> = .None
+    downloads_scroll: f32 = 0.0
     /// The search in the shown page has the keyboard.
     finding: bool = false
+    strip: Strip = Strip {}
+    controls: Option<Controls> = .None
     notice: str = ""
     notice_gone: Option<u64> = .None
     home: Home = Home {}
@@ -22,6 +27,14 @@ struct Chrome {
     /// The section of the settings page that shows, and how far it has scrolled.
     section: skin.Section = .General
     settings_scroll: f32 = 0.0
+    search: SettingSearch = SettingSearch {}
+    /// The profile whose answered sites are in sight.
+    sites_of: Option<ProfileId> = .None
+    sites_open: Vec<str> = []
+    /// The answer whose choices are open.
+    answer_at: Option<AnswerAt> = .None
+    /// The site that comes into sight once the engine has named it.
+    site_wanted: Option<str> = .None
     /// The tab the list was last scrolled to.
     scrolled_to: Option<TabId> = .None
     drag: Option<Drag> = .None
@@ -39,6 +52,7 @@ struct Chrome {
     placed: Option<PageFrame> = .None
     covers: Vec<PageFrame> = []
     veins: Veins = Veins {}
+    blood: Blood = Blood {}
     full: Full = Full {}
 }
 
@@ -46,22 +60,30 @@ struct Chrome {
 /// over its page.
 fn Browser.holds_keyboard(b: Browser, s: u64) -> bool {
     let c: view Chrome = b.screens[s].chrome
-    c.has_panel() || c.finding || (c.home.editing && b.leaves_home(s))
+    c.has_panel() || c.finding || c.strip.keys || (c.home.editing && b.leaves_home(s))
 }
 
-fn Chrome.has_panel(c: Chrome) -> bool { c.bar.open || c.menu.is_some() }
+fn Chrome.has_panel(c: Chrome) -> bool { c.bar.open || c.menu.is_some() || c.controls.is_some() || c.downloads == .Some(.Asked) }
+
+/// How the downloads list came to be open.
+@derive(Copy, Eq, Show)
+enum Listed {
+    /// The person opened it, and it has the keyboard.
+    Asked
+    /// A download opened it. The page keeps the keyboard.
+    Came
+}
 
 /// What in Bloodia's own window has the keyboard.
 @derive(Copy, Eq, Show)
-enum Hold { Nowhere, Bar { n: u64 }, Menu, Find, Home { tab: TabId }, Settings { tab: TabId, section: skin.Section } }
+enum Hold { Nowhere, Bar { n: u64 }, Menu { active: Option<u64> }, Controls { clearing: bool }, Find, Strip { n: u64, ready: bool, at: skin.Reply }, Home { tab: TabId }, Settings { tab: TabId, section: skin.Section, sent: u64 } }
 
 /// What a page wanted and Bloodia refused.
 @derive(Copy, Eq, Show)
-pub enum Wish { Download, Extension, Other }
+pub enum Wish { Extension, Other }
 
 priv fn Wish.notice(w: Wish) -> str {
     match w {
-        .Download => "Bloodia can't download files yet"
         .Extension => "Bloodia can't add extensions yet"
         .Other => "Bloodia can't do this yet"
     }
@@ -83,8 +105,9 @@ fn Browser.say(mut b: Browser, window: WindowId, line: str) {
 pub fn Browser.wake_at(b: Browser) -> Option<u64> {
     let next: Option<u64> = .None
     for s in b.screens {
-        for due in [s.chrome.peek_due, s.chrome.bar_gone, s.chrome.notice_gone] { if due is .Some(at) { next = .Some(std.num.min(at, next ?? at)) } }
+        for due in [s.chrome.peek_due, s.chrome.bar_gone, s.chrome.notice_gone, s.chrome.strip.due] { if due is .Some(at) { next = .Some(std.num.min(at, next ?? at)) } }
     }
+    for due in [b.extensions_due(), b.buttons_due()] { if due is .Some(at) { next = .Some(std.num.min(at, next ?? at)) } }
     next
 }
 
@@ -95,7 +118,11 @@ fn Browser.turn_back(mut b: Browser, by: u64) {
         s.chrome.bar_pressed = earlier(s.chrome.bar_pressed, by)
         s.chrome.bar_gone = earlier(s.chrome.bar_gone, by)
         s.chrome.notice_gone = earlier(s.chrome.notice_gone, by)
+        s.chrome.strip.due = earlier(s.chrome.strip.due, by)
     }
+    for s in mut b.ext.shelves { s.due = earlier(s.due, by) }
+    for s in mut b.ext.rows { s.due = earlier(s.due, by) }
+    b.turn_question_back(by)
 }
 
 priv fn earlier(due: Option<u64>, by: u64) -> Option<u64> { if due is .Some(at) { .Some(at - std.num.min(at, by)) } else { .None } }
@@ -105,8 +132,11 @@ fn Browser.time_passed(mut b: Browser) {
     for s in mut b.screens {
         if s.chrome.peek_due is .Some(at) { if now >= at { s.chrome.peek_due = .None; s.chrome.peek = !s.chrome.side_shown } }
         if s.chrome.bar_gone is .Some(at) { if now >= at { s.chrome.bar_gone = .None; s.chrome.bar = Bar {} } }
+        if s.chrome.strip.due is .Some(at) { if now >= at { s.chrome.strip.due = .None } }
         if s.chrome.notice_gone is .Some(at) { if now >= at { s.chrome.notice_gone = .None; s.chrome.notice = "" } }
     }
+    b.ask_late_extensions()
+    b.ask_late_buttons()
 }
 
 /// The pointer came to the window's edge, or left it or the sidebar that is out.
@@ -117,7 +147,7 @@ fn Browser.at_edge(mut b: Browser, s: u64, on: bool) {
         return
     }
     b.screens[s].chrome.peek_due = .None
-    if b.screens[s].chrome.menu.is_some() { b.screens[s].chrome.peek_over = true } else { b.screens[s].chrome.peek = false }
+    if b.screens[s].chrome.menu.is_some() || b.screens[s].chrome.controls.is_some() { b.screens[s].chrome.peek_over = true } else { b.screens[s].chrome.peek = false }
 }
 
 fn Browser.show_side(mut b: Browser, s: u64, shown: bool) {
@@ -131,7 +161,11 @@ fn Browser.close_panels(mut b: Browser, s: u64) {
     // A shortcut can take the slider away while the pointer still holds it.
     b.save_settings()
     b.close_menu(s)
+    b.close_controls(s)
     b.close_bar(s)
+    b.close_downloads(s)
+    b.close_popup(b.screens[s].id)
+    b.drop_question(b.screens[s].id)
     b.screens[s].chrome.home.editing = false
     b.screens[s].chrome.drag = .None
 }
@@ -171,10 +205,21 @@ fn Browser.arrange(mut b: Browser) {
         b.settle(window)
         b.greet(s)
         b.keep_scroll(s)
+        b.keep_setting_search(s)
+        b.watch_sites(s)
+        b.find_wanted_site(s)
         b.keep_settings_scroll(s)
+        b.learn_downloads_folder(s)
+        b.put_strip(s)
         let v = b.view(window)
         b.bleed(s, v)
-        let frame = boxed(b.page_room(s))
+        b.pour(s, v)
+        let (w, h) = (b.screens[s].width, b.screens[s].height)
+        if v.downloads is .Some(d) { b.screens[s].chrome.downloads_scroll = std.num.clamp(d.scroll, 0.0, skin.downloads_room(v.frame, w, h, SIDEBAR, d)) }
+        let room = b.page_room(s)
+        // A pair's pages have places of their own.
+        if b.screens[s].shown is .Some(page) && b.screens[s].beside.is_none() { room = b.below_strip(s, page, room) }
+        let frame = boxed(room)
         if b.screens[s].chrome.placed != .Some(frame) {
             b.screens[s].chrome.placed = .Some(frame)
             b.out.push(.PlacePage { window, frame })

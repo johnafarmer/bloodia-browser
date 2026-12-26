@@ -19,18 +19,6 @@ its own window, drawn by Blood's `ui`, with real web pages in it. Checked on Dec
 
 `tools/run` builds and starts Bloodia on each.
 
-## How fast it is
-
-Middle values, measured in the same throwaway computers. Memory is for the same five pages in both browsers.
-
-| | Linux, X11 | Linux, Wayland | macOS |
-|---|---|---|---|
-| Start to first window | 0.79 s | 0.80 s | 1.34 s |
-| Switch tabs | 57 ms | 34 ms | 45 ms |
-| Open the command bar | 73 ms | 91 ms | 37 ms |
-| Memory, Bloodia | 479 MiB | Not measured | 433 MB |
-| Memory, Ardia 0.2.53 | 696 MiB | Not measured | 550 MB |
-
 ## Known faults
 
 - **X11:** if the whole browser stands still for more than 660 ms right after a key press, X repeats that key by itself. X does
@@ -89,10 +77,16 @@ The patches against v0.0.22, in `patches/blood-ui/`, applied in this order. Each
 | 0020, macOS | 276 / 9 | Wet drops and spreading films |
 | 0021, every system | 71 / 0 | How long ago a movement began, for one worked out from its age |
 | 0022, Linux | 14 / 3 | The whole screen for a window, and whether it has it |
+| 0022, every system | 205 / 5 | A pool of blood with a body over it, as one shape |
+| 0023, Linux | 289 / 39 | Drawing that pool |
+| 0024, macOS | 229 / 30 | Drawing that pool |
 | 0025, Linux | 50 / 33 | Two pages side by side, and which of them was pressed |
 | 0026, every system | 10 / 1 | A key or a pointer step that draws no frame of what moves by itself |
 | 0027, Linux | 25 / 3 | The newest frame in place of one that still waits for the screen, and a rest after a slow one |
 | 0028, macOS | 31 / 3 | Keys and clicks at once while something moves, by keeping the screen's timer off the main thread |
+| 0029, every system | 28 / 0 | Whether the window can draw the pool yet |
+| 0030, X11 | 32 / 0 | How far the desktop moved the window |
+| 0031, every system | 22 / 12 | A press that leaves the keyboard where it is |
 
 ## What Blood's `ui` lacks, and what it costs
 
@@ -107,8 +101,7 @@ These affect Bloodia's own controls, not the web page. Sizes are estimates from 
 
 ## What Bloodia refuses for now
 
-Downloads and extension installs. On macOS also permissions such as camera and location. On Linux the engine asks for those
-in its own box.
+Extension installs. On macOS also links that open another app.
 
 ## Not tested
 

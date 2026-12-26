@@ -4,14 +4,7 @@ namespace store.prepare
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() != 1 { return 2 }
-    try {
-        store.refuse_all_downloads(args[0])?
-        store.let_all_ask(args[0])?
-        0
-    } catch {
-        std.sys.IoError { path, .. } => {
-            std.sys.Stdio.eprintln("bloodia: can not write $path, so the profiles there are not ready")
-            1
-        }
-    }
+    // The engine opens such a profile all the same, and could not save anything in it either.
+    for path in store.ready_profiles(args[0]) { std.sys.Stdio.eprintln("bloodia: can not write $path, so its profile stays as an earlier Bloodia left it") }
+    0
 }

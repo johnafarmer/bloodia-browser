@@ -104,7 +104,9 @@ test "untouched, no drop raises more than a ring, however long it goes on" (seed
 }
 
 test "a hard shake throws the pool about thirty high, and it is calm within three seconds" (seed: u64) {
+    // Half the runs have the battery saved.
     let b = Bench.of_seed(seed)
+    b.pool.spare(seed / 4 % 2 == 1)
     // As fast as a hand can, and as far as it can.
     let fast = b.shake(3.0, 3.0, 137.0)
     let calm = b.calm_after()
@@ -113,19 +115,17 @@ test "a hard shake throws the pool about thirty high, and it is calm within thre
     assert calm <= 3.0 && b.calm_after() <= 3.0
 }
 
-test "a pointer that rests or trembles in the pool does not stir it" {
-    for rate in 0u64..4u64 {
-        for shaky in [0.0f32, 3.0f32] {
-            let b = Bench.new(50, rate)
-            let top: f32 = 0.0
-            let t: f32 = 0.0
-            while t < 8.0 {
-                b.pool.pointer(720.0 + std.f32.sin(t * 50.0) * shaky, 915.0 + std.f32.cos(t * 41.0) * shaky)
-                t += b.tick()
-                top = std.num.max(top, top_of_pool(b.pool))
-            }
-            assert top <= 3.0
+test "a pointer that rests or trembles in the pool does not stir it" (seed: u64) {
+    for shaky in [0.0f32, 3.0f32] {
+        let b = Bench.of_seed(seed)
+        let y = 960.0 - b.pool.water.depth * 0.5
+        let (top, t) = (0.0f32, 0.0f32)
+        while t < 5.0 {
+            b.pool.pointer(720.0 + std.f32.sin(t * 50.0) * shaky, y + std.f32.cos(t * 41.0) * shaky)
+            t += b.tick()
+            top = std.num.max(top, top_of_pool(b.pool))
         }
+        assert top <= 3.0
     }
 }
 

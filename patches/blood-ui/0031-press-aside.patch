@@ -1,0 +1,98 @@
+diff --git i/pkg/ui/step.blood w/pkg/ui/step.blood
+index c61b3b4..8b3f5a1 100644
+--- i/pkg/ui/step.blood
++++ w/pkg/ui/step.blood
+@@ -2572,7 +2572,7 @@ fn route_input_after_prefix<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<
+     }
+ }
+ 
+-priv fn accept_input_down<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, grip: InputGrip, x: f32, y: f32, move reply: Option<Msg>) -> Pump<Msg> {
++priv fn accept_input_down<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, grip: InputGrip, x: f32, y: f32, aside: bool, move reply: Option<Msg>) -> Pump<Msg> {
+     w.input_stashed = .None
+     w.eph.input_grip = .Some(grip)
+     let new_tgt = InputTarget { owner: grip.owner, window: grip.window, epoch: grip.epoch }
+@@ -2590,14 +2590,16 @@ priv fn accept_input_down<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, grip: I
+     let prev_drag = w.eph.drag
+     w.eph.drag = .None
+     let rel = w.eph.press_to(ui.Id.none())
+-    ui.clear_pending_focus(mut w)
+-    let gid = ui.Id { bits: grip.owner.key }
+-    let foc = ui.focus_button(mut w.eph, gid)
+-    w.eph.focus_owner = .Some(grip.owner)
+-    let was_ptr = w.eph.pointer_focus
+-    w.eph.pointer_focus = true
+-    let fm = ui.engine.place_field_focus(mut w, gid)
+-    d.need = d.need.join(ui.paint_if(rel || foc || !was_ptr || fm))
++    if aside { d.need = d.need.join(ui.paint_if(rel)) } else {
++        ui.clear_pending_focus(mut w)
++        let gid = ui.Id { bits: grip.owner.key }
++        let foc = ui.focus_button(mut w.eph, gid)
++        w.eph.focus_owner = .Some(grip.owner)
++        let was_ptr = w.eph.pointer_focus
++        w.eph.pointer_focus = true
++        let fm = ui.engine.place_field_focus(mut w, gid)
++        d.need = d.need.join(ui.paint_if(rel || foc || !was_ptr || fm))
++    }
+     let prev_x = w.eph.pointer_x
+     let prev_y = w.eph.pointer_y
+     w.eph.pointer_x = x
+@@ -3111,7 +3113,8 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
+                     d.prev_input_focused_rect = ui.Rect.zero()
+                 }
+             }
+-            let handled = reply_kind == INPUT_REPLY_SEND || reply_kind == INPUT_REPLY_TAKE
++            let aside = reply_kind == INPUT_REPLY_ASIDE
++            let handled = aside || reply_kind == INPUT_REPLY_SEND || reply_kind == INPUT_REPLY_TAKE
+             match role {
+                 .None | .CancelOldDown | .CancelCaptured | .NotifyOnly => {
+                     if reply is .Some(msg) {
+@@ -3129,7 +3132,7 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
+                 }
+                 .DownLeft { grip, x, y } => {
+                     if handled {
+-                        let p = accept_input_down(mut d, mut w, grip, x, y, move reply)
++                        let p = accept_input_down(mut d, mut w, grip, x, y, aside, move reply)
+                         if !(p is .Done) { return p }
+                     } else {
+                         let st = std.mem.replace(mut w.input_stashed, .None)
+@@ -3148,7 +3151,7 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
+                 .DownOther { grip, x, y } => {
+                     w.input_stashed = .None
+                     if handled {
+-                        let p = accept_input_down(mut d, mut w, grip, x, y, move reply)
++                        let p = accept_input_down(mut d, mut w, grip, x, y, aside, move reply)
+                         if !(p is .Done) { return p }
+                     } else {
+                         w.eph.pointer_x = x
+diff --git i/pkg/ui/view.blood w/pkg/ui/view.blood
+index 78b5e4e..8576ffd 100644
+--- i/pkg/ui/view.blood
++++ w/pkg/ui/view.blood
+@@ -1656,6 +1656,8 @@ pub enum Button {
+ pub enum Reply<Msg> {
+     /// Consume the event and dispatch `Msg`.
+     Send(Msg)
++    /// Like `Send`, but a press leaves the keyboard where it is.
++    SendAside(Msg)
+     /// Consume the event without dispatching a message.
+     Take
+     /// Leave the event for normal routing (shortcuts, focus, clicks, drags, or scrolling).
+@@ -1741,6 +1743,10 @@ pub fn View.on_input<Msg>(mut v: ui.View<Msg>, send: |move ui.InputEvent| -> ui.
+                     v.reply = .Some(move msg)
+                     v.input_reply = ui.engine.INPUT_REPLY_SEND
+                 }
++                .SendAside(msg) => {
++                    v.reply = .Some(move msg)
++                    v.input_reply = ui.engine.INPUT_REPLY_ASIDE
++                }
+                 .Take => { v.input_reply = ui.engine.INPUT_REPLY_TAKE }
+                 .Pass => { v.input_reply = ui.engine.INPUT_REPLY_PASS }
+             }
+@@ -1806,6 +1812,7 @@ pub struct DragRequest {
+ pub const INPUT_REPLY_NONE: u8 = 0u8
+ pub const INPUT_REPLY_SEND: u8 = 1u8
+ pub const INPUT_REPLY_TAKE: u8 = 2u8
++pub const INPUT_REPLY_ASIDE: u8 = 4u8
+ pub const INPUT_REPLY_PASS: u8 = 3u8
+ 
+ pub struct InputRequest {

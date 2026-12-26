@@ -5,7 +5,7 @@ namespace app
 pub fn Browser.view(b: Browser, window: WindowId) -> skin.WindowView {
     let v = skin.WindowView {
         frame: b.frame, tints_page: b.tints_page, light: b.is_light(), body: .Bare, title: "Bloodia", side: SIDEBAR
-        sidebar: b.sidebar(window), blood: b.settings.amount(BLOOD).to_u8()
+        sidebar: b.sidebar(window), blood: b.settings.amount(BLOOD).to_u8(), backdrop: b.settings.choice(NEW_TAB), dim: b.settings.amount(DIM).to_u8(), picture: b.picture
     }
     let .Some(s) = b.screen(window) else { return v }
     let c: view Chrome = b.screens[s].chrome
@@ -17,12 +17,16 @@ pub fn Browser.view(b: Browser, window: WindowId) -> skin.WindowView {
     v.notice = c.notice.clone()
     v.keys = b.keys_now(s)
     v.flow = c.veins.flow.clone()
+    v.pool = b.screens[s].pool()
     if c.bar.open || c.bar.closing { v.command = .Some(b.bar_view(window, b.screens[s])) }
     if c.menu is .Some(m) { v.menu = b.menu_view(window, m) }
+    v.downloads = b.downloads_view(b.screens[s])
+    v.controls = b.controls_view(s)
     let .Some(id) = b.model.selected(window) else { return v }
     let .Some(t) = b.model.tab(id) else { return v }
     if b.pair_view(window, b.screens[s]) is .Some(pair) {
         v.body = .Pair(pair)
+        v.strip = b.strip_view(s)
         v.find = b.find_view(window)
         v.title = if b.model.tab(b.shown_tab(window) ?? id) is .Some(on) { on.label() } else { t.label() }
         return v
@@ -35,6 +39,7 @@ pub fn Browser.view(b: Browser, window: WindowId) -> skin.WindowView {
     if b.screens[s].shown.is_some() {
         v.body = .Page
         v.find = b.find_view(window)
+        v.strip = b.strip_view(s)
         if b.shown_tab(window) is .Some(on) { if b.model.tab(on) is .Some(x) { v.title = x.label() } }
         return v
     }
@@ -51,11 +56,13 @@ fn Browser.sidebar(b: Browser, window: WindowId) -> skin.SidebarView {
     let (.Some(list), .Some(s)) = (b.model.shown_list(window), b.screen(window)) else { return side }
     let c: view Chrome = b.screens[s].chrome
     if b.model.profile(list.profile) is .Some(p) { side.profile = p.name.clone() }
+    side.downloads = .Some(b.downloads_button(b.screens[s]))
     side.scroll = c.scroll
     if b.shown_tab(window) is .Some(on) { if b.model.tab(on) is .Some(t) {
         side.header = skin.HeaderView { back: t.can_go_back, forward: t.can_go_forward, loading: t.loading }
         side.host = host_of(t.url)
         side.safety = b.safety(t)
+        side.controls = c.controls.is_some()
     } } else if b.on_settings(s).is_some() {
         side.host = SETTINGS.clone()
         side.safety = .Settings

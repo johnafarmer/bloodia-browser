@@ -4,6 +4,8 @@ namespace skin.gallery
 /// Six tabs, with `on` picked. Tab 7 is the one that is opened, or the new tab page while it is `blank`.
 priv fn window_of_six(sites: [ui.ImageId], on: u64, seven: Option<skin.Load>, blank: bool) -> skin.WindowView {
     let win = if blank { new_tab(sites, .Mac, false) } else { main_window(sites, .Mac, false) }
+    // It has the steps, where the blood of a load runs too.
+    win.backdrop = .Cathedral
     let titles = ["Trains to Wivenhoe", "Walk: Wivenhoe to Colchester", "Night concert, live", "Frankenstein, chapter 5", "CSS subgrid, MDN", "Birds of the Colne estuary"]
     let icons = [CLOCK, PIN, HEADPHONES, BOOK, CODE, BIRD]
     win.sidebar.rows = [.Group(skin.GroupRow { id: 100, title: "Reading" })]

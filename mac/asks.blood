@@ -1,0 +1,24 @@
+/// What pages ask, between the bridge and `app`.
+namespace mac
+
+/// A question, as `asks.m` writes it. `None` when it does not read as one, and then the engine keeps the page waiting
+/// without giving it anything.
+priv fn asked(page: app.PageId, text: str) -> Option<app.Event> {
+    let at = std.json.Cursor.new(text)
+    try {
+        let id = at.field("id")?.as_str()?
+        let origin = at.field("origin")?.as_str()?
+        let things = at.opt_field("things")?
+        let want: app.Want = if things is .Some(list) { .Permission { things: list.decode<Vec<str>>()? } }
+        else { .OpenApp { scheme: at.field("scheme")?.as_str()?, app: at.field("app")?.as_str()?, keeps: at.bool_or("keeps", false)? } }
+        .Some(.Asked { ask: app.Ask { id, page, origin, want } })
+    } catch { std.json.Bad { .. } => .None }
+}
+
+fn answer(ask: app.Ask, verdict: app.Verdict, remember: bool) needs { Mac } {
+    let id = std.bytes.of_str(ask.id)
+    match ask.want {
+        .Permission { .. } => Mac.answer_permission(id.view_of(), match verdict { .Allow => 1, .Refuse => 2, .Dismiss => 0 }, remember)
+        .OpenApp { .. } => Mac.answer_link(id.view_of(), verdict == .Allow, remember)
+    }
+}

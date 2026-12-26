@@ -15,16 +15,27 @@ test "an offer without a known opener says so" {
     assert event_of(Notice { kind: 10, page: 7, value: 4, flags: 1 }, "") is .Some(.PageOffered { opener: .Some(_), adopt: "4", background: true, .. })
 }
 
+test "a page that no page opened names its window and its profile" {
+    let came = event_of(Notice { kind: 39, window: 2, value: 5, flags: 1 }, "Profile p000000000000000a\nhttps://a.test/")
+    assert came is .Some(.PageArrived { window: .Some(window), profile, adopt: "5", url: "https://a.test/", background: true }) && window.n == 2 && profile.n == 10
+    assert event_of(Notice { kind: 39, value: 6 }, "Default\n") is .Some(.PageArrived { window: .None, profile, url: "", background: false, .. }) && profile == app.DEFAULT_PROFILE
+    assert event_of(Notice { kind: 39, window: 2, value: 7 }, "Profile 1\nhttps://a.test/") is .Some(.PageOffered { opener: .None, adopt: "7", .. })
+}
+
 test "a notice nobody knows is left alone" { assert event_of(Notice { kind: 99 }, "x") is .None }
 
 test "a refusal names the page when it is known" {
-    assert event_of(Notice { kind: 18, page: 7, value: 1 }, "") is .Some(.Refused { page: .Some(_), wish: .Extension })
-    assert event_of(Notice { kind: 18, value: 0 }, "") is .Some(.Refused { page: .None, wish: .Download })
+    assert event_of(Notice { kind: 18, page: 7, value: 0 }, "") is .Some(.Refused { page: .Some(_), wish: .Extension })
+    assert event_of(Notice { kind: 18, value: 1 }, "") is .Some(.Refused { page: .None, wish: .Other })
 }
 
 test "the system's look comes as two bits" {
     assert event_of(Notice { kind: 19, flags: 1 }, "") is .Some(.SystemLook { light: true, less_motion: false })
     assert event_of(Notice { kind: 19, flags: 2 }, "") is .Some(.SystemLook { light: false, less_motion: true })
+}
+
+test "low power mode comes and goes" {
+    for on in [true, false] { assert event_of(Notice { kind: 29, flags: if on { 1 } else { 0 } }, "") is .Some(.PowerSaved { on: now }) && now == on }
 }
 
 test "a page and a window that fill the screen are told apart" {
@@ -43,7 +54,7 @@ test "a picked file comes with its path, and a picker called off with none" {
 }
 
 test "how a page came is one of the engine's words, and any other is not known" {
-    for (flags, link) in [(1u32, app.Link.Secure), (2, .Mixed), (3, .Open), (4, .BadCertificate), (0, .Unknown), (9, .Unknown)] {
-        assert event_of(Notice { kind: 34, page: 7, flags }, "https://a.test/") is .Some(.PageChanged { change: .Linked { link: l, url }, .. }) && l == link && url == "https://a.test/"
+    for (flags, link) in [(1u32, app.Link.Secure { issuer: "Test CA" }), (2, .Mixed), (3, .Open), (4, .BadCertificate), (0, .Unknown), (9, .Unknown)] {
+        assert event_of(Notice { kind: 34, page: 7, flags }, "https://a.test/\nTest CA") is .Some(.PageChanged { change: .Linked { link: l, url }, .. }) && l == link && url == "https://a.test/"
     }
 }

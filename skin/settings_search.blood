@@ -1,0 +1,125 @@
+/// The field "Find a setting", and what stands around the settings it finds. The settings themselves are drawn by the same
+/// functions as in their section.
+namespace skin
+
+const FIELD_TEXT: f32 = 14.5
+/// The line at the field's foot, from its top.
+const FIELD_FOOT: f32 = 33.0
+
+/// `at` ends at the foot. `page` is how far Page Up and Page Down go.
+fn search_field(mut v: ui.View<Act>, s: SettingSearch, at: ui.Rect, page: f32, look: Look) {
+    let p = look.p
+    let empty = s.field.value.is_empty()
+    let over = v.hover_within(v.scope_id().child("find").child("in"))
+    // The button at its end reaches a little past the line.
+    place(mut v, "find", ui.Rect.new(at.x, at.y, at.w + 6.0, FIELD_FOOT + 2.0), ui.StyleId.none()) { mut v =>
+        let ground = Look { p: Palette { overlay: p.page, ..p }, ..look }
+        let ink = Ink { size: 13.5, color: p.second, under: p.page, under_end: p.page }
+        if empty { let _ = words_before(mut v, "keys", s.keys, at.w, FIELD_FOOT, ink) }
+        let room = ui.Rect.new(0.0, 0.0, if empty { at.w } else { at.w - 26.0 }, FIELD_FOOT)
+        place(mut v, "typed", room, ui.StyleId.none()) { mut v => typed_setting(mut v, s, room.w, page, ground) }
+        if !empty { icon_button(mut v, "clear", "Clear", icons.CLOSE, ui.Rect.new(at.w - 20.0, 4.0, 26.0, 26.0), 14.0, true, ground, .ClearSettingSearch) }
+        if s.typing { fill(mut v, "foot", ui.Rect.new(0.0, FIELD_FOOT, at.w, 2.0), p.bright) }
+        else { fill(mut v, "foot", ui.Rect.new(0.0, FIELD_FOOT, at.w, 1.0), if over { p.second } else { p.frame }) }
+    }
+}
+
+priv fn typed_setting(mut v: ui.View<Act>, s: SettingSearch, w: f32, page: f32, look: Look) {
+    let air = (FIELD_FOOT - FIELD_TEXT * 1.25) / 2.0
+    let style = field_style(mut v, FIELD_TEXT, ui.Insets { left: 0.0, top: air, right: 0.0, bottom: air }, s.field.value.is_empty(), look)
+    let spec = ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: FIELD_FOOT }, style }
+    v.text_field("field", "Find a setting", s.field, spec) { move change => .EditSettingSearch { edit: Edit { change: move change } } }
+    v.on_input() { move e => search_key(e, page) }
+    if look.focused && s.typing { chosen(mut v, s.field, FIELD_TEXT, ui.Rect.new(0.0, air, w, FIELD_TEXT * 1.25), 0.0, look) }
+}
+
+/// A key held down does its work once: the repeats must not go on to whatever has the keyboard next.
+fn search_key(e: ui.InputEvent, page: f32) -> ui.Reply<Act> {
+    match e.kind {
+        .Focus => .Send(.EnterSettingSearch { on: true })
+        .Blur => .Send(.EnterSettingSearch { on: false })
+        .Key { key: .Enter | .Down | .Escape, repeat: true } => .Take
+        .Key { key: .Enter | .Down, .. } => .Send(.ToFirstFound)
+        .Key { key: .Escape, .. } => .Send(.ClearSettingSearch)
+        .Key { key: .Up, .. } => .Send(.ScrollSettings { by: -LINE_STEP })
+        .Key { key: .PageUp, .. } => .Send(.ScrollSettings { by: -page })
+        .Key { key: .PageDown, .. } => .Send(.ScrollSettings { by: page })
+        _ => turned(e)
+    }
+}
+
+/// What was found, in the column `c`. Each section has a heading that leads to it.
+fn found_settings(mut v: ui.View<Act>, s: SettingsView, r: SettingResults, at: SettingsShape, win: WindowView, look: Look) {
+    let c = at.column
+    if s.groups.is_empty() {
+        paragraph(mut v, "advice", "Try another word, or pick a section from the list.", ui.Rect.new(c.x, c.y + 92.0, c.w, 44.0), 16.0, look.p.text)
+        return
+    }
+    for i in 0..s.groups.len() {
+        let g: view SettingGroup = s.groups[i]
+        if r.heads(i) is .Some(section) { found_heading(mut v, section, c.x, at.groups[i].top + 30.0, c.w, at.stacked && i == 0, r.typed, look) }
+        let under = at.groups[i].at.y
+        if !(g.body is .Options { .. }) && !(g.body is .Open { .. }) {
+            let y = under - g.named()
+            let name = ui.Rect.new(c.x, y, c.w, 22.0)
+            say(mut v, "name-$i", g.title, name, 16.0, look.p.bright)
+            mark_line(mut v, "name-$i", g.title, name, 16.0, r.typed, look)
+            if !g.note.is_empty() {
+                let note = ui.Rect.new(c.x, y + 24.0, c.w, 20.0)
+                paragraph(mut v, "name-note-$i", g.note, note, 14.0, look.p.second)
+                mark_lines(mut v, "name-note-$i", g.note, note, 14.0, r.typed, look)
+            }
+        }
+        group_body(mut v, g, at.groups[i], i, false, win, look)
+    }
+}
+
+/// How high the name of a choice is, over its options and with its note.
+fn SettingGroup.named(g: SettingGroup) -> f32 {
+    match g.body {
+        .Options { .. } | .Open { .. } => 0.0
+        _ => if g.note.is_empty() { 32.0 } else { 32.0 + NOTED }
+    }
+}
+
+priv fn found_heading(mut v: ui.View<Act>, section: Section, x: f32, y: f32, room: f32, top: bool, typed: Vec<str>, look: Look) {
+    let p = look.p
+    let sign = section.sign()
+    let key = "found-${sign.key}"
+    let name = std.num.min(v.measure_text(sign.name, ui.Font.sized(18.0, FACE)).ceil(), room - 45.0)
+    let over = v.hover_within(v.scope_id().child(key).child("in"))
+    // The ring stands on the control's edge, 2 outside its words.
+    let at = ui.Rect.new(x - 2.0, y - 2.0, name + 49.0, 29.0)
+    place(mut v, key, at, ui.StyleId.none()) { mut v =>
+        press(mut v, "Show in ${sign.name}", at.w, at.h, look, false, .OpenFound { section })
+        stays_in_sight(mut v, at)
+        if top { goes_up(mut v) }
+        ring(mut v, at.w, at.h)
+        icon(mut v, "icon", sign.icon, ui.Rect.new(2.0, 7.5, 15.0, 15.0), p.icon)
+        let line = ui.Rect.new(27.0, 2.0, name + 1.0, 25.0)
+        say(mut v, "name", sign.name, line, 18.0, p.bright)
+        mark_line(mut v, "name", sign.name, line, 18.0, typed, look)
+        icon(mut v, "go", icons.FORWARD, ui.Rect.new(27.0 + name + 6.0, 8.5, 14.0, 14.0), if over { p.bright } else { p.second })
+    }
+}
+
+/// The way to a section none of whose settings was found.
+fn open_section(mut v: ui.View<Act>, section: Section, at: ui.Rect, look: Look) {
+    let p = look.p
+    let sign = section.sign()
+    let key = "open-${sign.key}"
+    let over = v.hover_within(v.scope_id().child(key).child("in"))
+    let under = if over { p.pressed } else { p.raised }
+    place(mut v, key, at, v.style(ui.Style { bg: .Some(under), border_w: 1.0, border: .Some(p.edge) })) { mut v =>
+        press(mut v, "Open ${sign.name}", at.w, at.h, look, false, .OpenFound { section })
+        stays_in_sight(mut v, at)
+        ring(mut v, at.w, at.h)
+        words(mut v, "name", "Open ${sign.name}", ui.Rect.new(17.0, 0.0, at.w - 66.0, at.h), Ink { size: 16.0, color: if over { p.bright } else { p.text }, under, under_end: under })
+        icon(mut v, "go", icons.FORWARD, ui.Rect.new(at.w - 33.0, (at.h - 16.0) / 2.0, 16.0, 16.0), p.second)
+    }
+}
+
+/// Measures the field's text, so that a click lands between the right letters.
+pub fn measure_setting_field(mut f: ui.TextField, sh: ui.Window) needs { ui.WindowHost } {
+    f.layout(sh.host_handle(), ui.FieldFont { size: FIELD_TEXT, face: FACE }, ENDLESS)
+}

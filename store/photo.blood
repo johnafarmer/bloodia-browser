@@ -15,11 +15,15 @@ priv const MOST_CHUNKS: u64 = 16384
 fn read_photo(bytes: [u8]) -> image.Image fails { image.Error } {
     let head = check(bytes, [.Jpeg, .Png, .Webp, .Gif], MOST_SIDE)?
     if head.format != .Jpeg { return shrink(image.decode(bytes, caps())?)? }
-    // A JPEG can be decoded at a part of its size, in eighths, which spares most of the memory of a large one.
-    let long = std.num.max(head.w, head.h)
+    turn(shrink(decode_jpeg(bytes, std.num.max(head.w, head.h), PICTURE_SIDE)?)?, orientation(bytes))
+}
+
+/// A JPEG can be decoded at a part of its size, in eighths, which spares most of the memory of a large one. `side` is one of
+/// its sides, and stays at least `least` long if it was.
+fn decode_jpeg(bytes: [u8], side: u32, least: u32) -> image.Image fails { image.Error } {
     let scale: u32 = 8
-    while scale > 1 && long * (scale / 2) / 8 >= PICTURE_SIDE { scale = scale / 2 }
-    turn(shrink(image.jpeg_decode_with(bytes, caps(), image.JpegOptions { scale })?)?, orientation(bytes))
+    while scale > 1 && side * (scale / 2) / 8 >= least { scale = scale / 2 }
+    image.jpeg_decode_with(bytes, caps(), image.JpegOptions { scale })?
 }
 
 fn check(bytes: [u8], kinds: Vec<image.Format>, side: u32) -> image.Header fails { image.Error } {

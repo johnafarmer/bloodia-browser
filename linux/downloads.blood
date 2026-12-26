@@ -1,0 +1,53 @@
+/// Downloads in the engine, and downloaded files on the desktop.
+namespace linux
+
+/// Called before the profile is used: it may ask, before the engine opens it. `tools/run` has seen to the profiles that
+/// were there. The engine reports a profile's downloads only after it was asked for them once.
+fn open_profile(handle: u64, profile: app.ProfileId) needs { Live } {
+    let known = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        if a.profiles.contains(profile) { return true }
+        a.profiles.push(profile)
+        false
+    }
+    if known { return }
+    let name = profile.engine_name()
+    let ready = std.hot.with_box<App, bool>(handle) { a =>
+        let .Some(s) = a.store else { return true }
+        if name.is_empty() { return true }
+        try { s.ready_profile(name)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    if !ready { std.sys.Stdio.eprintln("bloodia: could not get the profile $name ready") }
+    service(handle, "ac_downloads_list", name, "{}", .Downloads { profile })
+}
+
+fn command_download(handle: u64, profile: app.ProfileId, key: str, command: app.DownloadCommand) needs { Live } {
+    service(handle, "ac_downloads_command", profile.engine_name(), "{\"id\":${quoted(key)},\"command\":\"${command.word()}\"}", .Nothing)
+}
+
+/// Whether the file is where the download was put. Says so when it is not.
+fn finds_file(handle: u64, id: app.DownloadId, path: str) -> bool needs { Live } {
+    let found = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !found { handle_events(handle, [app.Event.FileMissing { id }]) }
+    found
+}
+
+/// Opens the file, or shows it in its folder.
+fn hand_over(path: str, show: bool) needs { Desktop } {
+    provide { std.mem.Arena } {
+        let at = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return }
+        if show { Desktop.show_file(at) } else { Desktop.open_file(at) }
+    }
+}
+
+/// `text` is the engine's answer to `ac_downloads_settings`.
+fn open_folder(text: str) needs { Desktop, std.sys.Stdio } {
+    try { hand_over(std.json.Cursor.new(text).field("folder")?.as_str()?, false) } catch { std.json.Bad { .. } => std.sys.Stdio.eprintln("bloodia: the engine did not name the downloads folder") }
+}
+
+/// The settings page may ask for a profile that has opened no page yet.
+fn ask_folder(handle: u64, profile: app.ProfileId, change: Option<str>) needs { Live } {
+    open_profile(handle, profile)
+    let name = profile.engine_name()
+    if change is .Some(path) { return service(handle, "ac_downloads_set_settings", name, "{\"folder\":${quoted(path)}}", .FolderOf { profile }) }
+    service(handle, "ac_downloads_settings", name, "{}", .FolderOf { profile })
+}

@@ -1,0 +1,63 @@
+/// The new tab page over blood or a picture: the address line and the recent pages in the middle of the page's width.
+namespace skin
+
+/// The column's width in a page 1160 wide and 960 high, and how far down its line is there.
+const MIDDLE_W: f32 = 520.0
+const MIDDLE_LINE: f32 = 452.0
+/// It narrows no further than this part of it, while the page has room.
+const MIDDLE_LEAST: f32 = 0.8
+/// Recent pages stay this far above the pool at its deepest, so moving the slider never takes one away.
+const POOL_AIR: f32 = 24.0
+
+fn middle_shape(w: f32, h: f32, side: f32) -> NewTabShape {
+    let page = w - side
+    let s = std.num.min(page / 1160.0, h / 960.0)
+    let small = s < 0.8
+    let line_h: f32 = if small { 44.0 } else { 52.0 }
+    let wide = std.num.max(std.num.min(MIDDLE_W * std.num.max(s, MIDDLE_LEAST), page - 48.0), 120.0).round()
+    // The line is the last point of the box. In a very low window the box stays clear of the title bar.
+    let top = std.num.max((h * MIDDLE_LINE / 960.0).round() + 1.0 - line_h, TITLE_BAR + 4.0)
+    NewTabShape {
+        moon: ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        line: ui.Rect.new((side + (page - wide) / 2.0).round(), top, wide, line_h)
+        text: if small { 20.0 } else { 25.0 }
+        rows: top + line_h + (if small { 14.0 } else { 24.0 })
+        row_h: if small { 32.0 } else { 36.0 }
+        row_text: if small { 14.5 } else { 15.5 }
+        hosts: wide >= 400.0
+    }
+}
+
+/// The box of recent page `i`, or `None` when it would come too near the pool.
+fn middle_row(w: f32, h: f32, side: f32, i: u64) -> Option<ui.Rect> {
+    let shape = middle_shape(w, h, side)
+    let y = shape.rows + i.to_f32() * shape.row_h
+    if y + shape.row_h > h - pool_at_rest(h, 100) - POOL_AIR { .None } else { .Some(ui.Rect.new(shape.line.x, y, shape.line.w, shape.row_h)) }
+}
+
+fn Backdrop.shape(b: Backdrop, w: f32, h: f32, side: f32) -> NewTabShape { if b == .Cathedral { new_tab_shape(w, h, side) } else { middle_shape(w, h, side) } }
+
+fn Backdrop.row(b: Backdrop, w: f32, h: f32, side: f32, i: u64) -> Option<ui.Rect> { if b == .Cathedral { recent_row(w, h, side, i) } else { middle_row(w, h, side, i) } }
+
+/// The boxes that hold the new tab page's text in a window `w` by `h`: the address line's first, then one for each recent
+/// page in sight. `side` is where the sidebar ends, 0 while it is hidden. Empty on any other page.
+pub fn new_tab_words(win: WindowView, w: f32, h: f32, side: f32) -> Vec<ui.Rect> {
+    let .NewTab(page) = win.body else { return [] }
+    let list = [win.backdrop.shape(w, h, side).line]
+    for i in 0..page.recent.len() { if win.backdrop.row(w, h, side, i) is .Some(at) { list.push(at) } else { break } }
+    list
+}
+
+/// What the new tab page in a window `w` by `h` leaves for the blood. Over a web page it is where that would be.
+pub fn pool_place(win: WindowView, w: f32, h: f32) -> PoolPlace {
+    let side = win.page_side()
+    let words = new_tab_words(win, w, h, side)
+    let line = if words.is_empty() { win.backdrop.shape(w, h, side).line } else { words[0] }
+    let foot = if words.is_empty() { line.bottom() } else { words[words.len() - 1].bottom() }
+    let top = top_of(win.frame)
+    PoolPlace {
+        w, h
+        body: ui.Rect.new(side, top, std.num.max(w - side, 0.0), std.num.max(line.y - 10.0 - top, 0.0))
+        text: ui.Rect.new(line.x, line.y, line.w, foot - line.y)
+    }
+}

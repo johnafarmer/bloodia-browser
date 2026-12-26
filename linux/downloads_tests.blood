@@ -1,0 +1,79 @@
+namespace linux
+
+test "a command names the download as JSON in its own profile" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let work = app.ProfileId { n: 255 }
+        engine.fake.Fake.clear()
+        for command in [app.DownloadCommand.Pause, .Resume, .Keep, .Remove] { carry_out(handle, .CommandDownload { profile: work, key: "k\"1", command }) }
+        let lines = (engine.fake.Fake.log().to_str()?).lines()
+        assert lines == ["ac_downloads_command {\"id\":\"k\\\"1\",\"command\":\"$word\"} p00000000000000ff" for word in ["pause", "resume", "keep", "remove"]]
+        close_app(handle)
+    } }
+}
+
+test "a file that is not there is told, and nothing is started for it" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let dir = std.r#test.TempDir.with_prefix("bloodia-files")?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/a b.txt"
+        let id = app.DownloadId { n: 1 }
+        assert !finds_file(handle, id, path)
+        carry_out(handle, .OpenFile { id, path: path.clone() })
+        std.sys.write_text(path, "x")?
+        assert finds_file(handle, id, path)
+        close_app(handle)
+    } }
+}
+
+test "news of a download in another profile reaches that profile's list" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        engine.fake.Fake.emit(c"engine", c"{\"topic\":\"downloads.changed\",\"payload\":{\"profile\":\"p00000000000000ff\",\"download\":{\"id\":\"d1\",\"state\":\"downloading\"}}}")
+        engine.fake.Fake.emit(c"engine", c"{\"topic\":\"downloads.changed\",\"payload\":{\"profile\":\"\",\"download\":{\"id\":\"d2\",\"state\":\"downloading\"}}}")
+        let _ = engine.fake.Fake.turn()
+        assert std.hot.with_box<App, Vec<u64>>(handle) { a => [d.profile.n for d in a.browser.downloads] }.contains(255)
+        assert std.hot.with_box<App, u64>(handle) { a => a.browser.downloads.len() } == 2
+        close_app(handle)
+    } }
+}
+
+test "a page opened on a file says so with its first news, and one that is still coming does not" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        for (news, stays) in [
+            ("{\"committedUrl\":\"\",\"documentCount\":1,\"isLoading\":false,\"url\":\"https://1.test/a.zip\"}", 1u64)
+            ("{\"committedUrl\":\"\",\"documentCount\":1,\"isLoading\":true,\"url\":\"https://1.test/slow\"}", 2)
+            ("{\"committedUrl\":\"\",\"documentCount\":1,\"isLoading\":false,\"url\":\"\"}", 2)
+        ] {
+            let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+            let offer = "{\"adopt\":\"offer:3\",\"url\":\"\",\"foreground\":true,\"opener\":\"${key_at(handle, 0)}\"}"
+            provide { std.mem.Arena } { engine.fake.Fake.emit(c"tab.opened", std.ffi.CStr.from_str(offer)?) }
+            let _ = engine.fake.Fake.turn()
+            assert rows(handle) == 2
+            emit_tab(key_at(handle, 1), "navigation", news)
+            assert rows(handle) == stays
+            close_app(handle)
+        }
+    } }
+}
+
+test "the folder for downloads is asked and changed in its own profile, and the engine's answer is told" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let work = app.ProfileId { n: 255 }
+        engine.fake.Fake.clear()
+        carry_out(handle, .AskDownloadsFolder { profile: work, change: .None })
+        carry_out(handle, .AskDownloadsFolder { profile: work, change: .Some("/d/a \"b\"") })
+        assert (engine.fake.Fake.log().to_str()?).lines() == [
+            "ac_downloads_list {} p00000000000000ff"
+            "ac_downloads_settings {} p00000000000000ff"
+            "ac_downloads_set_settings {\"folder\":\"/d/a \\\"b\\\"\"} p00000000000000ff"
+        ]
+        answered(Request { handle, asked: .FolderOf { profile: work } }, "{\"folder\":\"/d/new\",\"managed\":false}")
+        assert std.hot.with_box<App, bool>(handle) { a => a.browser.downloads_folder(work) is .Some(f) && f.path == "/d/new" }
+        answered(Request { handle, asked: .FolderOf { profile: work } }, "{\"error\":\"downloads are set by policy\"}")
+        assert std.hot.with_box<App, bool>(handle) { a => a.browser.downloads_folder(work) is .Some(f) && f.path == "/d/new" }
+        close_app(handle)
+    } }
+}

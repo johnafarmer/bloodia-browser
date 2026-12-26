@@ -144,7 +144,7 @@ test "a page on its way puts neither its host, its lock nor its title over the p
     let _ = b.act_on(.CloseCommand)
     let _ = b.on(.PageOpened { page: two })
     assert b.shows("bank.test", "Bank")
-    let _ = b.on(.PageChanged { page: two, change: .Linked { link: .Secure, url: "https://bank.test/" } })
+    let _ = b.on(.PageChanged { page: two, change: .Linked { link: .Secure { issuer: "" }, url: "https://bank.test/" } })
     assert b.view(b.window(0)).sidebar.safety == .Secure
 }
 

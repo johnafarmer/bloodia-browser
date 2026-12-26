@@ -1,0 +1,56 @@
+/// The small pictures of the backdrops.
+namespace skin
+
+priv struct Shown { pub kind: Backdrop, pub art: Art, pub blood: u8 }
+
+priv fn paint_card(c: Shown, mut v: ui.View<Act>) {
+    v.stack("window", ui.Box { h: .Fill }) { mut v => backdrop_card(mut v, "card", c.kind, ui.Rect.new(0.0, 0.0, 227.0, 146.0), 0.0, c.art, c.blood, DIM) }
+}
+
+priv fn drawn(kind: Backdrop, art: Art) -> ui.Scene<Act> {
+    let w = ui.Scene.open<Act>(256, 400.0, 300.0)
+    let _ = w.step_with(Shown { kind, art, blood: 50 }, mut ui.FakeShell {}, ui.OutlineText {}, paint_card)
+    w
+}
+
+priv fn holds(w: ui.Scene<Act>, key: str) -> bool { w.rect_of(ui.key("window").child("card").child("in").child(key)).is_some() }
+
+test "each card shows its own backdrop, and a picture that is not there leaves an empty frame" {
+    let .Some(slot) = ui.ExternalSlot.new(1) else { assert false; return }
+    let id = ui.ImageId.external(slot)
+    let art = Art { dark: id, pool_ready: true, picture: id, picture_size: ui.Size { w: 300.0, h: 200.0 } }
+    for (kind, own) in [(Backdrop.Blood, "blood"), (Backdrop.Cathedral, "dark"), (Backdrop.Picture, "own")] {
+        let w = drawn(kind, art)
+        for key in ["blood", "dark", "own", "frame"] { assert holds(w, key) == (key == own) }
+        assert !w.wants_frame_now()
+    }
+    assert holds(drawn(.Picture, Art {}), "frame") && !holds(drawn(.Cathedral, Art {}), "dark")
+}
+
+test "the card's blood hangs clear of its pool and its edges, and is there at 0 too" {
+    let look = Look { p: palette(0.0), art: Art {}, light: 0.0, focused: true, w: 227.0, h: 146.0, side: 0.0, backdrop: .Blood, pool: 1.0 }
+    for (w, h) in [(229.0f32, 148.0f32), (227.0, 146.0), (141.0, 90.0)] {
+        for blood in [0u8, 1, 50, 100] {
+            let p = card_blood(w, h, blood, look)
+            assert p.level > h * 0.6 && p.level < h
+            for b in p.balls { if b.r > 0.0 { assert b.x > b.r && b.x < w - b.r && b.y > b.r * 0.9 && b.y + b.r < p.level } }
+        }
+        assert card_blood(w, h, 0, look).level == card_blood(w, h, BLOOD, look).level
+    }
+}
+
+test "the Cathedral's card is filled with its crop" {
+    for (w, h) in [(229.0f32, 148.0f32), (227.0, 146.0), (141.0, 90.0), (300.0, 100.0)] {
+        let at = abbey_crop(w, h)
+        assert at.x <= 0.0 && at.y <= 0.0 && at.right() >= w && at.bottom() >= h
+    }
+}
+
+test "the blood on a theme card hangs over the address line and clear of the pool, in a picture of any width" {
+    for w in [SMALL_W, 229.0] {
+        let p = small_blood(w, 0.0)
+        assert p.level > SMALL_H * 0.8 && p.level < SMALL_H
+        // The card draws the line 78 above the picture's foot.
+        for i in 0..CARD_BODY { assert p.balls[i].x > w - 131.0 && p.balls[i].x < w - 43.0 && p.balls[i].y + p.balls[i].r < SMALL_H - 78.0 }
+    }
+}

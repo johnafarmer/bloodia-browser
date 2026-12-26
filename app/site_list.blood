@@ -1,0 +1,323 @@
+/// The sites a person has answered, on the settings page: what each may do, as the engine says, and taking it back. The engine
+/// leaves out one kind of answer: that a site may use its cookies inside another one. It can not take that back either.
+///
+/// The engine is asked when the list comes into sight, when its window gets the keyboard back, and after each change.
+/// Nothing here says what a change did before the engine has. A site and a kind go by the engine's names for them, never by
+/// their place in the list, and all of it belongs to one profile.
+namespace app
+
+struct SiteList {
+    profile: ProfileId
+    told: SitesTold = .Waiting
+    /// Sites whose answers are still to be read, the next one last.
+    unread: Vec<str> = []
+    /// The site the engine has been asked about.
+    reading: Option<str> = .None
+}
+
+enum SitesTold {
+    /// The engine has not said yet.
+    Waiting
+    /// What it said does not read as an answer.
+    Unreadable
+    Sites { of: Vec<AnsweredSite> }
+}
+
+@derive(Eq, Show)
+struct AnsweredSite {
+    origin: str
+    answers: SavedAnswers = .Waiting
+}
+
+@derive(Eq, Show)
+enum SavedAnswers { Waiting, Unreadable, These { of: Vec<SavedAnswer> } }
+
+/// `setting` is `None` for a word Bloodia does not know, which must never pass for one it does.
+@derive(Eq, Show)
+struct SavedAnswer { kind: str, setting: Option<SiteSetting> }
+
+/// The answer whose choices are open.
+@derive(Eq, Show)
+struct AnswerAt { profile: ProfileId, origin: str, kind: str }
+
+/// The kinds beside `SITE_KINDS` that the engine keeps answers of, in its words, and what a person calls them. These can
+/// only be taken back here. One that is not named here stands under the engine's word.
+priv const MORE_KINDS: [(str, str); 17] = [
+    ("clipboard", "What you copied"), ("automaticDownloads", "More than one download"), ("midi", "Music devices"), ("fileSystem", "Files"), ("windowManagement", "Screens and windows")
+    ("localFonts", "List of fonts"), ("idleDetection", "Times you are away"), ("storageAccess", "Cookies on other sites"), ("cameraPanTiltZoom", "Turning the camera")
+    ("keyboardLock", "All keys"), ("pointerLock", "Pointer"), ("sensors", "Motion sensors"), ("cookies", "Cookies"), ("javascript", "JavaScript"), ("images", "Images"), ("autoplay", "Autoplay")
+    ("autoPictureInPicture", "Picture in picture by itself")
+]
+
+priv fn kind_name(kind: str) -> str {
+    if site_kind_of(kind) is .Some(k) { return k.name.clone() }
+    for (word, name) in MORE_KINDS { if word == kind { return name.clone() } }
+    skin.one_line(kind)
+}
+
+/// One kind in the engine's reply.
+@derive(std.Json)
+priv struct ToldAnswer { value: str, isDefault: bool }
+
+/// The answers in a reply to `SiteCall.Read` that were saved for the site, those of `SITE_KINDS` first. Any other kind and any
+/// other word is kept too: an answer that is not shown could not be taken back.
+fn read_saved(reply: str) -> Vec<SavedAnswer> fails { std.json.Bad } {
+    let known: Vec<SavedAnswer> = []
+    let more: Vec<SavedAnswer> = []
+    let all = std.json.Cursor.new(reply).field("settings")?.decode<Map<str, ToldAnswer>>()?
+    let kinds = all.keys()
+    kinds.sort()
+    for kind in kinds {
+        let .Some(told) = all.get_cloned(kind) else { continue }
+        if told.isDefault { continue }
+        let setting: Option<SiteSetting> = match told.value { "allow" => .Some(.Allow), "block" => .Some(.Block), "ask" => .Some(.Ask), _ => .None }
+        let one = SavedAnswer { kind: kind.clone(), setting }
+        if site_kind_of(kind).is_some() { known.push(move one) } else { more.push(move one) }
+    }
+    let saved: Vec<SavedAnswer> = []
+    for kind in SITE_KINDS { if known.find_index({ a => a.kind == kind }) is .Some(i) { saved.push(known[i].clone()) } }
+    saved.append_move(move more)
+    saved
+}
+
+/// Whether window `s` shows the list, and for which profile.
+fn Browser.lists_sites(b: Browser, s: u64) -> Option<ProfileId> {
+    let c: view Chrome = b.screens[s].chrome
+    if b.on_settings(s).is_none() || c.section != .Privacy || c.search.finds() { return .None }
+    b.profile_in(b.screens[s].id)
+}
+
+/// Asks the engine once each time the list comes into sight, or its window gets the keyboard back, and forgets what nobody
+/// looks at any more.
+fn Browser.watch_sites(mut b: Browser, s: u64) {
+    if !b.site_lists.is_empty() {
+        let seen: Vec<ProfileId> = []
+        for i in 0..b.screens.len() { if b.lists_sites(i) is .Some(p) { seen.push(p) } }
+        b.site_lists.retain { l => seen.contains(l.profile) }
+    }
+    let now: Option<ProfileId> = if b.screens[s].chrome.active { b.lists_sites(s) } else { .None }
+    if now == b.screens[s].chrome.sites_of { return }
+    b.screens[s].chrome.sites_of = now
+    if now is .Some(profile) { b.list_sites(profile) }
+}
+
+priv fn Browser.list_sites(mut b: Browser, profile: ProfileId) {
+    if b.site_lists.find_index({ l => l.profile == profile }).is_none() { b.site_lists.push(SiteList { profile }) }
+    b.out.push(.CallSites { profile, call: .List })
+}
+
+/// Hears every reply about sites, whoever asked.
+fn Browser.site_list_replied(mut b: Browser, profile: ProfileId, call: SiteCall, reply: str) {
+    let .Some(i) = b.site_lists.find_index { l => l.profile == profile } else { return }
+    match call {
+        .List => {
+            b.site_lists[i].reading = .None
+            b.site_lists[i].unread = []
+            let named: Option<Vec<str>> = try { .Some(read_sites(reply)?) } catch { std.json.Bad { .. } => .None }
+            let .Some(origins) = named else { b.site_lists[i].told = .Unreadable; return }
+            let was: Vec<AnsweredSite> = if b.site_lists[i].told is .Sites { of } { of.clone() } else { [] }
+            let sites: Vec<AnsweredSite> = []
+            for origin in origins {
+                // The engine names a site as Bloodia does. Anything else could not be asked about either.
+                if origin.is_empty() || origin_of(origin) != origin || sites.any({ x => x.origin == origin }) { continue }
+                sites.push(if was.find_index({ x => x.origin == origin }) is .Some(at) { was[at].clone() } else { AnsweredSite { origin: origin.clone() } })
+            }
+            for k in 0..sites.len() { b.site_lists[i].unread.push(sites[sites.len() - 1 - k].origin.clone()) }
+            b.site_lists[i].told = .Sites { of: sites }
+            b.read_next_site(i)
+        }
+        .Read { origin } => {
+            let answers: SavedAnswers = try { .These { of: read_saved(reply)? } } catch { std.json.Bad { .. } => .Unreadable }
+            if b.site_lists[i].told is .Sites { of } {
+                let sites = of.clone()
+                if sites.find_index({ x => x.origin == origin }) is .Some(at) { sites[at].answers = move answers }
+                b.site_lists[i].told = .Sites { of: sites }
+            }
+            if b.site_lists[i].reading == .Some(origin.clone()) { b.read_next_site(i) }
+        }
+        .Answer { .. } | .Forget { .. } => {
+            if !site_call_worked(reply) && b.focus is .Some(window) { b.say(window, "Could not change what this site may do") }
+            b.list_sites(profile)
+        }
+        .Clear { .. } => {}
+    }
+}
+
+/// One site at a time: a long list must not hold up anything else.
+priv fn Browser.read_next_site(mut b: Browser, i: u64) {
+    b.site_lists[i].reading = .None
+    let n = b.site_lists[i].unread.len()
+    if n == 0 { return }
+    let .Some(origin) = b.site_lists[i].unread.try_remove(n - 1) else { return }
+    b.site_lists[i].reading = .Some(origin.clone())
+    b.out.push(.CallSites { profile: b.site_lists[i].profile, call: .Read { origin } })
+}
+
+priv fn Browser.answered(b: Browser, profile: ProfileId, origin: str) -> Option<AnsweredSite> {
+    let i = b.site_lists.find_index({ l => l.profile == profile })?
+    let .Sites { of } = b.site_lists[i].told else { return .None }
+    of.get_cloned(of.find_index({ x => x.origin == origin })?)
+}
+
+/// The saved answer at this place, as long as the engine says there is one.
+priv fn Browser.saved_at(b: Browser, at: AnswerAt) -> Option<SavedAnswer> {
+    let .These { of } = b.answered(at.profile, at.origin)?.answers else { return .None }
+    of.get_cloned(of.find_index({ a => a.kind == at.kind })?)
+}
+
+fn Browser.unfold_site(mut b: Browser, s: u64, origin: str) {
+    if b.screens[s].chrome.sites_open.find_index({ o => o == origin }) is .Some(i) { let _ = b.screens[s].chrome.sites_open.try_remove(i) }
+    else { b.screens[s].chrome.sites_open.push(origin.clone()) }
+}
+
+/// Opens the choices for one answer, the first of the two presses that any change takes.
+fn Browser.ask_answer(mut b: Browser, s: u64, origin: str, kind: str) {
+    let .Some(profile) = b.lists_sites(s) else { return }
+    let at = AnswerAt { profile, origin: origin.clone(), kind: kind.clone() }
+    if b.saved_at(at).is_none() { return }
+    let .Some((x, y)) = b.settings_shape(s).answer_spot(b.settings_view(s), origin, kind) else { return }
+    b.screens[s].chrome.answer_at = .Some(move at)
+    b.screens[s].chrome.search.send(.Answer { origin: origin.clone(), kind: kind.clone() })
+    b.open_menu(s, .Answer, x, y)
+}
+
+/// What a choice does. Its number in the menu.
+priv const TAKE_BACK: u64 = 0
+priv const ALLOW: u64 = 1
+priv const BLOCK: u64 = 2
+
+/// The choices for the open answer. `None` once that is gone, or no longer of the profile on screen, or when its row has
+/// moved: beside another site's row the choices would seem to be that one's.
+fn Browser.saved_items(b: Browser, window: WindowId, m: OpenMenu) -> Option<Vec<skin.MenuItem>> {
+    let s = b.screen(window)?
+    let at = b.screens[s].chrome.answer_at?
+    if b.lists_sites(s) != .Some(at.profile) || b.settings_shape(s).answer_spot(b.settings_view(s), at.origin, at.kind) != .Some((m.x, m.y)) { return .None }
+    let now = b.saved_at(at)?.setting
+    let .Some(kind) = site_kind_of(at.kind) else {
+        let items: Vec<skin.MenuItem> = []
+        if now is .Some(x) && x != .Ask { items.push(.Entry { id: if x == .Allow { ALLOW } else { BLOCK }, label: x.says(at.kind), keys: "", enabled: true, checked: true }) }
+        items.push(.Entry { id: TAKE_BACK, label: "Take back", keys: "", enabled: true, checked: false })
+        return .Some(items)
+    }
+    let items: Vec<skin.MenuItem> = [
+        .Entry { id: ALLOW, label: SiteSetting.Allow.says(at.kind), keys: "", enabled: true, checked: now == .Some(.Allow) }
+        .Entry { id: BLOCK, label: SiteSetting.Block.says(at.kind), keys: "", enabled: true, checked: now == .Some(.Block) }
+    ]
+    if kind.usual == .Ask { items.push(.Entry { id: TAKE_BACK, label: "Ask again", keys: "", enabled: true, checked: false }) }
+    .Some(items)
+}
+
+/// Does what was picked, if the answer is still there and of the profile on screen. What a site gets anyway is not saved, but
+/// taken back.
+fn Browser.pick_saved(mut b: Browser, s: u64, id: u64) {
+    let .Some(at) = std.mem.take(mut b.screens[s].chrome.answer_at) else { return }
+    if b.lists_sites(s) != .Some(at.profile) { return }
+    let .Some(saved) = b.saved_at(at) else { return }
+    let picked: SiteSetting = match id { ALLOW => .Allow, BLOCK => .Block, TAKE_BACK => .Ask, _ => return }
+    let setting: Option<SiteSetting> = if site_kind_of(at.kind) is .Some(kind) { if picked == kind.usual || id == TAKE_BACK { .None } else { .Some(picked) } } else {
+        // Nothing here gives a site more of a kind that Bloodia only lists.
+        if id != TAKE_BACK { return }
+        .None
+    }
+    if setting.is_some() && setting == saved.setting { return }
+    b.out.push(.CallSites { profile: at.profile, call: .Answer { origin: at.origin.clone(), kind: at.kind.clone(), setting } })
+}
+
+/// Takes back every answer of a site that is in the list.
+fn Browser.take_back(mut b: Browser, s: u64, origin: str) {
+    let .Some(profile) = b.lists_sites(s) else { return }
+    if b.answered(profile, origin).is_none() { return }
+    b.out.push(.CallSites { profile, call: .Forget { origin: origin.clone() } })
+}
+
+/// Opens the list from site controls, with the site they are about unfolded.
+fn Browser.open_site_list(mut b: Browser, s: u64) {
+    let origin = if b.site is .Some(book) && b.screens[s].chrome.controls.is_some() { book.origin.clone() } else { return }
+    let window = b.screens[s].id
+    b.close_panels(s)
+    b.open_settings(window)
+    let .Some(at) = b.screen(window) else { return }
+    b.drop_setting_search(at)
+    b.show_section(at, .Privacy)
+    b.screens[at].chrome.sites_open = [origin.clone()]
+    b.screens[at].chrome.site_wanted = .Some(origin)
+}
+
+/// The site that was asked for comes into sight, with the keyboard on it, once the engine has named it.
+fn Browser.find_wanted_site(mut b: Browser, s: u64) {
+    let .Some(origin) = b.screens[s].chrome.site_wanted.clone() else { return }
+    let .Some(profile) = b.lists_sites(s) else { b.screens[s].chrome.site_wanted = .None; return }
+    let .Some(site) = b.answered(profile, origin) else { return }
+    if site.answers is .Waiting { return }
+    b.screens[s].chrome.site_wanted = .None
+    if b.settings_shape(s).site_spot(b.settings_view(s), origin) is .Some(at) {
+        b.show_setting(s, at.y, at.bottom())
+        b.screens[s].chrome.search.send(.Site { origin: origin.clone() })
+    }
+}
+
+fn Browser.site_list_view(b: Browser, s: u64, profile: ProfileId) -> skin.SettingGroup {
+    let blank: skin.NoSites = .Waiting
+    let of: Vec<skin.SiteEntry> = []
+    if b.site_lists.find_index({ l => l.profile == profile }) is .Some(i) {
+        match b.site_lists[i].told {
+            .Waiting => {}
+            .Unreadable => blank = .Unreadable
+            .Sites { of: sites } => {
+                blank = if b.site_lists[i].reading.is_some() { .Waiting } else { .None }
+                for x in sites { if b.site_entry(s, x) is .Some(e) { of.push(move e) } }
+            }
+        }
+    }
+    skin.SettingGroup { title: "Sites you have answered", note: "Take an answer back and the site has to ask again. Permission to use cookies inside another site is not listed here.", body: .Sites { of, blank } }
+}
+
+/// `None` for a site that has no answer after all.
+priv fn Browser.site_entry(b: Browser, s: u64, x: AnsweredSite) -> Option<skin.SiteEntry> {
+    let answers: Vec<skin.SiteAnswerRow> = []
+    let sum = ""
+    match x.answers {
+        .Waiting => {}
+        .Unreadable => sum = "Not known"
+        .These { of } => {
+            if of.is_empty() { return .None }
+            for a in of {
+                let sign: Option<skin.SiteSign> = if site_kind_of(a.kind) is .Some(k) { .Some(k.sign) } else { .None }
+                answers.push(skin.SiteAnswerRow { kind: a.kind.clone(), name: kind_name(a.kind), says: if a.setting is .Some(now) { now.says(a.kind) } else { "Not known" }, sign })
+            }
+            sum = sum_of(of)
+        }
+    }
+    let open = b.screens[s].chrome.sites_open.contains(x.origin)
+    // Two sites can differ in this alone.
+    let host = if x.origin.starts_with("https://") { host_of(x.origin) } else { "${host_of(x.origin)} (not secure)" }
+    .Some(skin.SiteEntry { origin: x.origin.clone(), host, icon: b.icon_of_site(s, x.origin), sum, open, answers })
+}
+
+/// "Location allowed" for one, "2 allowed, 1 blocked" for more.
+priv fn sum_of(of: Vec<SavedAnswer>) -> str {
+    if of.len() == 1 { return "${kind_name(of[0].kind)} ${if of[0].setting is .Some(x) { if x == .Ask { "asks" } else { std.text.lower(x.says(of[0].kind)) } } else { "not known" }}" }
+    let (allowed, blocked) = (0u64, 0u64)
+    for a in of { if a.setting == .Some(.Allow) { allowed += 1 } else if a.setting == .Some(.Block) { blocked += 1 } }
+    let parts: Vec<str> = []
+    for (n, says) in [(allowed, "allowed"), (blocked, "blocked"), (of.len() - allowed - blocked, "other")] { if n > 0 { parts.push("$n $says") } }
+    std.text.join(parts, ", ")
+}
+
+/// The icon of a tab at that site, if one is open here.
+priv fn Browser.icon_of_site(b: Browser, s: u64, origin: str) -> ui.ImageId {
+    if b.model.shown_list(b.screens[s].id) is .Some(list) {
+        for t in list.tabs { if !t.icon.is_empty() && origin_of(t.url) == origin { return b.screens[s].picture(t.icon) ?? ui.ImageId.none() } }
+    }
+    ui.ImageId.none()
+}
+
+/// The control of a site in the list, or of one of its answers. Without that answer it is the site's, and without the site none.
+fn Browser.site_control(b: Browser, s: u64, origin: str, kind: str) -> Option<ui.Id> {
+    for g in b.settings_view(s).groups {
+        let .Sites { of, .. } = g.body else { continue }
+        let i = of.find_index({ x => x.origin == origin })?
+        return .Some(if of[i].open && of[i].answers.any({ a => a.kind == kind }) { skin.answer_control(origin, kind) } else { skin.site_control(origin) })
+    }
+    .None
+}

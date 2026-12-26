@@ -1,0 +1,94 @@
+diff --git i/pkg/ui/host/abi.blood w/pkg/ui/host/abi.blood
+index ca39b25..6fae4a5 100644
+--- i/pkg/ui/host/abi.blood
++++ w/pkg/ui/host/abi.blood
+@@ -589,6 +589,9 @@ pub extern service NativeWindowHost {
+     /// Bits: 1 the desktop put its own title bar on the window anyway, 2 the window or a child of it is in use, 4 it is
+     /// maximized, 8 it fills the whole screen. Read it after each poll.
+     fn frame_state(host: u64) -> u64 = "blood_ui_frame_state"
++    /// Writes how far the window went since the last call, right and down in points, and returns `1` if it did. Only X11
++    /// tells a program that: `0` on Wayland. Read it after each poll.
++    fn window_moved(host: u64, mut by: [f32]) -> u64 = "blood_ui_window_moved"
+     /// If the press that has just come in turns into a drag, the desktop moves the window with the pointer.
+     fn move_window(host: u64) = "blood_ui_move_window"
+     fn minimize_window(host: u64) = "blood_ui_minimize_window"
+diff --git i/pkg/ui/linux/frame_linux.c w/pkg/ui/linux/frame_linux.c
+index a21ac03..19f1b2b 100644
+--- i/pkg/ui/linux/frame_linux.c
++++ w/pkg/ui/linux/frame_linux.c
+@@ -163,6 +163,18 @@ uint64_t blood_ui_frame_state(uint64_t host) {
+     return (s->desktop_frame ? 1u : 0u) | (s->active ? 2u : 0u) | (s->maximized ? 4u : 0u) | (s->fullscreen ? 8u : 0u);
+ }
+ 
++uint64_t blood_ui_window_moved(uint64_t host, float *by, uint64_t cap) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || cap < 2) return 0;
++    int32_t dx = s->x11_at[0] - s->x11_was[0], dy = s->x11_at[1] - s->x11_was[1];
++    if (!dx && !dy) return 0;
++    s->x11_was[0] = s->x11_at[0];
++    s->x11_was[1] = s->x11_at[1];
++    by[0] = (float)dx / effective_scale(s);
++    by[1] = (float)dy / effective_scale(s);
++    return 1;
++}
++
+ // Only a press that turns into a drag moves the window. A window manager told to move it for a click that is over by then
+ // would never hear the release.
+ void blood_ui_move_window(uint64_t host) {
+diff --git i/pkg/ui/linux/shell_linux.c w/pkg/ui/linux/shell_linux.c
+index 08ed426..d3dc046 100644
+--- i/pkg/ui/linux/shell_linux.c
++++ w/pkg/ui/linux/shell_linux.c
+@@ -2870,6 +2870,7 @@ uint64_t blood_ui_resume_keyboard(uint64_t host, uint64_t give) { (void)host; (v
+ void blood_ui_replace_child(uint64_t host, int32_t parked) { (void)host; (void)parked; }
+ void blood_ui_stage_own_frame(uint64_t on) { (void)on; }
+ uint64_t blood_ui_frame_state(uint64_t host) { (void)host; return 0u; }
++uint64_t blood_ui_window_moved(uint64_t host, float *by, uint64_t cap) { (void)host; (void)by; (void)cap; return 0u; }
+ void blood_ui_move_window(uint64_t host) { (void)host; }
+ void blood_ui_minimize_window(uint64_t host) { (void)host; }
+ void blood_ui_maximize_window(uint64_t host) { (void)host; }
+diff --git i/pkg/ui/linux/shell_linux.h w/pkg/ui/linux/shell_linux.h
+index 1080c2c..03775f5 100644
+--- i/pkg/ui/linux/shell_linux.h
++++ w/pkg/ui/linux/shell_linux.h
+@@ -221,6 +221,9 @@ typedef struct LinuxShell {
+     xcb_connection_t *xcb;
+     xcb_window_t      xwin;
+     xcb_window_t      xroot;
++    // Where the window is on the screen in pixels, and where it was when the owner last asked.
++    bool              x11_placed, x11_framed;
++    int32_t           x11_at[2], x11_was[2];
+     xcb_window_t      x11_strip[2];
+     xcb_atom_t        net_frame;
+     bool              x11_positioned;
+diff --git i/pkg/ui/linux/x11_linux.c w/pkg/ui/linux/x11_linux.c
+index 58472c9..f5d009f 100644
+--- i/pkg/ui/linux/x11_linux.c
++++ w/pkg/ui/linux/x11_linux.c
+@@ -1249,6 +1249,12 @@ drain:
+             } else if (s->wm_take_focus != XCB_ATOM_NONE && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_take_focus) {
+                 ui_linux_push(s, (HostEvent){ .kind = EV_FOCUS, .t_ns = mono_ns() });
+             }
++        } else if (type == XCB_REPARENT_NOTIFY) {
++            const xcb_reparent_notify_event_t *rn = (const xcb_reparent_notify_event_t *)ev;
++            if (rn->window == s->xwin) {
++                s->x11_framed = rn->parent != s->xroot;
++                s->x11_placed = false;
++            }
+         } else if (type == XCB_CONFIGURE_NOTIFY) {
+             const xcb_configure_notify_event_t *cn = (const xcb_configure_notify_event_t *)ev;
+             // A native child that moved may lie over the edges now.
+@@ -1258,6 +1264,13 @@ drain:
+                 continue;
+             }
+             restrip = true;
++            // The window manager's own word is in the screen's pixels. The server's counts from the frame, if there is one.
++            if (synthetic || !s->x11_framed) {
++                s->x11_at[0] = cn->x;
++                s->x11_at[1] = cn->y;
++                if (!s->x11_placed) memcpy(s->x11_was, s->x11_at, sizeof s->x11_at);
++                s->x11_placed = true;
++            }
+             uint32_t nw = 0u, nh = 0u;
+             // Keep WM_NORMAL_HINTS PMinSize advisory: ConfigureNotify carries the real X11 drawable
+             // size, so clamping up would diverge the wgpu swapchain on tiling WMs or small displays.

@@ -1,0 +1,65 @@
+/// What lies behind the new tab page, and shows at the foot of the sidebar: blood, the engraving, or the person's picture.
+namespace skin
+
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum Backdrop { Blood, Cathedral, Picture }
+
+/// How much darker the person's picture is made, in percent: where the slider starts, and the most.
+pub const DIM: u8 = 30
+pub const DIM_MOST: u8 = 80
+
+/// Draws it into the open stack, whose top left is the window's. `side` is the sidebar's edge and `area` what is in sight.
+/// `words` are the boxes with text on them, and `photo` is how they are set on a picture.
+fn backdrop(mut v: ui.View<Act>, win: WindowView, b: Bleeding, side: f32, area: ui.Rect, words: Vec<ui.Rect>, photo: Option<OnPhoto>, look: Look) {
+    match win.backdrop {
+        .Blood => if win.blood > 0 || win.pool.is_some() { backdrop_blood(mut v, win, words, area, look) }
+        .Cathedral => engraving(mut v, win, b, side, area.w, look)
+        .Picture => if look.has_picture() { own_picture(mut v, win.dim, photo, look) }
+    }
+}
+
+fn Look.has_picture(look: Look) -> bool {
+    look.backdrop == .Picture && !look.art.picture.is_none() && look.art.picture_size.w > 0.0 && look.art.picture_size.h > 0.0
+}
+
+/// How much of the picture shows by now. It fades in each time the window gets it.
+fn picture_comes(mut v: ui.View<Act>, look: Look) -> f32 { ui.clamp01(v.spring("picture-comes", if look.has_picture() { 1.0 } else { 0.0 }, COMES_IN)) }
+
+/// The foot of the sidebar over a picture: solid down to `from`, then clearing so slowly that nobody sees where it ends.
+fn dusk_over_picture(mut v: ui.View<Act>, from: f32, look: Look) {
+    let p = look.p
+    let at = ui.Rect.new(0.0, from, look.side, std.num.max(FOOT_FADE * look.h / 960.0, 1.0))
+    sketch(mut v, "dusk", at) { mut c =>
+        let step = at.h / FOOT_STEPS.to_f32()
+        for i in 0..FOOT_STEPS {
+            let (a, b) = (i.to_f32(), (i + 1).to_f32())
+            let (top, foot) = (p.chrome.with_alpha(falloff(p, a / FOOT_STEPS.to_f32())), p.chrome.with_alpha(falloff(p, b / FOOT_STEPS.to_f32())))
+            let (left, right) = (ui.canvas.Pt.new(0.0, a * step), ui.canvas.Pt.new(at.w, a * step))
+            let (low, end) = (ui.canvas.Pt.new(0.0, b * step), ui.canvas.Pt.new(at.w, b * step))
+            c.tri(left, right, low, top, top, foot, 0)
+            c.tri(right, low, end, top, foot, foot, 0)
+        }
+    }
+}
+
+const FOOT_FADE: f32 = 420.0
+priv const FOOT_STEPS: u64 = 48
+
+priv fn own_picture(mut v: ui.View<Act>, dim: u8, photo: Option<OnPhoto>, look: Look) {
+    // Each part fades by itself. Fading them as one takes another picture as large as the window.
+    picture(mut v, "own", cover_box(look.w, look.h, look.art.picture_size), look.art.picture, look.own)
+    fill(mut v, "own-dim", ui.Rect.new(0.0, 0.0, look.w, look.h), palette(0.0).chrome.with_alpha(dim_alpha(dim) * look.own))
+    if photo is .Some(x) { veil_under(mut v, OnPhoto { veil: x.veil * look.own, ..x }, look) }
+}
+
+/// A picture of that size made just big enough to fill the window. What does not fit is cut off evenly at two sides.
+fn cover_box(w: f32, h: f32, size: ui.Size) -> ui.Rect {
+    let s = std.num.max(w / size.w, h / size.h)
+    ui.Rect.new((w - size.w * s) / 2.0, (h - size.h * s) / 2.0, size.w * s, size.h * s)
+}
+
+/// It darkens in the light window too: a pale wash turns a photo grey.
+fn dim_alpha(dim: u8) -> f32 {
+    let p = palette(0.0)
+    cover_alpha(p.chrome, p.stone, std.num.min(dim, DIM_MOST).to_f32() / 100.0)
+}

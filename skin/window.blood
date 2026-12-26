@@ -1,6 +1,6 @@
 namespace skin
 
-/// The whole window. While a page shows, nothing is painted in `page_area`: the page is under it.
+/// The whole window. While a page shows, nothing is painted in `page_box`: the page is under it.
 pub fn draw(win: WindowView, art: Art, mut v: ui.View<Act>) {
     let light = ui.clamp01(v.spring("light", if win.light { 1.0 } else { 0.0 }, DUSK))
     // How much of the sidebar is beside the page, and how much is in sight. A peek moves only the second.
@@ -10,9 +10,11 @@ pub fn draw(win: WindowView, art: Art, mut v: ui.View<Act>) {
     // A hole cut in a page is there at once, so what fills it is too.
     let out: f32 = if peeks && !win.tints_page { 1.0 } else { slid }
     let over = out > beside
-    let look = Look { p: palette(light), art, light, focused: win.focused, w: v.width(), h: v.height(), side: win.side }
+    let look = Look { p: palette(light), art, light, focused: win.focused, w: v.width(), h: v.height(), side: win.side, backdrop: win.backdrop, pool: pool_comes(mut v, art.pool_ready), feels: win.body is .NewTab(_) && win.backdrop == .Blood && win.blood > 0 }
+    look.own = picture_comes(mut v, look)
     let edge = win.side * beside
-    let b = bleeding(mut v, win, !look.stone().is_none())
+    let photo: Option<OnPhoto> = if win.body is .NewTab(page) && look.has_picture() { .Some(words_on_photo(mut v, win, page, edge, look)) } else { .None }
+    let b = bleeding(mut v, win, win.backdrop == .Cathedral && !look.stone().is_none())
     v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         hot(mut v, win.keys)
         if win.filled {
@@ -22,18 +24,23 @@ pub fn draw(win: WindowView, art: Art, mut v: ui.View<Act>) {
         if win.body is .Bare { fill(mut v, "bare", page_area(win.frame, look.w, look.h, win.page_side()), look.p.page) }
         if win.body is .NewTab(_) {
             fill(mut v, "ground", ui.Rect.new(0.0, 0.0, look.w, look.h), look.p.chrome)
-            engraving(mut v, win, b, edge, look.w, look)
+            backdrop(mut v, win, b, edge, ui.Rect.new(0.0, 0.0, look.w, look.h), new_tab_words(win, look.w, look.h, edge), photo, look)
+            if look.feels { feels_pool(mut v, look) }
         }
+        if out < 1.0 && !win.is_new_tab() { ready_pool(mut v, win, look) }
         if win.body is .Pair(pair) { panes(mut v, pair, page_area(win.frame, look.w, look.h, win.page_side()), look) }
+        if win.strip is .Some(s) && win.has_pages() { strip(mut v, s, strip_and_page(win.asking_box(look.w, look.h), true).0, look) }
         if out < 1.0 { sliver(mut v, win, look) }
         if out > 0.0 && !over { drawer(mut v, win, b, out, false, look) }
-        if win.body is .NewTab(page) { new_tab(mut v, page, b, edge, look) }
+        if win.body is .NewTab(page) { new_tab(mut v, win, page, b, edge, photo, look) }
         if win.body is .Settings(s) { settings(mut v, win, s, look) }
         if out > 0.0 && over { drawer(mut v, win, b, out, true, look) }
         if win.find is .Some(f) && win.has_pages() { find(mut v, f, find_box(win.used_box(look.w, look.h)), look) }
-        if win.frame == .Linux { title_bar(mut v, win.title, !win.is_new_tab(), look) }
+        if win.frame == .Linux { title_bar(mut v, win.title, !win.is_new_tab() || look.has_picture(), look) }
         if win.command is .Some(c) { command(mut v, win, c, look) }
-        if !win.notice.is_empty() { notice(mut v, win.notice, notice_box(page_area(win.frame, look.w, look.h, win.page_side())), look) }
+        if !win.notice.is_empty() { notice(mut v, win.notice, notice_box(page_box(win, look.w, look.h)), look) }
+        if win.downloads is .Some(d) { downloads(mut v, win, d, look) }
+        if win.controls is .Some(c) { controls(mut v, win, c, look) }
         if win.menu is .Some(m) { menu(mut v, m, win.keys, look) }
     }
 }
@@ -54,9 +61,10 @@ priv fn drawer(mut v: ui.View<Act>, win: WindowView, b: Bleeding, out: f32, over
     place(mut v, "sidebar", at, clip) { mut v =>
         if solid {
             fill(mut v, "ground", ui.Rect.new(0.0, 0.0, win.side, look.h), look.p.chrome)
-            engraving(mut v, win, b, win.side, win.side, look)
+            let top = top_of(win.frame)
+            backdrop(mut v, win, b, win.side, ui.Rect.new(0.0, top, win.side, look.h - top), [], .None, look)
         }
-        sidebar(mut v, win.frame, win.sidebar, win.side_shown, b, look)
+        sidebar(mut v, win.frame, win.sidebar, win.side_shown, win.blood, b, look)
     }
     if over { v.on_input() { move e => if e.kind is .Leave { .Send(.AtEdge { on: false }) } else { .Pass } } }
     if solid { fill(mut v, "edge", ui.Rect.new(at.right(), top_of(win.frame), 1.0, look.h), look.p.edge) }
@@ -112,7 +120,8 @@ priv fn engraving(mut v: ui.View<Act>, win: WindowView, b: Bleeding, side: f32, 
     }
 }
 
-/// The Linux title bar. The engraving shows through it on the new tab page.
+/// The Linux title bar. On the new tab page what lies behind shows through it, but not a picture of the person's: that could
+/// be as bright as the title.
 priv fn title_bar(mut v: ui.View<Act>, title: str, solid: bool, look: Look) {
     let p = look.p
     if solid { fill(mut v, "bar-back", ui.Rect.new(0.0, 0.0, look.w, TITLE_BAR), p.chrome) }
@@ -138,11 +147,16 @@ priv fn title_bar(mut v: ui.View<Act>, title: str, solid: bool, look: Look) {
     icon_button(mut v, "close", "Close", icons.CLOSE, at, 15.0, true, bright, .CloseWindow)
 }
 
-/// The new tab page: the moon, the address line and the recent pages, over the engraving.
-priv fn new_tab(mut v: ui.View<Act>, page: NewTabView, b: Bleeding, edge: f32, look: Look) {
+/// The new tab page: the address line and the recent pages, and the moon over the engraving.
+priv fn new_tab(mut v: ui.View<Act>, win: WindowView, page: NewTabView, b: Bleeding, edge: f32, photo: Option<OnPhoto>, window: Look) {
+    // The words change color as the picture comes in under them.
+    let look = if photo is .Some(x) {
+        let ink = window.light + (x.ink - window.light) * window.own
+        Look { p: photo_palette(ink), light: ink, ..window }
+    } else { window }
     let p = look.p
-    let at = new_tab_shape(look.w, look.h, edge)
-    picture(mut v, "moon", at.moon, look.art.moon, 1.0)
+    let at = win.backdrop.shape(look.w, look.h, edge)
+    if win.backdrop == .Cathedral { picture(mut v, "moon", at.moon, look.art.moon, 1.0) }
     let line = at.line
     let air = (line.h - 1.0 - at.text * 1.25) / 2.0
     let field = v.style(ui.Style {
@@ -171,16 +185,34 @@ priv fn new_tab(mut v: ui.View<Act>, page: NewTabView, b: Bleeding, edge: f32, l
     diamond(mut v, "line-diamond", line.x + line.w / 2.0, line.bottom() - 0.5, 9.0, p.crimson, p.chrome)
     pour(mut v, "line-drop", b.line_drop(line.x + line.w / 2.0, line.bottom(), ui.Rect.new(line.x, line.bottom() - 1.0, line.w, look.h - line.bottom())), look)
     for i in 0..page.recent.len() {
-        let .Some(row) = recent_row(look.w, look.h, edge, i) else { break }
+        let .Some(row) = win.backdrop.row(look.w, look.h, edge, i) else { break }
         recent(mut v, page.recent[i], row, at, look)
     }
 }
+
+/// Looks at the picture behind the words. A row counts as far as its words go.
+priv fn words_on_photo(mut v: ui.View<Act>, win: WindowView, page: NewTabView, edge: f32, look: Look) -> OnPhoto {
+    let shape = win.backdrop.shape(look.w, look.h, edge)
+    let ink = Ink { size: shape.row_text, color: look.p.text, under: look.p.chrome, under_end: look.p.chrome }
+    let words = new_tab_words(win, look.w, look.h, edge)
+    for i in 1..words.len() {
+        let r = page.recent[i - 1]
+        let wide = 27.0 + words_width(mut v, r.title, ink) + (if shape.hosts { 11.0 + words_width(mut v, r.host, ink) } else { 0.0 })
+        words[i] = words[i].with_w(std.num.min(wide, words[i].w))
+    }
+    let room: Vec<ui.Rect> = [shape.line]
+    for i in 0..MOST_RECENT { if win.backdrop.row(look.w, look.h, edge, i) is .Some(at) { room.push(at) } }
+    on_photo(words, room, win.dim, look)
+}
+
+/// The page lists no more than this.
+const MOST_RECENT: u64 = 8
 
 priv fn recent(mut v: ui.View<Act>, r: Recent, at: ui.Rect, shape: NewTabShape, look: Look) {
     let p = look.p
     let id = r.id
     let key = "recent-$id"
-    let ink = Ink { size: shape.row_text, color: p.text, under: p.chrome, under_end: p.chrome }
+    let ink = Ink { size: shape.row_text, color: p.text, under: p.chrome, under_end: p.chrome, bare: look.has_picture() }
     let title = words_width(mut v, r.title, ink)
     let wide = std.num.min(title, at.w - 27.0)
     let all = at.w - 27.0

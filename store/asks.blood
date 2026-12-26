@@ -6,7 +6,7 @@
 /// the mark in the same file: both go in one write, and the engine keeps what it does not know.
 namespace store
 
-priv const MARK: str = "bloodia_asks"
+const MARK: str = "bloodia_asks"
 
 /// The engine's names for what a page has to ask for.
 priv const ASKED: [str; 23] = [
@@ -23,18 +23,6 @@ priv fn is_asked(kind: str) -> bool {
 
 /// The engine's number for a block.
 priv const BLOCK: i64 = 2
-
-/// In every profile there is, and in the default one before it is made. Call it before the engine starts.
-pub fn let_all_ask(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let_ask(root, "")?
-    for entry in std.sys.Fs.list(engine_folder(root))? {
-        if entry.name.starts_with("Profile ") { let_ask(root, entry.name["Profile ".len()..entry.name.len()])? }
-    }
-}
-
-/// In the profile the engine calls `name`, before the engine opens it for the first time. A new profile gets the mark at
-/// once, so that the person's first answers in it stay.
-pub fn let_ask(root: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } { change_preferences(root, name, { object => without_our_blocks(object) })? }
 
 /// These preferences with the mark and without the blocks, or `None` when the mark is there. Everything else stays.
 fn without_our_blocks(object: str) -> Option<str> {

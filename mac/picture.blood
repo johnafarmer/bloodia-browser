@@ -1,9 +1,9 @@
-/// The person's own picture: read, made and kept on another thread, then uploaded to every window.
+/// The person's own picture: read, made and kept on another thread, then uploaded to every window that lacks it.
 namespace mac
 
-fn use_picture(handle: u64, file: Option<str>) needs { Live } {
+fn use_picture(handle: u64, file: Option<str>, whole: bool) needs { Live } {
     let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return tell(handle, .PictureUnsaved) }
-    let work = std.hot.box_new_shared<store.PictureWork>(store.PictureWork { root, file: file.clone() })
+    let work = std.hot.box_new_shared<store.PictureWork>(store.PictureWork { root, file: file.clone(), whole })
     std.hot.with_box_mut<App, ()>(handle) { mut a => a.work = work }
     Mac.start_work(Mac.work(), work)
 }
@@ -13,9 +13,9 @@ fn work_on(work: u64) needs { std.sys.Fs } { std.hot.with_box_mut<store.PictureW
 
 fn picture_done(handle: u64) needs { Live } {
     let .Some(done) = end_work(handle) else { return }
-    let .Some(picture) = done.picture else { return tell(handle, if done.unsaved { app.Event.PictureUnsaved } else { .PictureFailed }) }
+    if !done.worked() { return tell(handle, if done.unsaved { app.Event.PictureUnsaved } else { .PictureFailed }) }
     std.hot.with_box_mut<App, ()>(handle) { mut a =>
-        for w in mut a.windows { if done.file.is_some() || w.art.picture.is_none() { w.hang(picture, done.small) } }
+        for w in mut a.windows { if done.belongs_in(w.art) { w.hang(done) } }
     }
     tell(handle, .PictureReady)
 }
@@ -28,15 +28,42 @@ fn end_work(handle: u64) -> Option<store.PictureWork> needs { Mac } {
     .Some(std.hot.box_into_inner<store.PictureWork>(work))
 }
 
-/// Uploads the picture and its small copy in place of those the window had.
-priv fn Win.hang(mut w: Win, picture: image.Image, small: Option<image.Image>) needs { ui.WindowHost } {
-    let fresh = w.window.replace_image(w.art.picture, picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
-    if fresh.is_none() { return }
-    w.art.picture = fresh
-    w.art.picture_size = ui.Size { w: picture.w.to_f32(), h: picture.h.to_f32() }
-    let had = w.art.picture_small
-    w.art.picture_small = if small is .Some(s) { w.window.replace_image(had, s.pixels.view_of(), s.w.to_u64(), s.h.to_u64()) } else { ui.ImageId.none() }
-    // The small copy of another picture must not stay.
-    if w.art.picture_small.is_none() { w.window.release_image(had) }
+/// Takes the picture out of every window. The small copy of it stays.
+fn drop_picture(handle: u64) needs { Live } {
+    std.hot.with_box_mut<App, ()>(handle) { mut a => for w in mut a.windows { w.take_down() } }
+}
+
+priv fn Win.take_down(mut w: Win) needs { ui.WindowHost } {
+    if w.art.picture.is_none() { return }
+    w.window.release_image(w.art.picture)
+    w.art.picture = ui.ImageId.none()
+    w.scene.invalidate()
+}
+
+/// Whether a window with `art` lacks some of it.
+priv fn store.PictureWork.belongs_in(done: store.PictureWork, art: skin.Art) -> bool {
+    done.file.is_some() || art.picture_small.is_none() || (done.whole && art.picture.is_none())
+}
+
+/// Uploads what there is in place of what the window had. The small one goes first: the graphics driver gives memory back in
+/// large blocks, and one that came after the large picture would keep its block when that is gone.
+priv fn Win.hang(mut w: Win, done: store.PictureWork) needs { ui.WindowHost } {
+    if done.small is .Some(s) {
+        let fresh = w.window.replace_image(w.art.picture_small, s.pixels.view_of(), s.w.to_u64(), s.h.to_u64())
+        if fresh.is_none() { w.window.release_image(w.art.picture_small) }
+        w.art.picture_small = fresh
+        if w.art.picture.is_none() { w.art.picture_size = ui.Size { w: s.w.to_f32(), h: s.h.to_f32() } }
+    } else {
+        // The small copy of another picture must not stay.
+        w.window.release_image(w.art.picture_small)
+        w.art.picture_small = ui.ImageId.none()
+    }
+    if done.picture is .Some(p) {
+        let fresh = w.window.replace_image(w.art.picture, p.pixels.view_of(), p.w.to_u64(), p.h.to_u64())
+        if fresh.is_none() { w.window.release_image(w.art.picture) }
+        w.art.picture = fresh
+        w.art.picture_size = ui.Size { w: p.w.to_f32(), h: p.h.to_f32() }
+        w.art.picture_shades = done.shades
+    }
     w.scene.invalidate()
 }

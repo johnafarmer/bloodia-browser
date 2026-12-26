@@ -33,5 +33,5 @@ test "a slanted picture is night at the left and day at the right" {
     let both = slanted(plain(10), plain(210))
     for y in 0u64..4u64 { assert both.pixels[y * 40] == 10 && both.pixels[y * 40 + 36] == 210 }
     // The slant leans to the left on its way down.
-    assert both.pixels[5 * 4] < both.pixels[3 * 40 + 5 * 4]
+    assert both.pixels[7 * 4] < both.pixels[3 * 40 + 7 * 4]
 }

@@ -43,6 +43,7 @@ struct Live {
     /// What the engine last said of how a page came, and the origin it said it of.
     link: Link = .Unknown
     linked: str = ""
+    zoom: u16 = 100
 }
 
 fn Browser.screen(b: Browser, window: WindowId) -> Option<u64> { b.screens.find_index { s => s.id == window } }
@@ -91,7 +92,7 @@ fn Browser.carry(mut b: Browser, move ops: Vec<PageOp>) {
         b.pages.retain { p => p.window != window || p.stage == .Asked }
         if b.focus == .Some(window) { b.focus = .None }
         b.out.push(.Page { op: .CloseWindow { window } })
-        if b.model.windows.is_empty() { b.out.push(.Quit) }
+        if b.model.windows.is_empty() { b.end_app() }
     }
 }
 
@@ -125,7 +126,10 @@ priv fn Browser.close_live(mut b: Browser, page: PageId) {
     let .Some(at) = b.live(page) else { return }
     let on_screen = (b.screens.find_index { s => s.shown == .Some(page) || s.beside == .Some(page) }).is_some()
     match b.pages[at].stage {
-        .Held => { let _ = b.pages.try_remove(at) }
+        // The engine keeps a page it made itself until somebody answers for it.
+        .Held => if b.pages.try_remove(at) is .Some(held) {
+            for op in held.waits { if op is .Open { adopt, .. } && !adopt.is_empty() { b.out.push(.RefuseOffer { adopt: adopt.clone() }) } }
+        }
         // It is closed when the engine says it is there.
         .Asked => {}
         .Open => if !on_screen { b.end(page) }
@@ -133,6 +137,7 @@ priv fn Browser.close_live(mut b: Browser, page: PageId) {
 }
 
 priv fn Browser.end(mut b: Browser, page: PageId) {
+    b.drop_asks(page)
     b.pages.retain { p => p.page != page }
     b.out.push(.Page { op: .Close { page } })
 }
@@ -175,7 +180,7 @@ priv fn Browser.own_place(b: Browser, s: u64, page: PageId) -> Option<PageFrame>
     if b.screens[s].is_filled() { return .None }
     let half = b.model.tab(b.model.tab_of_page(page)?)?.split?
     let panes = skin.split_shape(b.page_room(s), half.share.to_f32() / WHOLE.to_f32())
-    .Some(boxed(if half.right { panes.right } else { panes.left }))
+    .Some(boxed(b.below_strip(s, page, if half.right { panes.right } else { panes.left })))
 }
 
 /// Tells the platform the page's own place when it changed.
@@ -199,7 +204,7 @@ pub fn Browser.page_under(b: Browser, window: WindowId, x: f32, y: f32) -> Optio
     let .Some(s) = b.screen(window) else { return .None }
     for page in [b.screens[s].shown, b.screens[s].beside] {
         if page is .Some(p) {
-            let f = b.own_place(s, p) ?? boxed(b.page_room(s))
+            let f = b.own_place(s, p) ?? boxed(b.below_strip(s, p, b.page_room(s)))
             if x >= f.x && x < f.x + f.width && y >= f.y && y < f.y + f.height { return page }
         }
     }
@@ -244,12 +249,15 @@ fn Browser.page_opened(mut b: Browser, page: PageId) {
     if b.model.spot_of_page(page) is .Some(at) { b.tell_settings(b.model.windows[at.w].lists[at.l].profile) }
     for op in waits { b.out.push(.Page { op: op.clone() }) }
     b.settle(b.pages[p].window)
+    // The page comes first.
+    if b.model.spot_of_page(page) is .Some(at) { b.meet_extensions(b.model.windows[at.w].lists[at.l].profile) }
 }
 
 /// The engine does not have the page any more, or never made it.
 fn Browser.forget_page(mut b: Browser, page: PageId) {
     let .Some(p) = b.live(page) else { return }
     let window = b.pages[p].window
+    b.drop_asks(page)
     let _ = b.pages.try_remove(p)
     for s in mut b.screens {
         if s.shown == .Some(page) { s.shown = .None; s.chrome.finding = false }

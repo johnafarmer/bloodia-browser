@@ -20,19 +20,32 @@ pub struct WindowView {
     /// The page has all of the window: nothing else shows but the notice.
     pub filled: bool = false
     pub sidebar: SidebarView
+    /// What the page on screen asks. The page goes below it, in `page_box`.
+    pub strip: Option<StripView> = .None
+    /// Site controls, open. A menu over it is one of its choices.
+    pub controls: Option<ControlsView> = .None
     pub menu: Option<MenuView> = .None
     pub command: Option<CommandView> = .None
     /// The search in the page. Give the keyboard to `find_field()` while it is `typing`.
     pub find: Option<FindView> = .None
+    /// The downloads list, while it is open.
+    pub downloads: Option<DownloadsView> = .None
     /// One line about something Bloodia did not do, like "Bloodia can't do this yet". Take it away after `NOTICE_MS`.
     pub notice: str = ""
     /// Shortcuts that work wherever the keyboard is in the window, over a menu and the command bar too. Each comes back
     /// as `Act.Key`.
     pub keys: Vec<Hot> = []
+    /// Where the blood behind the new tab page is now. With `None` it hangs still in its place.
+    pub pool: Option<PoolView> = .None
     /// How much blood the window shows: 0 is none, `BLOOD` is the usual amount, 100 is the most.
     pub blood: u8 = BLOOD
     /// What the blood follows.
     pub flow: Flow = Flow {}
+    pub backdrop: Backdrop = .Blood
+    /// How much the person's picture is dimmed, from 0 to `DIM_MOST`.
+    pub dim: u8 = DIM
+    /// The number of the person's picture, so that the window draws again for a new one. 0 is none.
+    pub picture: u64 = 0
 }
 
 /// The usual amount of blood, where the slider starts.
@@ -43,7 +56,7 @@ pub struct Hot { pub key: ui.KeyIn, pub mods: ui.Mods }
 
 @derive(Eq)
 pub enum Body {
-    /// A page is showing, so nothing is painted in `page_area`.
+    /// A page is showing, so nothing is painted in `page_box`.
     Page
     /// Two pages are showing, in the panes of `split_shape`. Nothing is painted in a pane that has its page.
     Pair(PairView)
@@ -57,9 +70,13 @@ pub enum Body {
 pub struct SidebarView {
     pub header: HeaderView = HeaderView {}
     pub profile: str
+    /// `None` draws the downloads button off.
+    pub downloads: Option<DownloadsButton> = .None
     /// The engine's committed host. Empty shows the search line.
     pub host: str
     pub safety: Safety = .Secure
+    /// Site controls are open.
+    pub controls: bool = false
     pub pins: Vec<Pin>
     pub rows: Vec<Row>
     /// The tab whose new tab page is showing. The New tab row stands for it, selected, so it is not in `rows`.
@@ -210,7 +227,7 @@ pub enum MenuItem {
     Line
 }
 
-/// The engraving and the moon, uploaded. A picture that is missing is not drawn.
+/// The window's pictures, uploaded. One that is missing is not drawn.
 @derive(Copy)
 pub struct Art {
     pub dark: ui.ImageId = ui.ImageId.none()
@@ -220,23 +237,34 @@ pub struct Art {
     /// picture is missing, the rows get its room.
     pub abbey_dark: ui.ImageId = ui.ImageId.none()
     pub abbey_light: ui.ImageId = ui.ImageId.none()
-    /// The engraving `SMALL_W` wide for the theme cards: dark, light, and dark with light at the right of a slant.
+    /// The window's blood for the theme cards, `SMALL_W` by `SMALL_H`: dark, light, and dark with light at the right of a slant.
     pub small_dark: ui.ImageId = ui.ImageId.none()
     pub small_light: ui.ImageId = ui.ImageId.none()
     pub small_both: ui.ImageId = ui.ImageId.none()
-    /// The person's own picture, and its width and height in pixels.
+    /// The person's own picture, and its size in pixels.
     pub picture: ui.ImageId = ui.ImageId.none()
     pub picture_size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    /// How dark and light it is from place to place: `shades_of` its pixels.
+    pub picture_shades: Shades = Shades {}
     /// A copy of it at most 460 wide, for the small picture in the settings. Without one that shrinks the whole picture.
     pub picture_small: ui.ImageId = ui.ImageId.none()
+    /// The veil under words on it, from `veil_pixels`.
+    pub veil_dark: ui.ImageId = ui.ImageId.none()
+    pub veil_light: ui.ImageId = ui.ImageId.none()
+    /// The window can draw the pool by now: `Window.pool_ready`. Until then the page is plain, and then the blood fades in.
+    pub pool_ready: bool = false
 }
 
-/// How wide the engraving is on a theme card.
-pub const SMALL_W: f32 = 236.0
+/// How large a theme card's picture is. The widest card there is shows less than that.
+pub const SMALL_W: f32 = 400.0
+pub const SMALL_H: f32 = 148.0
 
 /// The face slots the window's font is registered in with `Window.font`.
 pub const FACE: u8 = 16
 pub const FACE_BOLD: u8 = 17
+
+@derive(Copy, Eq, Show)
+pub enum ZoomTo { In, Out, Usual }
 
 /// What the person did. `x` and `y` are in the window.
 @derive(Eq, Show)
@@ -250,6 +278,22 @@ pub enum Act {
     /// The gear, which opens the settings page.
     OpenSettings
     EditAddress
+    /// The icon at the end of the address, which opens site controls or closes them.
+    OpenControls
+    CloseControls
+    /// Opens the choices of one row.
+    PickSite { sign: SiteSign }
+    Zoom { to: ZoomTo }
+    /// The foot asks first, and `KeepSite` is no.
+    AskToClear
+    /// "All site permissions" in site controls.
+    OpenSiteList
+    /// The list of answered sites on the settings page, by the engine's names for a site and a kind.
+    UnfoldSite { origin: str }
+    AskSiteAnswer { origin: str, kind: str }
+    TakeBackSite { origin: str }
+    ClearSite
+    KeepSite
     PickPin { id: u64 }
     PickTab { id: u64 }
     CloseTab { id: u64 }
@@ -277,6 +321,10 @@ pub enum Act {
     Go { mods: ui.Mods }
     PickRecent { id: u64 }
     PickMenu { id: u64 }
+    /// The answer to question `n` of the strip.
+    Answer { n: u64, reply: Reply }
+    /// The first key meant for the strip, which moves the keyboard to this button.
+    KeyStrip { n: u64, to: Reply }
     /// The person picked this value for a setting: a card, a row or a switch.
     PickSetting { id: str, value: str }
     /// A setting's slider was pressed or dragged to this value. `LetSettingGo` always follows.
@@ -294,6 +342,18 @@ pub enum Act {
     ShowSetting { top: f32, foot: f32 }
     /// Goes back to the list of sections, at the settings page's top.
     ToSections
+    EditSettingSearch { edit: Edit }
+    /// The keyboard came to the field for finding a setting, or left it.
+    EnterSettingSearch { on: bool }
+    /// The X in the field, or Escape there and among what was found.
+    ClearSettingSearch
+    /// Down or Enter in the field.
+    ToFirstFound
+    /// The heading of a section among what was found, or the way to one.
+    OpenFound { section: Section }
+    /// The same for the list of sections as `ScrollSettings` and `ShowSetting`, from the top of its first row.
+    ScrollSections { by: f32 }
+    ShowSection { top: f32, foot: f32 }
     /// The pointer came to the window's edge with the sidebar hidden, or left the sidebar that is out over the page.
     /// It can come more than once. Peek once the pointer has been there for `PEEK_REST_MS`.
     AtEdge { on: bool }
@@ -319,17 +379,31 @@ pub enum Act {
     FindNext
     FindPrevious
     CloseFind
+    ToggleDownloads
+    CloseDownloads
+    ClearDownloads
+    ShowDownloadsFolder
+    ScrollDownloads { by: f32 }
+    PickDownload { id: u64, act: DownloadAct }
     /// A press on the title bar, which moves the window if it turns into a drag. `LetGo` follows.
     MoveWindow
     LetGo
     Minimize
     Maximize
     CloseWindow
+    /// A press on the blood behind the new tab page, or on nothing at all there. `LetPoolGo` follows. Neither moves the
+    /// keyboard.
+    PressPool { x: f32, y: f32 }
+    LetPoolGo
     /// One of `WindowView.keys`.
     Key { hot: Hot }
     /// Nobody did anything. The app sends it to its own scene, to move the keyboard.
     Settle
 }
+
+/// What can be done with a file that came or is coming in.
+@derive(Copy, Eq, Show)
+pub enum DownloadAct { Pause, Resume, Cancel, Keep, Discard, Open, Show }
 
 /// A change to a field's text, for `TextField.apply_change`.
 pub struct Edit { pub change: ui.FieldChange }

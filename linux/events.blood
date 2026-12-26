@@ -24,27 +24,51 @@ fn engine_event(handle: u64, topic: str, json: str) needs { Live } {
                 let .Some(page) = page_of_key(at.str_or("key", "")?) else { return }
                 page_event(handle, page, at.str_or("name", "")?, at.field("data")?)?
             }
-            "tab.opened" => handle_events(handle, [offer(at)?])
+            "tab.opened" => handle_events(handle, [offer(handle, at)?])
             "bridge" => bridge_event(handle, at.str_or("event", "")?, at)?
-            "engine" => refuse_download(handle, at)?
+            "engine" => {
+                if app.download_news(json) is .Some(news) { handle_events(handle, [news]) }
+                if app.extension_news(json) is .Some(news) { handle_events(handle, [news]) }
+            }
+            "extensionCreateWindow" | "extensionUpdateWindow" | "extensionRemoveWindow" | "extensionMoveTabs" => {
+                if app.extension_window_asked(topic, json) is .Some(event) { handle_events(handle, [event]) }
+            }
             _ => {}
         }
     } catch { std.json.Bad { .. } => std.sys.Stdio.eprintln("bloodia: could not read news of $topic") }
 }
 
-priv fn offer(at: std.json.Cursor) -> app.Event fails { std.json.Bad } {
-    .PageOffered {
-        opener: page_of_key(at.opt_str("opener")? ?? ""), adopt: at.str_or("adopt", "")?, url: at.str_or("url", "")?
-        background: !at.bool_or("foreground", true)?
+priv fn offer(handle: u64, at: std.json.Cursor) -> app.Event fails { std.json.Bad } {
+    let (adopt, url, background) = (at.str_or("adopt", "")?, at.str_or("url", "")?, !at.bool_or("foreground", true)?)
+    let opener = at.opt_str("opener")? ?? ""
+    if opener.is_empty() {
+        // An extension opened it. The engine names the window it is for, and the one it was made in when it is for none.
+        let name = at.opt_str("targetWindow")? ?? at.opt_str("parent")? ?? ""
+        let profile = app.ProfileId.from_folder(at.opt_str("profile")? ?? "?")
+        if window_named(handle, name) is .Some(window) && profile is .Some(p) { return .PageArrived { window: .Some(window), profile: p, adopt, url, background } }
+    }
+    .PageOffered { opener: page_of_key(opener), adopt, url, background }
+}
+
+/// The window that the engine knows by this number.
+priv fn window_named(handle: u64, name: str) -> Option<app.WindowId> {
+    let parent = std.num.parse_u64(name) ?? return .None
+    std.hot.with_box<App, Option<app.WindowId>>(handle) { a =>
+        let .Some(w) = a.windows.find_index { w => w.parent == parent && parent != 0 } else { return .None }
+        .Some(a.windows[w].id)
     }
 }
 
 priv fn page_event(handle: u64, page: app.PageId, name: str, data: std.json.Cursor) needs { Live } fails { std.json.Bad } {
     let news: Vec<app.PageChange> = match name {
-        "navigation" => navigated(handle, page, data)?
+        "navigation" => {
+            if opened_on_file(handle, page, data)? { return handle_events(handle, [app.Event.PageBecameFile { page }]) }
+            navigated(handle, page, data)?
+        }
         "favicon" => [.Icon { address: data.str_or("url", "")? }]
         "progress" => [.Progress { percent: percent_of(data.f64_or("progress", 0.0)?) }]
-        "security" => [.Linked { link: link_of(data.str_or("level", "")?), url: data.str_or("url", "")? }]
+        "security" => [.Linked { link: link_of(data)?, url: data.str_or("url", "")? }]
+        "zoom" => [.Zoomed { percent: zoom_percent(data.f64_or("zoom", 1.0)?) }]
         "media" => [.Sound { playing: data.bool_or("audible", false)? }]
         "crashed" => [.Crashed]
         "loadError" => {
@@ -56,11 +80,7 @@ priv fn page_event(handle: u64, page: app.PageId, name: str, data: std.json.Curs
             handle_events(handle, [app.Event.PageFilled { page, on: data.bool_or("fullscreen", false)? }])
             return
         }
-        "downloadNavigation" => {
-            // The engine has refused the file already, and says nothing more about it.
-            handle_events(handle, [app.Event.Refused { page: .Some(page), wish: .Download }])
-            return
-        }
+        "downloadNavigation" => return handle_events(handle, [app.Event.PageBecameFile { page }])
         "windowClose" => {
             forget(handle, page)
             handle_events(handle, [app.Event.PageClosed { page }])
@@ -72,6 +92,13 @@ priv fn page_event(handle: u64, page: app.PageId, name: str, data: std.json.Curs
 }
 
 priv fn percent_of(part: f64) -> u8 { if part > 0.0 { (std.num.min(part, 1.0) * 100.0).to_u8() } else { 0 } }
+
+/// Whether a page that another page opened became a file before Bloodia had it. Nobody heard of that then. The first news of
+/// such a page names an address, with nothing there and nothing on its way.
+priv fn opened_on_file(handle: u64, page: app.PageId, data: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let first = std.hot.with_box<App, bool>(handle) { a => a.page_index(page) is .Some(p) && a.pages[p].documents == 0 && a.pages[p].adopted }
+    first && !data.bool_or("isLoading", false)? && data.str_or("committedUrl", "")?.is_empty() && !data.str_or("url", "")?.is_empty()
+}
 
 /// The engine repeats all of this whenever any of it changes. The address goes first: it decides what a title names.
 priv fn navigated(handle: u64, page: app.PageId, data: std.json.Cursor) -> Vec<app.PageChange> needs { Live } fails { std.json.Bad } {
@@ -106,10 +133,32 @@ priv fn bridge_event(handle: u64, event: str, at: std.json.Cursor) needs { Live 
         }
         "willShutDown" => handle_events(handle, [app.Event.Quitting])
         "quitCancelled" => handle_events(handle, [app.Event.QuitCancelled])
-        "extensionInstallPrompt" => refuse_extension(handle, at.field("prompt")?.str_or("requestId", "")?)
+        "extensionInstallPrompt" => extension_question(handle, at)?
+        "extensionInstallDismissed" => handle_events(handle, [app.Event.Extension { news: .Withdrawn { request: at.str_or("requestId", "")? } }])
         _ => {}
     }
 }
 
-/// A word the engine may add later counts as not known, never as safe.
-fn link_of(level: str) -> app.Link { match level { "secure" => .Secure, "mixed" => .Mixed, "insecure" => .Open, "certificateError" => .BadCertificate, _ => .Unknown } }
+priv fn zoom_percent(factor: f64) -> u16 { std.num.clamp(factor * 100.0 + 0.5, 1.0, 1000.0).to_u16() }
+
+/// How the engine says the page came. A word it may add later counts as not known, never as safe.
+fn link_of(data: std.json.Cursor) -> app.Link fails { std.json.Bad } {
+    match data.str_or("level", "")? {
+        "secure" => .Secure { issuer: issuer_of(data)? }
+        "mixed" => .Mixed
+        "insecure" => .Open
+        "certificateError" => .BadCertificate
+        _ => .Unknown
+    }
+}
+
+/// The signing organization, or the certificate's own name for it.
+priv fn issuer_of(data: std.json.Cursor) -> str fails { std.json.Bad } {
+    let Option.Some(cert) = data.opt_field("certificate")? else { return "" }
+    let Option.Some(issuer) = cert.opt_field("issuer")? else { return "" }
+    if issuer.opt_field("organizations")? is .Some(list) {
+        let names = list.decode<Vec<str>>()?
+        if !names.is_empty() { return names[0].clone() }
+    }
+    issuer.str_or("displayName", "")?
+}

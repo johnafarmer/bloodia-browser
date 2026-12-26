@@ -181,7 +181,7 @@ test "Wayland gives the window what is typed in the address line of a new tab pa
         let a = std.hot.box_take<App>(handle)
         a.reading = window
         assert a.browser.view(window).body is .NewTab(p) && p.over_page
-        let at = skin.new_tab_shape(800.0, 600.0, 280.0).line
+        let at = skin.new_tab_words(a.browser.view(window), 800.0, 600.0, 280.0)[0]
         let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0)
         for input in [ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
             a.windows[0].scene.input_with(mut a.browser, input,

@@ -1,0 +1,131 @@
+/// Buttons, popups and side panels without an engine: each test says what the engine would.
+namespace app
+
+priv const RED: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+priv const BLUE: str = "ccccccccccccccccdddddddddddddddd"
+
+/// Two tabs, and two extensions that have a button.
+priv fn pressing() -> Browser {
+    let b = browsing(2)
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(BLUE), Extension { pinned: .Some(0), ..plain_extension(RED) }])
+    let _ = b.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: x.clone(), has_button: true, has_panel: true } for x in [RED, BLUE]] } })
+    let _ = b.lets_gather()
+    b.shows_buttons()
+    b
+}
+
+/// The engine's answer for the page that shows.
+priv fn Browser.shows_buttons(mut b: Browser) {
+    let page = b.shown_page(b.window(0)) ?? PageId { n: 0 }
+    let _ = b.on(.Extension { news: .Buttons { page, buttons: [ExtensionButton { id: x.clone(), popup: "chrome-extension://$x/p.html" } for x in [RED, BLUE]] } })
+}
+
+priv fn Browser.presses(mut b: Browser, id: str) -> str { b.send(.UseExtension { profile: DEFAULT_PROFILE, act: .Press { id: id.clone() } }) }
+
+priv fn Browser.opens(mut b: Browser, id: str, kind: ViewKind) -> str {
+    let page = b.shown_page(b.window(0)) ?? PageId { n: 0 }
+    brief(b.on(.Extension { news: .Pressed { page, extension: id.clone(), opens: .Some(kind) } }))
+}
+
+test "buttons are read for the page that shows, on a notice, and never by themselves" {
+    let b = pressing()
+    let (one, two) = (b.page_at(0).n, b.page_at(1).n)
+    assert [x.id.clone() for x in b.extension_buttons(b.window(0))] == [RED.clone(), BLUE.clone()]
+    assert b.wake_at().is_none()
+    // Three notices, as a page that loads sends for three extensions.
+    for _ in 0..3 { assert brief(b.on(.Extension { news: .ButtonsChanged { profile: DEFAULT_PROFILE } })) == "" }
+    assert b.lets_gather() == "read-buttons $two 2" && b.wake_at().is_none()
+    // One that comes before the answer is asked for after it.
+    let _ = b.on(.Extension { news: .ButtonsChanged { profile: DEFAULT_PROFILE } })
+    assert b.wake_at().is_none()
+    b.shows_buttons()
+    assert b.lets_gather() == "read-buttons $two 2"
+    let _ = b.on(.Extension { news: .ButtonsChanged { profile: ProfileId { n: 7 } } })
+    b.shows_buttons()
+    assert b.wake_at().is_none()
+    // Another tab has buttons of its own, and an answer about the one before says nothing.
+    assert b.send(.SelectTab { tab: b.tab_at(0) }).contains("read-buttons $one 2")
+    let _ = b.on(.Extension { news: .Buttons { page: PageId { n: two }, buttons: [ExtensionButton { id: RED }] } })
+    assert b.extension_buttons(b.window(0)).is_empty()
+}
+
+test "an extension that is off, or has no button, is not asked about" {
+    let b = browsing(2)
+    b.has_extensions(DEFAULT_PROFILE, [Extension { on: false, ..plain_extension(RED) }, plain_extension(BLUE)])
+    assert b.lets_gather() == "nothing"
+    assert !b.send(.SelectTab { tab: b.tab_at(0) }).contains("read-buttons")
+}
+
+test "a press opens the popup, a second one closes it, and another button's takes its place" {
+    let b = pressing()
+    let page = b.page_at(1).n
+    assert b.presses(RED).contains("press $page $RED")
+    assert b.opens(RED, .Popup) == "open-view 1 Popup chrome-extension://$RED/p.html"
+    let _ = b.on(.Extension { news: .ViewSized { view: ViewId { n: 1 }, width: 4000, height: 3 } })
+    assert b.extension_view(b.window(0), .Popup) is .Some(v) && v.size == .Some((800, 25)) && v.extension == RED
+    let again = b.presses(RED)
+    assert again.contains("close-view 1") && !again.contains("press ")
+    let _ = b.presses(RED)
+    let _ = b.opens(RED, .Popup)
+    let other = b.presses(BLUE)
+    assert other.contains("close-view 2") && other.contains("press $page $BLUE")
+    assert b.opens(BLUE, .Popup).contains("open-view 3")
+}
+
+test "a button that is off, unknown or another profile's does nothing" {
+    let b = pressing()
+    let page = b.page_at(1)
+    let _ = b.on(.Extension { news: .Buttons { page, buttons: [ExtensionButton { id: RED, on: false }] } })
+    assert !b.presses(RED).contains("press") && !b.presses(BLUE).contains("press")
+    let c = pressing()
+    assert !c.send(.UseExtension { profile: ProfileId { n: 7 }, act: .Press { id: RED } }).contains("press")
+}
+
+test "a popup goes with a press outside, Escape, another tab, its page, and by itself" {
+    for way in 0..5 {
+        let b = pressing()
+        let w = b.window(0)
+        let _ = b.presses(RED)
+        let _ = b.opens(RED, .Popup)
+        let ops = match way {
+            0 => brief(b.on(.PagePressed { window: w, page: .Some(b.page_at(1)) }))
+            1 => brief(b.on(.KeyPressed { window: w, chord: Chord { key: "Escape" } }))
+            2 => b.send(.SelectTab { tab: b.tab_at(0) })
+            3 => brief(b.on(.PageClosed { page: b.page_at(1) }))
+            _ => brief(b.on(.Extension { news: .ViewClosed { view: ViewId { n: 1 } } }))
+        }
+        assert ops.contains("close-view 1") == (way != 4)
+        assert b.extension_view(w, .Popup).is_none()
+    }
+}
+
+test "an answer to a press that comes after the page is gone opens nothing" {
+    let b = pressing()
+    let two = b.page_at(1)
+    let _ = b.presses(RED)
+    let _ = b.send(.SelectTab { tab: b.tab_at(0) })
+    assert brief(b.on(.Extension { news: .Pressed { page: two, extension: RED, opens: .Some(.Popup) } })) == ""
+}
+
+test "a side panel is found first, has to be the extension's own page, and stays when the page is pressed" {
+    let b = pressing()
+    let page = b.page_at(1)
+    assert b.opens(RED, .Panel) == "find-panel ${page.n} $RED"
+    for bad in ["https://bad.test/", "chrome-extension://$BLUE/panel.html", ""] { assert brief(b.on(.Extension { news: .PanelFound { page, extension: RED, address: bad.clone() } })) == "" }
+    assert brief(b.on(.Extension { news: .PanelFound { page, extension: RED, address: "chrome-extension://$RED/panel.html" } })) == "open-view 1 Panel chrome-extension://$RED/panel.html"
+    let _ = b.on(.PagePressed { window: b.window(0), page: .Some(page) })
+    assert b.extension_view(b.window(0), .Panel).is_some()
+    // Its button closes it.
+    assert b.opens(RED, .Panel) == "close-view 1"
+}
+
+test "what the engine says of buttons is cleaned like the rest" {
+    let page = PageId { n: 1 }
+    let json = "{\"$RED\":{\"title\":\"a\\u202eb\",\"badgeText\":\"${"9".repeat(50)}\",\"badgeColor\":null,\"enabled\":true,\"icon\":\"https://bad.test/i.png\",\"popup\":\"https://bad.test/\"},\"bad\":{}}"
+    assert extension_buttons_told(page, json) is .Extension { news: .Buttons { buttons, .. } } && buttons == [ExtensionButton { id: RED, title: "ab", badge: "9".repeat(16) }]
+    assert extension_buttons_told(page, "{\"error\":\"no such tab\"}") is .Extension { news: .Buttons { buttons, .. } } && buttons.is_empty()
+    for (answer, opens) in [("\"popup\"", Option.Some(ViewKind.Popup)), ("\"sidePanel\"", .Some(.Panel)), ("\"none\"", .None), ("{\"error\":\"x\"}", .None)] {
+        assert extension_pressed(page, RED, answer) is .Extension { news: .Pressed { opens: o, .. } } && o == opens
+    }
+    assert extension_news("{\"topic\":\"extensions.action\",\"payload\":{\"id\":\"\",\"kind\":\"registry\",\"profile\":\"\"}}").is_none()
+}

@@ -5,15 +5,16 @@ namespace skin
 const NAV_W: f32 = 220.0
 const NAV_ROW: f32 = 34.0
 const NAV_STEP: f32 = 37.0
-/// The list's title and the room around it.
-const NAV_TOP: f32 = 77.0
+/// The field below the list's title, and the first row.
+const FIELD_Y: f32 = 66.0
+const NAV_TOP: f32 = 114.0
 const COLUMN_W: f32 = 770.0
 /// The least room beside the column.
 const GUTTER: f32 = 32.0
 /// How much of the page around a control scrolls into sight with it. Tab only goes to what is in sight at least in part, so
 /// this reaches past a heading and a line of words to the next control.
 const AROUND: f32 = 144.0
-/// A page narrower than this has its list above the column, and so has one too low for the whole list.
+/// A page narrower than this has its list above the column.
 const NAV_LEAST: f32 = 560.0
 /// A column narrower than this has one card to a row.
 const CARDS_LEAST: f32 = 400.0
@@ -23,6 +24,9 @@ const THUMB_H: f32 = 148.0
 /// What a group's title takes, the room above and below it included, and what a note under it adds.
 const TITLED: f32 = 69.0
 const NOTED: f32 = 24.0
+/// One more line of a note, and how wide its letters are, a little more than most.
+const NOTE_LINE: f32 = 17.0
+const NOTE_LETTER: f32 = 6.5
 /// A row with a note below its name, and one with the note beside it, the line above the row included.
 const TALL_ROW: f32 = 66.0
 const LOW_ROW: f32 = 42.0
@@ -31,6 +35,8 @@ const SLIDER_ROOM: f32 = 26.0
 const SLIDER_W: f32 = 280.0
 /// A column narrower than this has a slider below its words.
 const BESIDE_LEAST: f32 = 430.0
+/// From one found setting to the next of its section.
+const NEXT_FOUND: f32 = 20.0
 
 pub struct SettingsShape {
     pub area: ui.Rect
@@ -43,6 +49,8 @@ pub struct SettingsShape {
     pub groups: Vec<GroupShape>
     /// The height of all of it.
     pub tall: f32
+    /// The height the list of sections would need.
+    pub listed: f32
 }
 
 @derive(Copy)
@@ -63,16 +71,19 @@ pub struct GroupShape {
 pub fn settings_shape(frame: Frame, w: f32, h: f32, side: f32, v: SettingsView) -> SettingsShape {
     let area = page_area(frame, w, h, side)
     let listed = NAV_TOP + (std.num.max(v.sections.len(), 1) - 1).to_f32() * NAV_STEP + NAV_ROW + 14.0
-    let stacked = area.w < NAV_LEAST || area.h < listed
-    let nav = if stacked { ui.Rect.new(0.0, 0.0, area.w, listed) } else { ui.Rect.new(0.0, 0.0, NAV_W, area.h) }
+    let stacked = area.w < NAV_LEAST
+    let finds = v.search.results.is_some()
+    // Without the list, what was found starts 24 below the field.
+    let nav = if stacked { ui.Rect.new(0.0, 0.0, area.w, if finds { FIELD_Y + FIELD_FOOT + 14.0 } else { listed }) } else { ui.Rect.new(0.0, 0.0, NAV_W, area.h) }
     let left = if stacked { 0.0 } else { NAV_W }
     let wide = std.num.max(std.num.min(COLUMN_W, area.w - left - GUTTER * 2.0), 0.0)
     let x = (left + (area.w - left - wide) / 2.0).floor()
-    let top = if stacked { nav.h + 24.0 } else { 54.0 }
+    let top = if stacked { nav.h + if finds { 11.0 } else { 24.0 } } else { 54.0 }
     let y = top + 62.0
     let groups: Vec<GroupShape> = []
-    for g in v.groups {
-        let from = y + TITLED + if g.note.is_empty() { 0.0 } else { NOTED }
+    for i in 0..v.groups.len() {
+        let g: view SettingGroup = v.groups[i]
+        let from = y + if v.search.results is .Some(r) { g.named() + if r.heads(i).is_some() { TITLED } else { NEXT_FOUND } } else { TITLED + if g.note.is_empty() { 0.0 } else { NOTED + g.more_note(wide) } }
         match g.body {
             .Cards { of, .. } => {
                 let c = cards_shape(y, ui.Rect.new(x, from, wide, 0.0))
@@ -88,11 +99,19 @@ pub fn settings_shape(frame: Frame, w: f32, h: f32, side: f32, v: SettingsView) 
                 let tall: f32 = 1.0
                 for o in of { tall += o.height(wide) }
                 groups.push(GroupShape { top: y, at: ui.Rect.new(x, from, wide, tall) })
-                y += from - y + tall
+                y = from + tall
+            }
+            .Sites { of, .. } => {
+                groups.push(GroupShape { top: y, at: ui.Rect.new(x, from, wide, sites_height(of, wide)) })
+                y = from + sites_height(of, wide)
+            }
+            .Open { .. } => {
+                groups.push(GroupShape { top: y, at: ui.Rect.new(x, from, wide, LOW_ROW) })
+                y = from + LOW_ROW
             }
         }
     }
-    SettingsShape { area, nav, stacked, column: ui.Rect.new(x, top, wide, y - top), groups, tall: y + if stacked { 24.0 } else { 54.0 } }
+    SettingsShape { area, nav, stacked, column: ui.Rect.new(x, top, wide, y - top), groups, listed, tall: y + if stacked { 24.0 } else { 54.0 } }
 }
 
 priv fn cards_shape(top: f32, room: ui.Rect) -> GroupShape {
@@ -107,6 +126,12 @@ priv fn cards_shape(top: f32, room: ui.Rect) -> GroupShape {
 
 /// Card `i`.
 pub fn GroupShape.card(g: GroupShape, i: u64) -> ui.Rect { g.at.offset((i % g.across).to_f32() * g.step_x, (i / g.across).to_f32() * g.step_y) }
+
+/// What a group's note takes beyond its first line in a column `w` wide.
+fn SettingGroup.more_note(g: SettingGroup, w: f32) -> f32 {
+    let lines = (g.note.len().to_f32() * NOTE_LETTER / std.num.max(w, 1.0)).ceil()
+    std.num.clamp(lines - 1.0, 0.0, 6.0) * NOTE_LINE
+}
 
 /// How high the option's row is in a column `w` wide, the line above it included.
 fn OptionRow.height(o: OptionRow, w: f32) -> f32 { if o.control is .Slider { .. } && w < BESIDE_LEAST { TALL_ROW + SLIDER_ROOM } else { TALL_ROW } }
@@ -124,6 +149,12 @@ pub fn slider_grip(w: f32) -> ui.Rect {
     let wide = std.num.min(SLIDER_W, (w + 2.0) * 0.3) + GRIP_PAD * 2.0
     ui.Rect.new(w - 16.0 + GRIP_PAD - wide, 22.0, wide, GRIP_H)
 }
+
+/// How far the list of sections can scroll beside the column, below its field.
+pub fn SettingsShape.list_room(s: SettingsShape) -> f32 { if s.stacked { 0.0 } else { std.num.max(s.listed - s.area.h, 0.0) } }
+
+/// The height the list's rows have there.
+pub fn SettingsShape.rows_height(s: SettingsShape) -> f32 { std.num.max(s.area.h - NAV_TOP - 1.0, 0.0) }
 
 /// How far the page can scroll: 0 while it fits. The owner of `SettingsView.scroll` keeps it between 0 and this.
 pub fn SettingsShape.room(s: SettingsShape) -> f32 { std.num.max(s.tall - s.area.h, 0.0) }

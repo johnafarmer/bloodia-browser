@@ -1,0 +1,36 @@
+namespace app
+
+fn news(payload: str) -> Option<Event> { download_news("{\"topic\":\"downloads.changed\",\"payload\":$payload}") }
+
+test "the engine's words about a download are read whole" {
+    let text = "{\"profile\":\"/made/up/Chromium/Profile p00000000000000ff\",\"download\":{\"id\":\"k1\",\"url\":\"https://a.test/é\",\"filename\":\"a \\\"b\\\".zip\",\"path\":\"/d/a.zip\",\"state\":\"downloading\",\"paused\":true,\"dangerous\":true,\"received\":1.5e3,\"total\":-1.0,\"speed\":20.7,\"error\":null,\"startTime\":1798230000123.4,\"offTheRecord\":false}}"
+    let .Some(.DownloadChanged { profile, item }) = news(text) else { assert false; return }
+    assert profile == (ProfileId { n: 255 })
+    assert item == (DownloadItem {
+        key: "k1", name: "a \"b\".zip", address: "https://a.test/é", path: "/d/a.zip", state: .Coming, paused: true, risky: true
+        received: 1500, total: .None, speed: 20, error: "", started: 1798230000123
+    })
+}
+
+test "only profiles of Bloodia's own count, by the name of their folder" {
+    for (folder, id) in [("", 0u64), ("Default", 0), ("/x/Default", 0), ("Profile p000000000000000a", 10), ("p000000000000000a", 10)] { assert ProfileId.from_folder(folder) == .Some(ProfileId { n: id }) }
+    for folder in ["Profile 1", "work", "Profile p1", "Profile p00000000000000FF", "Profile p000000000000000a/"] { assert ProfileId.from_folder(folder).is_none() }
+    assert ProfileId.from_folder("Profile ${ProfileId { n: 77 }.engine_name()}") == .Some(ProfileId { n: 77 })
+}
+
+test "news that does not read as expected is dropped, and so is one bad row of a list" {
+    for bad in ["{}", "[]", "{\"profile\":\"\"}", "{\"profile\":\"\",\"download\":{}}", "{\"profile\":\"\",\"download\":{\"id\":\"k\",\"state\":\"odd\"}}", "{\"profile\":\"\",\"download\":{\"id\":3}}", "{\"profile\":\"\",\"download\":{\"id\":\"k\",\"state\":\"finished\",\"total\":\"x\"}}"] { assert news(bad).is_none() }
+    assert download_news("") .is_none() && download_news("{\"topic\":\"history.changed\",\"payload\":{}}").is_none()
+    let listed = downloads_listed(DEFAULT_PROFILE, "{\"downloads\":[{\"id\":\"a\",\"state\":\"finished\",\"total\":1e300},{\"id\":\"b\",\"state\":\"odd\"},{\"id\":\"c\",\"state\":\"failed\",\"error\":\"FILE_NO_SPACE\"}],\"historyLoaded\":true}")
+    let .Some(.DownloadsListed { items, .. }) = listed else { assert false; return }
+    assert [i.key.clone() for i in items] == ["a", "c"]
+    assert items[0].total == .None && items[0].state == .Done
+    let failed = Download { id: DownloadId { n: 1 }, profile: DEFAULT_PROFILE, item: items[1].clone() }
+    assert failed.trouble() == .DiskFull
+    assert downloads_listed(DEFAULT_PROFILE, "{\"error\":\"the profile is closing\"}").is_none()
+}
+
+test "the macOS bridge's own words are read too" {
+    assert download_news("{\"topic\":\"downloads.removed\",\"payload\":{\"profile\":\"Default\",\"id\":\"k\"}}") is .Some(.DownloadRemoved { key: "k", .. })
+    assert download_news("{\"topic\":\"downloads.listed\",\"payload\":{\"profile\":\"Default\",\"downloads\":[]}}") is .Some(.DownloadsListed { .. })
+}

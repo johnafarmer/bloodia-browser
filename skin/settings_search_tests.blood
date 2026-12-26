@@ -1,0 +1,47 @@
+/// The field's keys, and where what was found stands.
+namespace skin
+
+priv fn pressed(key: ui.KeyIn, repeat: bool) -> ui.Reply<Act> {
+    search_key(ui.InputEvent { kind: .Key { key, repeat }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 1.0, 1.0), mods: ui.Mods {}, time_ns: 0 }, 400.0)
+}
+
+test "a key held down in the field does its work once, and what comes after does nothing" {
+    assert pressed(.Enter, false) is .Send(.ToFirstFound) && pressed(.Down, false) is .Send(.ToFirstFound)
+    assert pressed(.Escape, false) is .Send(.ClearSettingSearch)
+    for key in [ui.KeyIn.Enter, ui.KeyIn.Down, ui.KeyIn.Escape] { assert pressed(key, true) is .Take }
+    // Scrolling goes on, and the keys that move in the text are the field's own.
+    assert pressed(.PageDown, true) is .Send(.ScrollSettings { by }) && by == 400.0
+    assert pressed(.Up, true) is .Send(.ScrollSettings { by }) && by < 0.0
+    for key in [ui.KeyIn.Home, ui.KeyIn.End, ui.KeyIn.Left, ui.KeyIn.Right, ui.KeyIn.Tab] { assert pressed(key, false) is .Pass }
+}
+
+test "Enter or Space held down over a control does not press it again" {
+    for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
+        for repeat in [false, true] {
+            let e = ui.InputEvent { kind: .Key { key, repeat }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 1.0, 1.0), mods: ui.Mods {}, time_ns: 0 }
+            assert (turned(e) is .Take) == repeat
+        }
+    }
+}
+
+/// `some_settings` as if both were found, the second in a section of its own.
+priv fn found_both() -> SettingsView {
+    let s = some_settings()
+    let results = SettingResults { title: "Found 4 settings", typed: ["d"], sections: [FoundSection { section: .Appearance, first: 0 }, FoundSection { section: .Tabs, first: 1 }] }
+    s.search = SettingSearch { results: .Some(results) }
+    s
+}
+
+test "what was found stands where the look page says" {
+    let at = settings_shape(.Mac, 1440.0, 960.0, 280.0, found_both())
+    // The heading's room, then the choice's name.
+    assert at.groups[0].top == 116.0 && at.groups[0].card(0).y == 217.0
+    assert at.groups[1].top == at.groups[0].card(0).bottom() && at.groups[1].at.y == at.groups[1].top + 69.0
+    let same = found_both()
+    same.search.results = .Some(SettingResults { title: "", typed: ["d"], sections: [FoundSection { section: .Appearance, first: 0 }] })
+    let near = settings_shape(.Mac, 1440.0, 960.0, 280.0, same)
+    assert near.groups[1].at.y == near.groups[0].card(0).bottom() + 20.0
+    // Above the column the list gives way.
+    let narrow = settings_shape(.Linux, 700.0, 700.0, 280.0, found_both())
+    assert narrow.stacked && narrow.column.y == 124.0
+}

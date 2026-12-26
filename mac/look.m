@@ -11,6 +11,10 @@ static uint32_t look(void) {
 @end
 
 @implementation BloodiaLook
+// It comes on any thread.
+- (void)powerChanged {
+    dispatch_async(dispatch_get_main_queue(), ^{ tell((Notice){.kind = NoticePower, .flags = NSProcessInfo.processInfo.lowPowerModeEnabled}, nil); });
+}
 - (void)changed { tell((Notice){.kind = NoticeLook, .flags = look()}, nil); }
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     [self changed];
@@ -25,14 +29,19 @@ uint32_t bloodia_look(void) {
         [NSApp addObserver:watcher forKeyPath:@"effectiveAppearance" options:0 context:NULL];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:watcher selector:@selector(changed)
             name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:watcher selector:@selector(powerChanged)
+            name:NSProcessInfoPowerStateDidChangeNotification object:nil];
     }
     return look();
 }
+
+bool bloodia_low_power(void) { return NSProcessInfo.processInfo.lowPowerModeEnabled; }
 
 void forgetLook(void) {
     if (!watcher) return;
     [NSApp removeObserver:watcher forKeyPath:@"effectiveAppearance"];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:watcher];
+    [NSNotificationCenter.defaultCenter removeObserver:watcher];
     watcher = nil;
 }
 

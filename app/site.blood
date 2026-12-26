@@ -11,11 +11,12 @@ fn host_of(url: str) -> str {
 }
 
 /// How the page came, as the engine says.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum Link {
     /// The engine has not said, or used a word Bloodia does not know.
     Unknown
-    Secure
+    /// `issuer` signed the site's certificate. It may be empty.
+    Secure { issuer: str }
     /// The page came safely, but parts of it did not.
     Mixed
     Open
@@ -31,16 +32,16 @@ fn origin_of(url: str) -> str {
 
 /// How the page at `url` came. The engine tells this and the address apart, and either can be first, so what it said of
 /// another site is not taken for this one. A page that changes its own address stays on its site.
-fn Live.link_of(p: Live, url: str) -> Link { if p.linked == origin_of(url) { p.link } else { .Unknown } }
+fn Live.link_of(p: Live, url: str) -> Link { if p.linked == origin_of(url) { p.link.clone() } else { .Unknown } }
 
 /// What the sign beside the host says. An address that starts with `https:` proves nothing: only the engine's word closes
 /// the lock.
 fn safety_of(url: str, failed: bool, link: Link) -> skin.Safety {
     if after_web_scheme(url) == 0 { return .Local }
-    if link == .BadCertificate { return .Open }
+    if link is .BadCertificate { return .Open }
     if failed { return .Local }
     if !starts_with_fold(url, "https://") { return .Open }
-    match link { .Secure => .Secure, .Mixed | .Open => .Open, _ => .Local }
+    match link { .Secure { .. } => .Secure, .Mixed | .Open => .Open, _ => .Local }
 }
 
 /// The sign for `t`, wherever its host is shown.

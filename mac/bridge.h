@@ -29,13 +29,24 @@ enum {
     NoticeFilled = 23,     // window, flags: 1 while it fills the whole screen
     NoticeFound = 24,      // value: how many places the search found, flags: which one the page stands on, from 1,
                            // window: 1 when the search is over
+    NoticePower = 29,      // flags: 1 while the Mac is in low power mode
     NoticeFilePicked = 30, // flags: 1 with a file, text: its path, value: 1 when a folder was asked for
     NoticeWorked = 31,     // value: the box of work that is done
-    NoticeLinked = 34,     // flags: 0 not known, 1 secure, 2 mixed, 3 open, 4 a certificate the engine does not trust, text: the address it is about
+    NoticeDownloads = 25,  // text: the engine's words about downloads, as `{"topic", "payload"}`
+    NoticeFileMissing = 26, // value: the download whose file is not there
+    NoticeClosingAsked = 27, // value: the number of the question, for `bloodia_answer_closing`
+    NoticeArrived = 39,    // window or 0 for a new one, value: the offer, flags: 1 for background, text: the profile's folder and, on a line of
+                           // its own, the address
+    NoticeBecameFile = 28, // what the page went to is a download now
+    NoticeAsked = 36,      // page or 0, text: the question as JSON, which `mac/asks.blood` reads
+    NoticeAskGone = 32,    // text: the question's id
+    NoticeLinked = 34,     // flags: 0 not known, 1 secure, 2 mixed, 3 open, 4 a certificate the engine does not trust, text: the address it is about and, on a line of its own, who signed
+    NoticeZoomed = 35,     // flags: percent
+    NoticeServed = 33,     // value: the caller's number, text: the service's reply, empty when it could not be asked
 };
 
 // The order of `app.Wish`.
-enum { RefusedDownload, RefusedExtension, RefusedOther };
+enum { RefusedExtension, RefusedOther };
 
 // When a key is asked about: before the page sees it, or after the page left it alone.
 enum { KeyAsked, KeyPressedFirst, KeyLeftOver };
@@ -56,6 +67,18 @@ NSString *text(const uint8_t *bytes, size_t length);
 
 // Says what Bloodia turned down, so that the person hears of it.
 void tellRefused(ArdiaCoreTab *tab, uint64_t wish);
+
+// Asks one of the engine's services about a profile. The reply is nil without that service.
+void callService(const char *name, ArdiaCoreProfile *profile, NSDictionary *args, void (^done)(NSDictionary *reply));
+// Has the engine tell of the profile's downloads from now on, and of those there are.
+void watchDownloads(ArdiaCoreProfile *profile);
+// Asks the person whether to end the app although files are coming in.
+void askClosing(void (^answer)(BOOL leave));
+enum { FileCheck, FileOpen, FileShow };
+// Pass a page's question on. Blood answers each one.
+void tellPermission(ArdiaCoreTab *tab, NSDictionary *request);
+void tellLink(ArdiaCoreTab *tab, NSDictionary *request);
+void tellAskGone(NSString *ask);
 
 // Runs Blood now: events, what they ask of the engine, a frame.
 void drain(void);
@@ -87,6 +110,8 @@ void drain(void);
 - (BloodiaPage *)pageAt:(NSPoint)point;
 - (bool)headerHas:(NSPoint)point;
 - (void)closeWhenEmpty;
+// Puts this one, with the pages in it, in the place of the owner it has, which must have none.
+- (void)changeOwner:(ArdiaCoreWindow *)owner;
 @end
 
 BloodiaWindow *windowFor(NSWindow *window);
@@ -116,10 +141,29 @@ BloodiaPage *pageNumbered(uint64_t ident);
 + (instancetype)shared;
 @end
 
+// A window of the engine's that is never seen.
+ArdiaCoreWindow *unseenOwner(NSRect frame);
+// One for a page that asks for a window. It waits for a window of Blood's, which its first page asks for.
+ArdiaCoreWindow *askedWindow(void);
+bool wasAsked(ArdiaCoreWindow *owner);
+// Whether this is the first page of a window that waits. Later ones wait for the window with it.
+bool isFirstIn(ArdiaCoreWindow *owner, ArdiaCoreTab *tab);
+// The window that waits for this page, which waits no longer.
+ArdiaCoreWindow *takeAsked(ArdiaCoreTab *tab);
+// Takes a page that is gone out of a window that waits. Returns the page that is the first one in its place, if there is a
+// new one. A window with no page left closes.
+ArdiaCoreTab *leaveAsked(ArdiaCoreWindow *owner, ArdiaCoreTab *tab);
+void forgetAsked(void);
+
+// Has the page's view name the engine's window when it is next asked for its window, in this turn.
+void nameOwner(NSView *view, NSWindow *owner);
+
 // Whether pages this window owned are still on their way out.
 bool windowHasPages(BloodiaWindow *window);
 void closePages(BloodiaWindow *window);
 void reportPages(void);
+// 0 when Blood does not have the page.
+uint64_t pageNumber(ArdiaCoreTab *tab);
 void forgetPages(void);
 
 Class engineClass(void);

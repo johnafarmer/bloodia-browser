@@ -21,7 +21,7 @@ pub fn Browser.takes_leftover_key(b: Browser, window: WindowId, chord: Chord) ->
     let filled = b.screens[s].is_filled()
     // Nothing opens over a page that fills the screen, so a search is no use there.
     if shortcut_for(System.current(), chord) is .Some(k) { return if filled { k.command != .ToggleFullScreen && !k.command.finds() } else { k.page_first } }
-    chord == (Chord { key: "Escape" }) && b.is_searched(window)
+    chord == (Chord { key: "Escape" }) && (b.is_searched(window) || b.screens[s].chrome.downloads.is_some())
 }
 
 /// Shortcuts that keep moving while held. A page still gets first refusal on its own keys.

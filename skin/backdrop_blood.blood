@@ -1,0 +1,53 @@
+/// Draws the blood behind the new tab page: a body over the address line, a few drops around it and the pool in the window's
+/// foot. `Pool` says where they are.
+namespace skin
+
+/// How long the blood, or the person's picture, takes to come in once the window can draw it.
+const COMES_IN: ui.motion.Token = calm(0.7)
+/// So little that nobody sees it, and enough to have the window get ready for it.
+const UNSEEN: f32 = 0.01
+
+/// The new tab page draws it across the window, and any other page only at the sidebar's foot. `area` is what is in sight.
+fn backdrop_blood(mut v: ui.View<Act>, win: WindowView, words: Vec<ui.Rect>, area: ui.Rect, look: Look) {
+    let clip = v.style(ui.Style { clip_children: true, opacity: std.num.max(look.pool, UNSEEN) })
+    place(mut v, "blood", area, clip) { mut v =>
+        place(mut v, "whole", ui.Rect.new(-area.x, -area.y, look.w, look.h), ui.StyleId.none()) { mut v =>
+            v.pool("pool", ui.Size { w: look.w, h: look.h }, blood_picture(win, words.is_empty(), look))
+            v.decorative()
+        }
+    }
+}
+
+/// What the app says the blood does, or the still picture of it. Without `bare` the body and the drops are there.
+fn blood_picture(win: WindowView, bare: bool, look: Look) -> ui.canvas.Pool {
+    let ground = look.p.chrome
+    if win.pool is .Some(p) { return p.picture(ground, look.light) }
+    let shown: PoolShown = if bare { .Foot } else { .Page }
+    still_pool(pool_place(win, look.w, look.h), win.blood, shown).picture(ground, look.light)
+}
+
+/// How much of the blood shows by now. It fades in once in a window's life: when the window can draw it for the first time.
+fn pool_comes(mut v: ui.View<Act>, ready: bool) -> f32 { ui.clamp01(v.spring("blood-comes", if ready { 1.0 } else { 0.0 }, COMES_IN)) }
+
+/// Has the window get ready for the pool while none is in sight: a page with the sidebar hidden. It lies under the strip that
+/// stays of the sidebar.
+fn ready_pool(mut v: ui.View<Act>, win: WindowView, look: Look) {
+    if look.art.pool_ready || win.backdrop != .Blood || win.blood == 0 { return }
+    let top = top_of(win.frame)
+    backdrop_blood(mut v, win, [], ui.Rect.new(0.0, top, SLIVER, look.h - top), look)
+}
+
+/// The whole window under the new tab page's controls: a press that none of them takes is one on the blood.
+fn feels_pool(mut v: ui.View<Act>, look: Look) {
+    place(mut v, "feels-pool", ui.Rect.new(0.0, 0.0, look.w, look.h), ui.StyleId.none()) { mut _v => }
+    v.on_input() { move e => on_pool(e) }
+}
+
+/// What a press that meets nothing else does to the blood under it.
+fn on_pool(e: ui.InputEvent) -> ui.Reply<Act> {
+    match e.kind {
+        .Down { button, .. } if button == .Left => .SendAside(.PressPool { x: e.rect.x + e.x, y: e.rect.y + e.y })
+        .Up { .. } | .Cancel => .Send(.LetPoolGo)
+        _ => .Pass
+    }
+}

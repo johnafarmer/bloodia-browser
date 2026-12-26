@@ -26,9 +26,13 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
 // Runs with the screen's frames while a page is held.
 @property CADisplayLink *holding;
 @property CFTimeInterval heldSince;
+// Where the window's top left was when Blood last asked, and whether Blood is about to ask again.
+@property NSPoint corner;
+@property bool moving;
 // Where the three window buttons go, or empty while they are hidden.
 @property(nonatomic) NSRect buttons;
 - (instancetype)initWithHost:(uint64_t)host ident:(uint64_t)ident;
+- (void)setOwner:(ArdiaCoreWindow *)owner;
 - (void)raiseOwner;
 - (void)detach;
 @end
@@ -50,14 +54,7 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
     _window = (__bridge NSWindow *)blood_mac_nswindow(host);
     _canvas = (__bridge NSView *)blood_mac_view(host);
     if (!_window || !_canvas) return nil;
-    // Chromium needs an owner for its tabs, and puts a page's own dialogs over it. So it lies unseen over the page, and every
-    // click goes through it.
-    _owner = [[NSClassFromString(@"ArdiaCoreWindow") alloc] initWithContentRect:_window.frame];
-    _owner.delegate = [BloodiaTabs shared];
-    _owner.window.title = _window.title;
-    _owner.window.alphaValue = 0;
-    _owner.window.ignoresMouseEvents = YES;
-    _owner.window.excludedFromWindowsMenu = YES;
+    [self setOwner:unseenOwner(_window.frame)];
 
     _glass = [[BloodiaGlass alloc] initWithFrame:_canvas.frame];
     _glass.owner = self;
@@ -73,17 +70,47 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
                                        @UI_MAC_WINDOW_DID_FAIL_TO_EXIT_FULLSCREEN_NOTIFICATION ]) {
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:) name:name object:_window];
     }
-    // AppKit may take the unseen window for the one in use: when another closes, and after a drag.
-    for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidBecomeMainNotification ]) {
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(takeOver) name:name object:_owner.window];
-    }
+    _corner = self.topLeft;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(moved) name:NSWindowDidMoveNotification object:_window];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(leftKeyboard) name:NSWindowDidResignKeyNotification object:_window];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(visibilityChanged:) name:NSWindowDidChangeOcclusionStateNotification object:_window];
     [self fit];
     return self;
 }
 
+- (NSPoint)topLeft { return NSMakePoint(NSMinX(_window.frame), NSMaxY(_window.frame)); }
+
+// It comes many times while the person drags the window.
+- (void)moved {
+    if (_moving) return;
+    _moving = true;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.moving = false;
+        drain();
+    });
+}
+
 - (bool)visible { return _window.occlusionState & NSWindowOcclusionStateVisible; }
+
+- (void)setOwner:(ArdiaCoreWindow *)owner {
+    _owner = owner;
+    owner.window.title = _window.title;
+    // AppKit may take the unseen window for the one in use: when another closes, and after a drag.
+    for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidBecomeMainNotification ]) {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(takeOver) name:name object:owner.window];
+    }
+}
+
+- (void)changeOwner:(ArdiaCoreWindow *)owner {
+    ArdiaCoreWindow *old = _owner;
+    [NSNotificationCenter.defaultCenter removeObserver:self name:nil object:old.window];
+    [_window removeChildWindow:old.window];
+    [old.window orderOut:nil];
+    dispatch_async(dispatch_get_main_queue(), ^{ [old close]; });
+    [self setOwner:owner];
+    [self fitOwner];
+    [self raiseOwner];
+}
 
 - (void)visibilityChanged:(NSNotification *)note {
     if (self.visible) dispatch_async(dispatch_get_main_queue(), ^{ drain(); });
@@ -273,6 +300,18 @@ bool bloodia_open_window(uint64_t host, uint64_t ident) {
 
 // Blood calls this once its window is on the screen.
 void bloodia_window_shown(uint64_t ident) { [windowNumbered(ident) raiseOwner]; }
+
+// The screen's points count up, the window's down.
+bool bloodia_window_moved(uint64_t ident, float *by, size_t count) {
+    BloodiaWindow *window = windowNumbered(ident);
+    if (!window || count < 2) return false;
+    NSPoint was = window.corner, now = window.topLeft;
+    if (NSEqualPoints(was, now)) return false;
+    window.corner = now;
+    by[0] = now.x - was.x;
+    by[1] = was.y - now.y;
+    return true;
+}
 
 bool bloodia_exposed(uint64_t ident) { return windowNumbered(ident).visible; }
 

@@ -1,0 +1,197 @@
+/// Which backdrop is drawn where.
+namespace skin
+
+test "a picture fills the window and is cut off evenly" {
+    assert cover_box(1000.0, 500.0, ui.Size { w: 100.0, h: 100.0 }) == ui.Rect.new(0.0, -250.0, 1000.0, 1000.0)
+    assert cover_box(500.0, 1000.0, ui.Size { w: 200.0, h: 100.0 }) == ui.Rect.new(-750.0, 0.0, 2000.0, 1000.0)
+}
+
+/// The parts of the window whose key path ends in `key` under `path`.
+priv fn has(w: ui.Scene<Act>, path: [str]) -> bool {
+    let id = ui.key("window")
+    for key in path { id = id.child(key) }
+    w.rect_of(id).is_some()
+}
+
+priv fn shows(backdrop: Backdrop, move body: Body, art: Art, blood: u8) -> ui.Scene<Act> {
+    let d = desk(.Linux, move body)
+    d.win.backdrop = backdrop
+    d.win.blood = blood
+    d.art = art
+    open(d)
+}
+
+priv fn fresh() -> Body { .NewTab(NewTabView { recent: [Recent { id: 4, title: "One", host: "a.example" }] }) }
+
+/// Any image will do: only whether there is one counts here.
+priv fn painted() -> Art {
+    let .Some(slot) = ui.ExternalSlot.new(1) else { return Art {} }
+    let id = ui.ImageId.external(slot)
+    Art { dark: id, moon: id, abbey_dark: id, pool_ready: true, picture: id, picture_size: ui.Size { w: 300.0, h: 200.0 }, veil_dark: id, veil_light: id }
+}
+
+test "each choice draws its own backdrop on the new tab page and at the sidebar's foot" {
+    let art = painted()
+    let own = [("blood", Backdrop.Blood), ("dark", Backdrop.Cathedral), ("own", Backdrop.Picture)]
+    for (_, chosen) in own {
+        let page = shows(chosen, fresh(), art, 50)
+        let web = shows(chosen, .Page, art, 50)
+        for (key, whose) in own {
+            assert has(page, [key.clone()]) == (whose == chosen)
+            assert has(web, ["sidebar", "in", key.clone()]) == (whose == chosen)
+        }
+        assert has(page, ["moon"]) == (chosen == .Cathedral)
+        // Nobody has looked at this picture, so its words need the veil.
+        assert has(page, ["words-veil"]) == (chosen == .Picture)
+    }
+}
+
+test "with no blood, or no picture, the page is plain and works" {
+    for (backdrop, art, blood) in [(Backdrop.Blood, painted(), 0u8), (Backdrop.Picture, Art {}, 50u8)] {
+        let page = shows(backdrop, fresh(), art, blood)
+        for key in ["blood", "own", "own-dim", "dark", "moon", "words-veil"] { assert !has(page, [key.clone()]) }
+        assert has(page, ["address"]) && has(page, ["recent-4"])
+    }
+}
+
+/// How much of the picture shows.
+priv fn picture_shown(w: ui.Scene<Act>) -> f32 {
+    let id = ui.key("window").child("own").child("in").child("image")
+    for i in 0..w.slab.shown.id.len() { if w.slab.shown.id[i] == id { return w.slab.shown.style[i].opacity } }
+    0.0
+}
+
+/// How much of the blood shows in the box at `path`.
+priv fn shown(w: ui.Scene<Act>, path: [str]) -> f32 {
+    let id = ui.key("window")
+    for key in path { id = id.child(key) }
+    for i in 0..w.slab.shown.id.len() { if w.slab.shown.id[i] == id.child("in") { return w.slab.shown.style[i].opacity } }
+    -1.0
+}
+
+test "the blood is asked for before it can be drawn, and fades in when it can, once" {
+    let d = desk(.Linux, fresh())
+    d.win.backdrop = .Blood
+    let w = ui.Scene.open<Act>(1024, 1000.0, 700.0)
+    w.input_with(mut d, .Tick { now_ns: 1_000_000_000 }, paint_desk, on_desk)
+    step(mut w, d)
+    assert shown(w, ["blood"]) == UNSEEN && !w.wants_frame_now()
+    assert has(w, ["address"]) && has(w, ["recent-4"])
+    d.art.pool_ready = true
+    w.invalidate()
+    step(mut w, d)
+    assert w.wants_frame_now()
+    w.input_with(mut d, .Tick { now_ns: 1_200_000_000 }, paint_desk, on_desk)
+    step(mut w, d)
+    assert shown(w, ["blood"]) > 0.05 && shown(w, ["blood"]) < 0.95
+    w.input_with(mut d, .Tick { now_ns: 4_000_000_000 }, paint_desk, on_desk)
+    step(mut w, d)
+    assert shown(w, ["blood"]) == 1.0 && !w.wants_frame_now()
+    // The next new tab has it at once.
+    d.win.body = .Page
+    w.invalidate()
+    step(mut w, d)
+    d.win.body = fresh()
+    w.invalidate()
+    step(mut w, d)
+    assert shown(w, ["blood"]) == 1.0 && !w.wants_frame_now()
+}
+
+test "the person's picture fades in when the window gets it, and again after it was gone" {
+    let d = desk(.Linux, fresh())
+    d.win.backdrop = .Picture
+    let w = ui.Scene.open<Act>(1024, 1000.0, 700.0)
+    let now: u64 = 1_000_000_000
+    for _ in 0..2 {
+        // The page is plain and works while the picture is read.
+        d.art = Art {}
+        for _ in 0..2 {
+            now += 4_000_000_000
+            w.invalidate()
+            w.input_with(mut d, .Tick { now_ns: now }, paint_desk, on_desk)
+            step(mut w, d)
+        }
+        assert !has(w, ["own"]) && has(w, ["address"]) && !w.wants_frame_now()
+        d.art = painted()
+        w.invalidate()
+        step(mut w, d)
+        assert picture_shown(w) < 0.05 && w.wants_frame_now()
+        now += 200_000_000
+        w.input_with(mut d, .Tick { now_ns: now }, paint_desk, on_desk)
+        step(mut w, d)
+        assert picture_shown(w) > 0.05 && picture_shown(w) < 0.95
+        now += 4_000_000_000
+        w.input_with(mut d, .Tick { now_ns: now }, paint_desk, on_desk)
+        step(mut w, d)
+        assert picture_shown(w) == 1.0 && !w.wants_frame_now()
+    }
+}
+
+test "a page with the sidebar hidden has the window get ready for the blood, and then draws none" {
+    for (backdrop, blood, asks) in [(Backdrop.Blood, 50u8, true), (Backdrop.Blood, 0, false), (Backdrop.Cathedral, 50, false), (Backdrop.Picture, 50, false)] {
+        let d = desk(.Linux, .Page)
+        d.win.side_shown = false
+        d.win.backdrop = backdrop
+        d.win.blood = blood
+        let w = open(d)
+        assert (shown(w, ["blood"]) > 0.0) == asks
+        d.art.pool_ready = true
+        w.invalidate()
+        step(mut w, d)
+        assert !has(w, ["blood"])
+    }
+}
+
+test "the still blood keeps off the words at every size and amount" {
+    for (w, h) in [(1000.0f32, 700.0f32), (1440.0, 960.0), (2200.0, 1300.0), (480.0, 600.0), (900.0, 300.0)] {
+        for blood in [1u8, 50, 100] {
+            let place = pool_place(desk(.Linux, fresh()).win, w, h)
+            let p = still_pool(place, blood, .Page)
+            let n: u64 = 0
+            for b in p.balls { if b.r > 0.0 { n += 1; assert b.y + b.r <= place.text.y || b.x + b.r <= place.text.x || b.x - b.r >= place.text.right() } }
+            assert n >= 7 && (blood == 1 || n >= 18)
+            assert (h - p.level - pool_at_rest(h, blood)).abs() < 0.01
+            assert still_pool(place, blood, .Foot).balls[0].r == 0.0
+        }
+    }
+}
+
+test "the middle layout takes typing, Enter and a recent page" {
+    for backdrop in [Backdrop.Blood, Backdrop.Picture] {
+        let d = desk(.Linux, fresh())
+        d.win.backdrop = backdrop
+        d.art = painted()
+        let w = open(d)
+        let words = new_tab_words(d.win, 1000.0, 700.0, 280.0)
+        click(mut w, mut d, words[0].x + 80.0, words[0].y + 20.0)
+        w.input_with(mut d, .Commit { text: "x" }, paint_desk, on_desk)
+        w.input_with(mut d, .Key { key: .Enter }, paint_desk, on_desk)
+        click(mut w, mut d, words[1].x + 40.0, words[1].y + 16.0)
+        assert d.did == [Act.EditHome, Act.Type { text: "x" }, Act.Go { mods: ui.Mods {} }, Act.PickRecent { id: 4 }]
+    }
+}
+
+test "a window at rest draws nothing, whatever lies behind it" {
+    for backdrop in [Backdrop.Blood, Backdrop.Picture] {
+        for body in [Body.Page, fresh()] {
+            let d = desk(.Linux, body.clone())
+            d.win.backdrop = backdrop
+            d.art = painted()
+            let w = open(d)
+            assert !w.wants_frame_now()
+            assert w.step_with(d, mut ui.FakeShell {}, ui.OutlineText {}, paint_desk) is .Idle
+        }
+    }
+}
+
+test "only the Cathedral has its window in the command bar, and the rows get the room" {
+    for backdrop in [Backdrop.Blood, Backdrop.Cathedral, Backdrop.Picture] {
+        let d = desk(.Linux, .Page)
+        d.win.backdrop = backdrop
+        d.win.command = .Some(CommandView { field: ui.TextField {}, rows: [.Search { text: "one", engine: "Google" }] })
+        d.art = painted()
+        let w = ui.Scene.open<Act>(1024, 1440.0, 960.0)
+        step(mut w, d)
+        assert has(w, ["command", "in", "panel", "in", "abbey"]) == (backdrop == .Cathedral)
+    }
+}

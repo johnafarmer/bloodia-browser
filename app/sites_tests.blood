@@ -1,0 +1,52 @@
+namespace app
+
+test "each call names its service, and an origin can not break out of its quotes" {
+    assert SiteCall.List.service() == ("ac_site_settings_origins", "{}")
+    assert SiteCall.Read { origin: "https://a.test" }.service() == ("ac_site_settings_get", "{\"origin\":\"https://a.test\"}")
+    let (_, args) = SiteCall.Forget { origin: "https://a.test\",\"x\":\"" }.service()
+    assert std.json.Cursor.new(args).field("origin")?.as_str()? == "https://a.test\",\"x\":\""
+    assert std.json.Cursor.new(args).opt_field("x")?.is_none()
+}
+
+test "an answer is saved in the engine's words, and taking it back is its default" {
+    let saves = SiteCall.Answer { origin: "https://a.test", kind: "camera", setting: .Some(.Block) }
+    assert saves.service() == ("ac_site_settings_set", "{\"origin\":\"https://a.test\",\"type\":\"camera\",\"value\":\"block\"}")
+    let (_, args) = SiteCall.Answer { origin: "https://a.test", kind: "camera", setting: .None }.service()
+    assert args.contains("\"value\":\"default\"")
+}
+
+test "a site's answers come in a fixed order, and say which were saved for it" {
+    let reply = "{\"settings\":{\"midi\":{\"isDefault\":true,\"value\":\"ask\"},\"sound\":{\"isDefault\":true,\"value\":\"allow\"},\"camera\":{\"isDefault\":false,\"value\":\"block\"},\"popups\":{\"isDefault\":true,\"value\":\"new-word\"}}}"
+    assert read_answers(reply)? == [SiteAnswer { kind: "camera", setting: .Block, saved: true }, SiteAnswer { kind: "sound", setting: .Allow, saved: false }]
+}
+
+test "a reply that is a refusal never reads as no sites or no answers" {
+    let no = "{\"error\":\"origin must be an http(s) origin\"}"
+    assert (try read_sites(no)) is .Err(_)
+    assert (try read_answers(no)) is .Err(_)
+    assert !site_call_worked(no) && !site_call_worked("") && site_call_worked("{\"ok\":true}")
+    assert read_sites("{\"origins\":[\"https://a.test\"]}")? == ["https://a.test"]
+}
+
+test "a page's site is read, read again after a change, and a late reply about another is ignored" {
+    let b = browsing(1)
+    let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "https://1.test/x", failed: false } })
+    b.look_at_site(b.page_at(0))
+    let read = SiteCall.Read { origin: "https://1.test" }
+    assert b.take_ops() == [EngineOp.CallSites { profile: DEFAULT_PROFILE, call: read.clone() }]
+    let reply = "{\"settings\":{\"camera\":{\"isDefault\":false,\"value\":\"block\"}}}"
+    let _ = b.on(.SitesReplied { profile: DEFAULT_PROFILE, call: .Read { origin: "https://2.test" }, reply: reply.clone() })
+    let _ = b.on(.SitesReplied { profile: ProfileId { n: 9 }, call: read.clone(), reply: reply.clone() })
+    assert b.site is .Some(s) && s.answers.is_none()
+    let _ = b.on(.SitesReplied { profile: DEFAULT_PROFILE, call: read.clone(), reply: reply.clone() })
+    assert b.site is .Some(s) && s.answers == .Some([SiteAnswer { kind: "camera", setting: .Block, saved: true }])
+    assert brief(b.on(.SitesReplied { profile: DEFAULT_PROFILE, call: .Forget { origin: "https://1.test" }, reply: "{\"ok\":true}" })) == "sites ac_site_settings_get"
+    let _ = b.on(.SitesReplied { profile: DEFAULT_PROFILE, call: read.clone(), reply: "" })
+    assert b.site is .Some(s) && s.answers.is_none()
+}
+
+test "an origin has a scheme, a host and a port, and only a web address has one" {
+    assert origin_of("https://a.test:8443/x?y#z") == "https://a.test:8443"
+    assert origin_of("http://user:pw@a.test/") == "http://a.test"
+    assert origin_of("about:blank") == "" && origin_of("file:///a") == ""
+}

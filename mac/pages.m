@@ -74,10 +74,17 @@ static NSView *crashNotice(NSRect frame) {
     tab.view.frame = self.frame;
     tell((Notice){.kind = NoticeOpened, .page = _ident}, nil);
     [self tabDidChangeSecurity:tab];
+    [self tabDidChangeZoom:tab];
     [self note];
 }
 
 - (NSRect)frame { return [_window frameOf:_place]; }
+
+// The engine asks this for every right-click menu, right before it opens it.
+- (BOOL)respondsToSelector:(SEL)method {
+    if (method == NSSelectorFromString(@"tab:shareFromContextMenu:")) nameOwner(_tab.view, _window.owner.window);
+    return [super respondsToSelector:method];
+}
 
 - (void)setPlace:(NSRect)place {
     _place = place;
@@ -225,9 +232,15 @@ static NSView *crashNotice(NSRect frame) {
 - (void)tabDidChangeAudio:(id)tab { [self note]; }
 - (void)tabDidChangeSecurity:(ArdiaCoreTab *)tab {
     NSDictionary *info = tab.securityInfo;
-    NSUInteger at = [@[@"secure", @"mixed", @"insecure", @"certificateError"] indexOfObject:info[@"level"] ?: @""];
-    tell((Notice){.kind = NoticeLinked, .page = _ident, .flags = at == NSNotFound ? 0 : (uint32_t)at + 1}, utf8(info[@"url"] ?: @""));
+    NSString *level = info[@"level"];
+    NSUInteger flags = [@[@"secure", @"mixed", @"insecure", @"certificateError"] indexOfObject:level ?: @""];
+    NSDictionary *cert = info[@"certificate"], *issuer = [cert isKindOfClass:NSDictionary.class] ? cert[@"issuer"] : nil;
+    if (![issuer isKindOfClass:NSDictionary.class]) issuer = nil;
+    NSString *name = [issuer[@"organizations"] firstObject] ?: issuer[@"displayName"];
+    tell((Notice){.kind = NoticeLinked, .page = _ident, .flags = flags == NSNotFound ? 0 : (uint32_t)flags + 1},
+         utf8([NSString stringWithFormat:@"%@\n%@", info[@"url"] ?: @"", name ?: @""]));
 }
+- (void)tabDidChangeZoom:(ArdiaCoreTab *)tab { tell((Notice){.kind = NoticeZoomed, .page = _ident, .flags = (uint32_t)lround(tab.zoomFactor * 100)}, nil); }
 
 // For a page that will not load the engine commits its own error page first, and then says why.
 - (void)tabDidCommitDocument:(id)tab {
@@ -254,12 +267,17 @@ static NSView *crashNotice(NSRect frame) {
 // Bloodia has no screen for this yet, so it gets the answer a person who declines would give. A file chooser is not here:
 // without an answer from us the engine brings up the system's own panel.
 - (void)tab:(id)tab externalAppRequest:(NSDictionary *)request {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [engineClass() resolveExternalApp:request[@"id"] open:NO remember:NO];
-    });
-    tellRefused(tab, RefusedOther);
+    tellLink(tab, request);
 }
 @end
+
+// A page that waits, and that no page of ours opened.
+static void tellArrival(uint64_t offer, uint64_t window, bool background) {
+    ArdiaCoreTab *tab = offers[@(offer)];
+    if (!tab) return;
+    NSString *text = [NSString stringWithFormat:@"%@\n%@", tab.profile.path.lastPathComponent, tab.url];
+    tell((Notice){.kind = NoticeArrived, .window = window, .value = offer, .flags = background}, utf8(text));
+}
 
 @implementation BloodiaTabs
 + (instancetype)shared {
@@ -270,16 +288,23 @@ static NSView *crashNotice(NSRect frame) {
 
 - (void)window:(ArdiaCoreWindow *)owner didInsertTab:(ArdiaCoreTab *)tab opener:(ArdiaCoreTab *)opener disposition:(NSString *)how {
     if (opening) return;
-    BloodiaPage *from = pageOf(opener);
-    uint64_t window = from.window.ident;
+    // Bloodia has no private windows, so a private page comes from nowhere.
+    bool known = !tab.profile.offTheRecord, alone = wasAsked(owner);
+    BloodiaPage *from = known && !alone ? pageOf(opener) : nil;
+    BloodiaWindow *home = from ? from.window : windowOwning(owner);
+    // An extension's page has no opener, but the engine made it for one of our windows or asked for one.
+    bool arrives = known && !from && (home || alone);
     if (!offers) offers = [NSMutableDictionary dictionary];
     offers[@(++lastOffer)] = tab;
-    bool background = [how isEqualToString:@"background"];
+    bool background = [how isEqualToString:@"background_tab"];
     uint64_t offer = lastOffer;
+    // The window's first page brings the others along, once it has one of Blood's.
+    if (alone && !isFirstIn(owner, tab) && known) return;
     // The engine gives the page its address once this call returns.
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (arrives) return tellArrival(offer, home.ident, background);
         if (!offers[@(offer)]) return;
-        tell((Notice){.kind = NoticeOffer, .page = from.ident, .window = window, .value = offer, .flags = background}, utf8(tab.url));
+        tell((Notice){.kind = NoticeOffer, .page = from.ident, .window = home.ident, .value = offer, .flags = background}, utf8(tab.url));
     });
 }
 
@@ -300,6 +325,13 @@ static NSView *crashNotice(NSRect frame) {
     BloodiaWindow *window = [leaving objectForKey:tab];
     [leaving removeObjectForKey:tab];
     [window closeWhenEmpty];
+    // The next page speaks for the window now. A private one was refused by itself.
+    ArdiaCoreTab *next = leaveAsked(owner, tab);
+    if (!next || next.profile.offTheRecord) return;
+    NSArray<NSNumber *> *waiting = [offers allKeysForObject:next];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (NSNumber *offer in waiting) tellArrival(offer.unsignedLongLongValue, 0, false);
+    });
 }
 
 // A key the page saw and left alone. Command with an arrow moves the cursor in a page's text field, which the page does
@@ -324,8 +356,10 @@ static NSView *crashNotice(NSRect frame) {
 - (void)window:(id)owner autofillPrompt:(NSDictionary *)prompt forTab:(ArdiaCoreTab *)tab {
     dispatch_async(dispatch_get_main_queue(), ^{ [tab resolveAutofillPrompt:[prompt[@"id"] integerValue] action:@"dismiss"]; });
 }
-- (void)window:(id)owner confirmCloseWithDownloads:(int)count completion:(void (^)(BOOL))completion { completion(YES); }
+- (void)window:(id)owner confirmCloseWithDownloads:(int)count completion:(void (^)(BOOL))completion { askClosing(completion); }
 @end
+
+uint64_t pageNumber(ArdiaCoreTab *tab) { return pageOf(tab).ident; }
 
 void tellRefused(ArdiaCoreTab *tab, uint64_t wish) {
     tell((Notice){.kind = NoticeRefused, .page = pageOf(tab).ident, .value = wish}, nil);
@@ -342,6 +376,7 @@ void forgetPages(void) {
     pages = nil;
     offers = nil;
     leaving = nil;
+    forgetAsked();
 }
 
 // `adopt` is an offer's number, or 0. `like` is a page whose back and forward list to copy, or 0.
@@ -354,8 +389,16 @@ void bloodia_open_page(uint64_t ident, uint64_t window, const uint8_t *profile, 
     ArdiaCoreTab *offered = offers[@(adopt)];
     [offers removeObjectForKey:@(adopt)];
     if (offered) {
-        [page.window.owner adoptTab:offered];
+        ArdiaCoreWindow *made = takeAsked(offered);
+        if (made) {
+            [page.window changeOwner:made];
+            for (ArdiaCoreTab *tab in [made tabsForProfile:offered.profile]) {
+                for (NSNumber *offer in [offers allKeysForObject:tab]) tellArrival(offer.unsignedLongLongValue, window, true);
+            }
+        } else [page.window.owner adoptTab:offered];
         [page take:offered];
+        // It became a file before Blood had it, and nobody heard of that.
+        if (!offered.loading && offered.url.length && !page.committed.length) tell((Notice){.kind = NoticeBecameFile, .page = ident}, nil);
         return;
     }
     withProfile(text(profile, profileLength), ^(ArdiaCoreProfile *found) {
@@ -391,6 +434,7 @@ void bloodia_page_color(uint32_t rgb) {
 }
 
 void bloodia_leave_full_screen(uint64_t page) { [numbered(page).tab exitFullscreen]; }
+void bloodia_zoom(uint64_t page, uint32_t percent) { numbered(page).tab.zoomFactor = percent / 100.0; }
 void bloodia_mute(uint64_t page, bool muted) { numbered(page).tab.muted = muted; }
 void bloodia_show(uint64_t page) { [numbered(page) show]; }
 void bloodia_hide(uint64_t page) { [numbered(page) hide]; }

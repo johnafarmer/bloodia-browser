@@ -5,14 +5,22 @@ namespace skin
 @derive(Copy)
 priv struct RowSpot { pub at: ui.Rect, pub opacity: f32 }
 
-/// The window color over the engraving, down past the last row. It goes under the rest of the sidebar.
-fn shade(mut v: ui.View<Act>, s: SidebarView, top: f32, look: Look) {
+/// The window color over the backdrop, down past the last row. It goes under the rest of the sidebar.
+fn shade(mut v: ui.View<Act>, s: SidebarView, top: f32, blood: u8, look: Look) {
     let end = top + LIST_TOP + list_shape(s.rows).height(s.rows)
     // Scrolling comes and goes with the window's size, at once. Only the tabs move the shadow slowly.
     let slow = v.spring("dusk", end, DUSK)
-    let to = sink(look.h, plate(look.w, look.h, look.side).s, if sink(look.h, 1.0, end).scrolls { end } else { slow })
+    let to = look.sinks(if sink(look.h, 1.0, end).scrolls { end } else { slow }, blood)
     fill(mut v, "shade", ui.Rect.new(0.0, 0.0, look.side, to.solid), look.p.chrome)
-    veil(mut v, "dusk", ui.Rect.new(0.0, to.solid, look.side, to.clear - to.solid), .Up, look.p.chrome, look.p.stone)
+    if look.has_picture() && !to.scrolls { dusk_over_picture(mut v, to.solid, look) }
+    else { veil(mut v, "dusk", ui.Rect.new(0.0, to.solid, look.side, to.clear - to.solid), .Up, look.p.chrome, look.p.stone) }
+}
+
+/// How far the still pool climbs at the window's side.
+priv const WALL: f32 = 10.0
+
+priv fn Look.sinks(look: Look, end: f32, blood: u8) -> Sink {
+    if look.backdrop == .Cathedral { sink(look.h, plate(look.w, look.h, look.side).s, end) } else { sink_below(look.h, end, if look.backdrop == .Blood { look.h - pool_at_rest(look.h, blood) - WALL } else { look.h }) }
 }
 
 fn tabs(mut v: ui.View<Act>, frame: Frame, s: SidebarView, b: Bleeding, top: f32, look: Look) {
@@ -98,7 +106,8 @@ struct ListSpots {
 
 priv fn list_box(mut v: ui.View<Act>, s: SidebarView, l: ListSpots, m: Margin, b: Bleeding, top: f32, look: Look) {
     v.stack("rows", fixed(look.side, l.h, ui.StyleId.none())) { mut v => list_rows(mut v, s, l, m, b, top, look) }
-    v.on_input() { move e => scrolled(e) }
+    // The pool lies below the last tab too.
+    v.on_input() { move e => if look.feels && !(e.kind is .Wheel { .. }) { on_pool(e) } else { scrolled(e) } }
 }
 
 /// The wheel goes only to the front control that asks for input, so each row passes it on this way.

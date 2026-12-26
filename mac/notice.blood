@@ -18,6 +18,9 @@ const ICON_FILE: u32 = 11
 /// A box of work is done.
 const WORKED: u32 = 31
 
+/// The answer to `Mac.service`, which `hear` matches with its call.
+const SERVED: u32 = 33
+
 /// The app menu's Quit, which is a command for the window the person is in.
 const QUIT_ASKED: u32 = 20
 
@@ -34,12 +37,14 @@ priv fn event_of(n: Notice, text: str) -> Option<app.Event> {
         6 => .Sound { playing: on }
         7 => .NotOpened
         8 => return .Some(.PageClosed { page })
-        34 => .Linked { link: match n.flags { 1 => .Secure, 2 => .Mixed, 3 => .Open, 4 => .BadCertificate, _ => .Unknown }, url: text.clone() }
+        34 => linked(n.flags, text)
+        35 => .Zoomed { percent: std.num.min(n.flags, 1000).to_u16() }
         9 => .Crashed
         10 => {
             let opener: Option<app.PageId> = if n.page == 0 { .None } else { .Some(page) }
             return .Some(.PageOffered { opener, adopt: "${n.value}", url: text.clone(), background: on })
         }
+        39 => return .Some(arrival(n, text))
         12 => return .Some(.PageWanted { page })
         13 => return .Some(.PagePressed { window: app.WindowId { n: n.window }, page: if n.page == 0 { .None } else { .Some(page) } })
         14 => return .Some(.Quitting)
@@ -48,7 +53,7 @@ priv fn event_of(n: Notice, text: str) -> Option<app.Event> {
         17 => return .Some(.WindowBlurred { window: app.WindowId { n: n.window } })
         18 => {
             let from: Option<app.PageId> = if n.page == 0 { .None } else { .Some(page) }
-            let wish: app.Wish = match n.value { 0 => .Download, 1 => .Extension, _ => .Other }
+            let wish: app.Wish = match n.value { 0 => .Extension, _ => .Other }
             return .Some(.Refused { page: from, wish })
         }
         21 => .Progress { percent: std.num.min(n.flags, 100).to_u8() }
@@ -57,12 +62,37 @@ priv fn event_of(n: Notice, text: str) -> Option<app.Event> {
             let path: Option<str> = if on { .Some(text.clone()) } else { .None }
             return .Some(.FilePicked { window: app.WindowId { n: n.window }, kind: if n.value == 1 { .Folder } else { .Image }, path })
         }
+        25 => return app.download_news(text)
+        26 => return .Some(.FileMissing { id: app.DownloadId { n: n.value } })
+        27 => return .Some(.ClosingAsked { request: n.value })
+        28 => return .Some(.PageBecameFile { page })
         19 => return .Some(look_of(n.flags))
         22 => return .Some(.PageFilled { page, on })
+        29 => return .Some(.PowerSaved { on })
         23 => return .Some(.WindowFilled { window: app.WindowId { n: n.window }, on })
+        36 => return asked(page, text)
+        32 => return .Some(.AskGone { id: text.clone() })
         _ => return .None
     }
     .Some(.PageChanged { page, change })
+}
+
+/// How a page came. The text is its address and, on the next line, who signed its certificate.
+priv fn linked(level: u32, text: str) -> app.PageChange {
+    let end = (try text.find("\n")).ok() ?? text.len()
+    let issuer = if end < text.len() { text[end + 1..].clone() } else { "" }
+    let link: app.Link = match level { 1 => .Secure { issuer }, 2 => .Mixed, 3 => .Open, 4 => .BadCertificate, _ => .Unknown }
+    .Linked { link, url: text[..end].clone() }
+}
+
+/// A page of a profile that is not one of Bloodia's comes from nowhere, and is refused.
+priv fn arrival(n: Notice, text: str) -> app.Event {
+    let adopt = "${n.value}"
+    let background = n.flags & 1 != 0
+    let line = text.find("\n") ?? text.len()
+    let url = if line < text.len() { text[line + 1..text.len()].clone() } else { "" }
+    let .Some(profile) = app.ProfileId.from_folder(text[0..line].clone()) else { return .PageOffered { opener: .None, adopt, url, background } }
+    .PageArrived { window: if n.window == 0 { .None } else { .Some(app.WindowId { n: n.window }) }, profile, adopt, url, background }
 }
 
 priv fn look_of(flags: u32) -> app.Event { .SystemLook { light: flags & 1 != 0, less_motion: flags & 2 != 0 } }

@@ -66,3 +66,21 @@ fn cut_row(frame: Frame, side: f32, s: SidebarView, foot: f32) -> Option<ui.Rect
     }
     .None
 }
+
+/// A button of one or two words on a panel, `h` high with its top at `y`, ending at `right`. With `line` it has a frame.
+/// Answers where it starts.
+fn word_button(mut v: ui.View<Act>, key: str, label: str, right: f32, y: f32, h: f32, pad: f32, line: bool, look: Look, act: Act) -> f32 {
+    let p = look.p
+    let plain = Ink { color: if line { p.text } else { p.second }, under: p.overlay, under_end: p.overlay }
+    let wide = words_width(mut v, label, plain).ceil() + 1.0
+    let at = ui.Rect.new(right - wide - pad * 2.0, y, wide + pad * 2.0, h)
+    let over = v.hover_within(v.scope_id().child(key).child("in"))
+    let style = v.style(ui.Style {
+        radius: 3.0, bg: .Some(if over { p.pressed } else { p.overlay }), border_w: if line { 1.0 } else { 0.0 }, border: .Some(p.frame)
+    })
+    place(mut v, key, at, style) { mut v =>
+        hit(mut v, label, at.w, at.h, look, false, act)
+        let _ = words_before(mut v, "label", label, pad + wide, h, Ink { color: if over { p.bright } else { plain.color }, ..plain })
+    }
+    at.x
+}

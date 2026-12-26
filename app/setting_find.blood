@@ -1,0 +1,48 @@
+/// Finding a setting by words.
+namespace app
+
+/// A setting on the page, or a whole section when `id` is empty.
+@derive(Eq, Show)
+pub struct FoundSetting { pub section: skin.Section, pub id: str }
+
+/// What fits `text` for a person in `profile`, in the order of the page, each section before its settings. Every word of
+/// `text` has to begin a word a person can read there, or one of the hidden `words`. A setting has its section's name to
+/// help, but not that alone. No words find nothing.
+pub fn Settings.find(s: Settings, text: str, profile: ProfileId) -> Vec<FoundSetting> {
+    let typed = skin.words_of(text)
+    let found: Vec<FoundSetting> = []
+    if typed.is_empty() { return found }
+    for sign in skin.SECTIONS {
+        let section = sign.is
+        if !s.fills(section) { continue }
+        if fits(typed, "${sign.name} ${sign.words}") { found.push(FoundSetting { section, id: "" }) }
+        for what in s.list {
+            if what.about.section == section && s.shows(what, profile) && what.fits(typed, sign.name) { found.push(FoundSetting { section, id: what.about.id.clone() }) }
+        }
+    }
+    found
+}
+
+/// Whether there is anything in the section: a setting, or a body of its own.
+fn Settings.fills(s: Settings, section: skin.Section) -> bool { section == .Privacy || s.list.any({ x => x.about.section == section }) }
+
+/// Everything there is to read about it, and its `words`.
+priv fn Setting.readable(s: Setting) -> str {
+    let a: view About = s.about
+    let all = "${a.title} ${a.name} ${a.note} ${a.words}"
+    if s.kind is .Choice { of, .. } { for p in of { all = "$all ${p.name} ${p.note}" } }
+    all
+}
+
+priv fn Setting.fits(s: Setting, typed: Vec<str>, section: str) -> bool {
+    let own = skin.words_of(s.readable())
+    let name = skin.words_of(section)
+    typed.any({ t => begins(own, t) }) && typed.all({ t => begins(own, t) || begins(name, t) })
+}
+
+priv fn fits(typed: Vec<str>, readable: str) -> bool {
+    let words = skin.words_of(readable)
+    typed.all({ t => begins(words, t) })
+}
+
+priv fn begins(words: Vec<str>, t: str) -> bool { words.any({ w => w.starts_with(t) }) }

@@ -1,0 +1,97 @@
+/// Every backdrop, dark and light: the new tab page, a web page and the command bar.
+namespace skin.gallery
+
+/// The made-up picture of the person's. `White` and `Black` are the hardest ones to read words on.
+@derive(Copy, Eq)
+pub enum Own { Hills, White, Black }
+
+pub const OWN_W: u64 = 960
+pub const OWN_H: u64 = 640
+
+/// RGBA, `OWN_W` by `OWN_H`: a pale sky with a sun over three rows of hills, or one color.
+fn own_pixels(own: Own) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(OWN_W * OWN_H * 4)
+    for y in 0..OWN_H {
+        for x in 0..OWN_W {
+            let (r, g, b) = match own { .White => (255u8, 255u8, 255u8), .Black => (0u8, 0u8, 0u8), .Hills => hills(x.to_f32(), y.to_f32()) }
+            for part in [r, g, b, 255u8] { out.push(part) }
+        }
+    }
+    out
+}
+
+priv fn hills(x: f32, y: f32) -> (u8, u8, u8) {
+    for (top, high, wide, r, g, b) in [(520.0f32, 34.0f32, 71.0f32, 30u8, 52u8, 48u8), (440.0, 52.0, 113.0, 62, 96, 88), (350.0, 60.0, 167.0, 128, 156, 150)] {
+        if y > top + high * std.f32.sin(x / wide + top) { return (r, g, b) }
+    }
+    let (dx, dy) = (x - 610.0, y - 190.0)
+    if dx * dx + dy * dy < 3600.0 { return (255, 246, 214) }
+    let t = y / 420.0
+    ((112.0 + 130.0 * t).min(250.0).to_u8(), (164.0 + 52.0 * t).min(250.0).to_u8(), (206.0 - 18.0 * t).to_u8())
+}
+
+priv fn name_of(b: skin.Backdrop) -> str { match b { .Blood => "pool", .Cathedral => "cathedral", .Picture => "picture" } }
+
+fn behind(win: skin.WindowView, backdrop: skin.Backdrop) -> skin.WindowView {
+    let w = win.clone()
+    w.backdrop = backdrop
+    w.picture = if backdrop == .Picture { 1 } else { 0 }
+    w
+}
+
+fn backdrops(sites: [ui.ImageId], mut list: Vec<Scene>) {
+    for light in [false, true] {
+        let end = if light { "-light" } else { "" }
+        for backdrop in [skin.Backdrop.Blood, skin.Backdrop.Cathedral, skin.Backdrop.Picture] {
+            let name = "back-${name_of(backdrop)}"
+            let page = behind(main_window(sites, .Linux, light), backdrop)
+            let fresh = behind(new_tab(sites, .Linux, light), backdrop)
+            list.push(Scene { name: "$name-newtab$end", w: 1440.0, h: 960.0, win: fresh.clone(), typing: true })
+            for (w, h) in [(1000u64, 700u64), (2200u64, 1300u64), (480u64, 600u64)] { list.push(Scene { name: "$name-newtab-$w$end", w: w.to_f32(), h: h.to_f32(), win: fresh.clone() }) }
+            list.push(Scene { name: "$name-newtab-mac$end", w: 1440.0, h: 960.0, win: behind(new_tab(sites, .Mac, light), backdrop) })
+            let narrow = fresh.clone()
+            narrow.side = 200.0
+            list.push(Scene { name: "$name-newtab-side-200$end", w: 1440.0, h: 960.0, win: narrow })
+            let wide = fresh.clone()
+            wide.side_shown = false
+            list.push(Scene { name: "$name-newtab-hidden$end", w: 1440.0, h: 960.0, win: wide.clone() })
+            list.push(Scene { name: "$name-newtab-hidden-1000$end", w: 1000.0, h: 700.0, win: wide })
+            list.push(Scene { name: "$name-page$end", w: 1440.0, h: 960.0, win: page.clone(), page: true })
+            let full = page.clone()
+            full.sidebar.rows = rows(sites, 8, true)
+            list.push(Scene { name: "$name-page-tabs$end", w: 1440.0, h: 960.0, win: full, page: true })
+            let bar = behind(with_command(sites, .Linux, light), backdrop)
+            list.push(Scene { name: "$name-command$end", w: 1440.0, h: 960.0, win: bar, typing: true, page: true })
+            let pair = behind(split(sites, .Linux, light), backdrop)
+            list.push(Scene { name: "$name-split$end", w: 1440.0, h: 960.0, win: pair.clone(), page: true })
+            pair.body = .Pair(skin.PairView { left: skin.PaneView { id: 1, host: "nga.gov" }, right: skin.PaneView { id: 4, bare: true, empty: true }, on_right: true })
+            list.push(Scene { name: "$name-split-empty$end", w: 1440.0, h: 960.0, win: pair, page: true })
+            list.push(Scene { name: "$name-find$end", w: 1440.0, h: 960.0, win: behind(with_find(sites, .Linux, light, "bird", .Some((2, 7))), backdrop), typing: true, page: true })
+            let peek = fresh.clone()
+            peek.side_shown = false
+            peek.peek = true
+            list.push(Scene { name: "$name-newtab-peek$end", w: 1440.0, h: 960.0, win: peek })
+            let told = fresh.clone()
+            told.notice = "Bloodia can't do this yet"
+            list.push(Scene { name: "$name-newtab-notice$end", w: 1000.0, h: 700.0, win: told })
+        }
+        for blood in [0u8, 1, 100] {
+            let win = behind(new_tab(sites, .Linux, light), .Blood)
+            win.blood = blood
+            list.push(Scene { name: "back-pool-at-$blood$end", w: 1440.0, h: 960.0, win })
+        }
+        let eight = behind(eight_recents(sites, light), .Picture)
+        list.push(Scene { name: "back-picture-recents$end", w: 1000.0, h: 700.0, win: eight })
+        let own = behind(new_tab(sites, .Linux, light), .Picture)
+        for dim in [0u8, 80] {
+            let win = own.clone()
+            win.dim = dim
+            list.push(Scene { name: "back-picture-dim-$dim$end", w: 1440.0, h: 960.0, win })
+        }
+        let bare = own.clone()
+        bare.dim = 0
+        list.push(Scene { name: "back-picture-white$end", w: 1440.0, h: 960.0, win: bare.clone(), own: .White })
+        list.push(Scene { name: "back-picture-black$end", w: 1440.0, h: 960.0, win: bare, own: .Black })
+        list.push(Scene { name: "back-picture-missing$end", w: 1440.0, h: 960.0, win: own, bare: true })
+    }
+}

@@ -49,6 +49,30 @@ pub enum EngineOp {
     /// Reads a site's icon from what the engine keeps for `profile`. Answer with `IconFetched`. Never request `address`: a
     /// page chose it, and it may point into this computer or its network.
     FetchIcon { profile: ProfileId, address: str }
+    /// Asks the engine for the profile's downloads with `ac_downloads_list`, once in a run. Only then does it report them, so
+    /// the first page of a profile asks too. Pass the answer on with `downloads_listed` and later news with `download_news`.
+    ListDownloads { profile: ProfileId }
+    /// Tells the engine what to do with a download.
+    CommandDownload { profile: ProfileId, key: str, command: DownloadCommand }
+    /// Opens the file with the app the system has for it. Answer with `FileMissing` when it is not there.
+    OpenFile { id: DownloadId, path: str }
+    /// Shows the file in its folder. The same answer.
+    ShowFile { id: DownloadId, path: str }
+    /// Looks whether the file is there. The same answer.
+    CheckFile { id: DownloadId, path: str }
+    /// Opens the folder the engine puts the profile's downloads in.
+    ShowDownloadsFolder { profile: ProfileId }
+    /// Asks the engine where the profile's downloads go, with `ac_downloads_settings`, or has them go to `change` from now
+    /// on, with `ac_downloads_set_settings`. Pass the answer to either on with `downloads_folder`.
+    AskDownloadsFolder { profile: ProfileId, change: Option<str> }
+    /// Answers `ClosingAsked`.
+    AnswerClosing { request: u64, leave: bool }
+    /// The answer to `Asked`. It comes once for each question the engine has not taken back, also when the page is gone.
+    Answer { ask: Ask, verdict: Verdict, remember: bool }
+    /// Shows the page's whole site at this size. The page then says `Zoomed`.
+    Zoom { page: PageId, percent: u16 }
+    /// Asks the engine about sites in `profile`, as `SiteCall.service` says. Answer once with `SitesReplied`.
+    CallSites { profile: ProfileId, call: SiteCall }
     /// Refuses a page the engine offered in `PageOffered`.
     RefuseOffer { adopt: str }
     /// The person drags the window by its title bar, from the press that has just come in. Let the system move it.
@@ -64,12 +88,16 @@ pub enum EngineOp {
     /// never twice at once. Answer with `FilePicked`, exactly once and whatever happens: also when the window closes.
     AskFile { window: WindowId, kind: FileKind }
     /// The person's own picture is to be in every window's `skin.Art`. With `file` make a copy of it first, without `file`
-    /// read the copy there is: `store.PictureWork`, on another thread, one at a time. Windows that have the picture already
-    /// keep it unless there is a `file`. Answer with `PictureReady`, or leave the windows alone and
-    /// answer with `PictureFailed`, or with `PictureUnsaved` when the copy could not be saved.
-    UsePicture { file: Option<str> }
+    /// read the copy there is: `store.PictureWork`, on another thread, one at a time. Without `whole` the small copy alone will
+    /// do. Windows that have it already keep it unless there is a `file`. Answer with `PictureReady`, or leave the windows alone
+    /// and answer with `PictureFailed`, or with `PictureUnsaved` when the copy could not be saved.
+    UsePicture { file: Option<str>, whole: bool }
+    /// No window shows the picture any more: free it in each of them. The small copy stays.
+    DropPicture
     /// Writes the settings down with `store.keep_settings`. `Browser.is_light` says how windows look now.
     KeepSettings { body: str }
+    /// About extensions; see `ExtensionOp`.
+    Extension { op: ExtensionOp }
     /// Ends the app. The engine first asks every page that wants to keep unsaved work, and the person may stay: then send
     /// `QuitCancelled`.
     Quit
@@ -116,11 +144,32 @@ pub enum Event {
     Found { page: PageId, count: u64, active: u64, done: bool }
     /// The icon as a PNG, or nothing when the engine has none.
     IconFetched { address: str, file: Vec<u8> }
+    /// What the page went to turned out to be a file, which is a download now.
+    PageBecameFile { page: PageId }
+    /// The downloads of a profile, once the engine has read them.
+    DownloadsListed { profile: ProfileId, items: Vec<DownloadItem> }
+    DownloadChanged { profile: ProfileId, item: DownloadItem }
+    DownloadRemoved { profile: ProfileId, key: str }
+    FileMissing { id: DownloadId }
+    /// About extensions; see `ExtensionNews`.
+    Extension { news: ExtensionNews }
+    DownloadsFolder(DownloadsFolder)
+    /// The engine asks whether to end the app although files are coming in.
+    ClosingAsked { request: u64 }
     /// The engine needs the person to see this page, to answer a question it asks.
     PageWanted { page: PageId }
     /// A page opened another one, which waits in the engine under the id `adopt`. Bloodia answers with a `PageOp.Open`
     /// that names it, or with `RefuseOffer`. `opener` is `None` when the platform does not know the page.
     PageOffered { opener: Option<PageId>, adopt: str, url: str, background: bool }
+    /// A page that no page opened, such as one an extension opens. It waits like one in `PageOffered` and gets the same
+    /// answers. The engine made it for `window` and `profile`. For `None` it was asked for in a new window.
+    PageArrived { window: Option<WindowId>, profile: ProfileId, adopt: str, url: str, background: bool }
+    /// A page asks for something only the person can give. Bloodia answers with `Answer`.
+    Asked { ask: Ask }
+    /// The engine took the question back, because its page went elsewhere or needs no answer any more.
+    AskGone { id: str }
+    /// The engine's reply to `CallSites`, or nothing when it could not be asked.
+    SitesReplied { profile: ProfileId, call: SiteCall, reply: str }
     /// The platform refused what a page asked for. The person is told. `page` is `None` when the platform does not know it.
     Refused { page: Option<PageId>, wish: Wish }
     /// The answer to `AskFile`. `None` when the person called it off, the window closed or it failed.
@@ -133,6 +182,8 @@ pub enum Event {
     PictureUnsaved
     /// How the person's system looks, at the start and whenever it changes.
     SystemLook { light: bool, less_motion: bool }
+    /// The computer began to save its battery, or stopped.
+    PowerSaved { on: bool }
     /// The time that `Browser.wake_at` named has come. A `Tick` too many does nothing.
     Tick
     /// The engine is ending the app, whoever asked. Pages that close from now on stay in the session.

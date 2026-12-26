@@ -72,6 +72,9 @@ pub trait Picks {
 /// One option. With a `still` the choice shows as cards, each with that drawing. Without, as rows with a check.
 pub struct Pick<T> { pub is: T, pub id: str, pub name: str, pub note: str = "", pub still: Option<skin.Still> = .None }
 
+/// A folder on this computer, picked with the system's own picker. It has no usual value: nobody has chosen one then.
+pub struct Folder { pub about: About }
+
 /// A button. It keeps no value: `Browser.do_action` does it, and `Browser.action_words` says what is on it now.
 pub struct Action { pub about: About, pub does: Does }
 
@@ -87,6 +90,7 @@ pub enum Kind {
     Amount { least: u32, most: u32, usual: u32, catch: Option<u32> }
     /// `usual` and each `Pick.is` are the option's number in its enum.
     Choice { usual: u32, of: Vec<Pick<u32>>, low: bool }
+    Folder
     Action { does: Does }
 }
 
@@ -104,6 +108,8 @@ pub fn Choice.plain<T: std.arena.Ordinal + Picks>(c: Choice<T>) -> Setting {
     Setting { about: c.about.clone(), kind: .Choice { usual: std.arena.Ordinal.index<T>(c.usual).to_u32(), of, low: c.low } }
 }
 
+pub fn Folder.plain(f: Folder) -> Setting { Setting { about: f.about.clone(), kind: .Folder } }
+
 pub fn Action.plain(a: Action) -> Setting { Setting { about: a.about.clone(), kind: .Action { does: a.does } } }
 
 /// The number a saved text stands for: 0 or 1 for a switch, the option's for a choice. `None` when this setting cannot have
@@ -119,15 +125,22 @@ fn Setting.number(s: Setting, text: str) -> Option<u32> {
             let .Some(i) = of.find_index { p => p.id == text } else { return .None }
             .Some(of[i].is)
         }
-        .Action { .. } => .None
+        .Folder | .Action { .. } => .None
     }
 }
+
+/// Whether it can have this value.
+fn Setting.takes(s: Setting, text: str) -> bool {
+    if s.kind is .Folder { text.starts_with("/") && text.len() <= LONGEST_PATH } else { s.number(text).is_some() }
+}
+
+priv const LONGEST_PATH: u64 = 4096
 
 /// The number it has while nobody has chosen one.
 fn Setting.usual(s: Setting) -> u32 {
     match s.kind {
         .Switch { usual } => if usual { 1 } else { 0 }
         .Amount { usual, .. } | .Choice { usual, .. } => usual
-        .Action { .. } => 0
+        .Folder | .Action { .. } => 0
     }
 }

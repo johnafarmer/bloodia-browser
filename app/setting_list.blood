@@ -15,6 +15,11 @@ impl Picks for Launch {
     }
 }
 
+/// The engine keeps it for each profile, and `downloads_folder.blood` tells it.
+pub const DOWNLOADS: Folder = Folder {
+    about: About { id: "downloads", section: .General, title: "Downloads", name: "Downloads folder", words: "save files location", by_engine: true }
+}
+
 pub const THEME: Choice<Theme> = Choice {
     about: About { id: "theme", section: .Appearance, name: "Theme", words: "color dark mode light mode night day" }
     usual: .System
@@ -27,6 +32,33 @@ impl Picks for Theme {
             Pick { is: .System, id: "system", name: "Match system", note: "Follows day and night", still: .Some(.WindowBoth) }
         ]
     }
+}
+
+pub const NEW_TAB: Choice<skin.Backdrop> = Choice {
+    about: About { id: "new-tab", section: .Appearance, name: "New tab", words: "shows background wallpaper backdrop pool drops church abbey photo image sidebar" }
+    usual: .Blood
+}
+impl Picks for skin.Backdrop {
+    fn picks() -> Vec<Pick<skin.Backdrop>> {
+        [
+            Pick { is: .Blood, id: "blood", name: "Moving blood", note: "Hangs, drips and answers", still: .Some(.MovingBlood) }
+            Pick { is: .Cathedral, id: "cathedral", name: "Cathedral", note: "The abbey and the walker", still: .Some(.Cathedral) }
+            Pick { is: .Picture, id: "picture", name: "Your picture", note: "Any photo you like", still: .Some(.OwnPicture) }
+        ]
+    }
+}
+
+/// Only with the person's picture chosen.
+priv const WITH_PICTURE: Option<Only> = .Some(Only { id: "new-tab", is: "picture" })
+
+pub const PICTURE: Action = Action {
+    about: About { id: "picture", section: .Appearance, title: "Your picture", name: "Picture", note: "Bloodia keeps its own copy", words: "background wallpaper photo image file new tab", only: WITH_PICTURE }
+    does: .ChoosePicture
+}
+
+pub const DIM: Amount = Amount {
+    about: About { id: "dim", section: .Appearance, name: "Dim", note: "How dark your picture gets", words: "darken darker brightness background wallpaper photo new tab", only: WITH_PICTURE }
+    most: skin.DIM_MOST.to_u32(), usual: skin.DIM.to_u32()
 }
 
 pub const BLOOD: Amount = Amount {
@@ -45,4 +77,4 @@ impl Picks for SearchSite {
 }
 
 /// All of them, in the order of the page.
-pub fn all_settings() -> Vec<Setting> { [START.plain(), THEME.plain(), BLOOD.plain(), SEARCH_ENGINE.plain()] }
+pub fn all_settings() -> Vec<Setting> { [START.plain(), DOWNLOADS.plain(), THEME.plain(), NEW_TAB.plain(), PICTURE.plain(), DIM.plain(), BLOOD.plain(), SEARCH_ENGINE.plain()] }

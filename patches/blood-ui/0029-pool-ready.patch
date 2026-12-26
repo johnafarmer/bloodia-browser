@@ -1,0 +1,141 @@
+diff --git i/pkg/ui/host/abi.blood w/pkg/ui/host/abi.blood
+index 03f6096..ca39b25 100644
+--- i/pkg/ui/host/abi.blood
++++ w/pkg/ui/host/abi.blood
+@@ -421,6 +421,9 @@ pub extern service WindowHost {
+     fn set_window_level(host: u64, level: u64) -> u64 = "blood_ui_set_window_level"
+     fn set_logical_size(host: u64, w_pt: u32, h_pt: u32) = "blood_ui_set_logical_size"
+     fn set_min_size(host: u64, min_w_pt: f32, min_h_pt: f32) -> u64 = "blood_ui_set_min_size"
++    /// `1` once the shader for `View.pool` is built, which begins with the first frame that wants one. A pool that is
++    /// drawn before then does not show.
++    fn pool_ready(host: u64) -> u64 = "blood_ui_pool_ready"
+     fn set_cursor(host: u64, kind: u32) -> u64 = "blood_ui_set_cursor"
+     /// Publishes projected logical-point overlay hit rects (`rects[i].rect = [x, y, w, h]`, `radii`
+     /// ignored), partitioned so `rects[0..blocking_len]` are `blocks_input: true` containers (which
+diff --git i/pkg/ui/linux/shell_linux.c w/pkg/ui/linux/shell_linux.c
+index 0ebf285..08ed426 100644
+--- i/pkg/ui/linux/shell_linux.c
++++ w/pkg/ui/linux/shell_linux.c
+@@ -500,6 +500,11 @@ UI_LINUX_INTERNAL void ui_linux_request_repaint(LinuxShell *s) {
+     if (wake) signal_wake(s);
+ }
+ 
++uint64_t blood_ui_pool_ready(uint64_t host) {
++    BORROW_SHELL(s, host);
++    return s && !s->dead && ui_gpu_pool_ready(s->gpu);
++}
++
+ // A borrowed event loop watches the display rather than the shell's wake pipe.
+ static void liquid_repaint(void *ctx) {
+     LinuxShell *s = ctx;
+@@ -2856,6 +2861,7 @@ uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, uint64_t xy_cap) {
+     (void)host; (void)xy_out; (void)xy_cap; return 0u;
+ }
+ uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) { (void)host; (void)x; (void)y; return 0u; }
++uint64_t blood_ui_pool_ready(uint64_t host) { (void)host; return 0u; }
+ uint64_t blood_ui_native_window(uint64_t host) { (void)host; return 0u; }
+ int32_t blood_ui_native_event_fd(uint64_t host) { (void)host; return -1; }
+ uint64_t blood_ui_leave_keyboard(uint64_t host) { (void)host; return 0u; }
+diff --git i/pkg/ui/linux/ui_linux.h w/pkg/ui/linux/ui_linux.h
+index 877c6c7..cad2729 100644
+--- i/pkg/ui/linux/ui_linux.h
++++ w/pkg/ui/linux/ui_linux.h
+@@ -206,6 +206,7 @@ uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx);
+ // Whether a new frame takes the place of one the screen has not shown yet.
+ bool     ui_gpu_replaces(const UiGpu *g);
+ // Call after a successful present. At most one wake, on the compiler thread, before destroy returns.
++bool     ui_gpu_pool_ready(UiGpu *g);
+ void     ui_gpu_prepare_liquid(UiGpu *g, void (*repaint)(void *), void *ctx);
+ UiGpu   *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
+ // The most pixels a side this GPU makes an image or a window; UI_MAX_IMAGE_DIM before there is one.
+diff --git i/pkg/ui/linux/wgpu_linux.c w/pkg/ui/linux/wgpu_linux.c
+index 43f3827..998791e 100644
+--- i/pkg/ui/linux/wgpu_linux.c
++++ w/pkg/ui/linux/wgpu_linux.c
+@@ -1069,6 +1069,8 @@ static void *build_effect(void *ctx) {
+     return NULL;
+ }
+ 
++bool ui_gpu_pool_ready(UiGpu *g) { return g && atomic_load(&g->pool.built) && g->pool.pso; }
++
+ void ui_gpu_prepare_liquid(UiGpu *g, void (*repaint)(void *), void *ctx) {
+     if (!g || g->headless || is_device_lost(g)) return;
+     if (!g->liquid.started && !g->pool.started) {
+@@ -2098,6 +2100,8 @@ void ui_gpu_destroy(UiGpu *g) {
+ #else
+ #include <errno.h>
+ 
++bool ui_gpu_pool_ready(UiGpu *g) { (void)g; return false; }
++
+ void ui_gpu_prepare_liquid(UiGpu *g, void (*repaint)(void *), void *ctx) {
+     (void)g; (void)repaint; (void)ctx;
+ }
+diff --git i/pkg/ui/mac/metal_mac.m w/pkg/ui/mac/metal_mac.m
+index 20f2fd0..628ebb4 100644
+--- i/pkg/ui/mac/metal_mac.m
++++ w/pkg/ui/mac/metal_mac.m
+@@ -4902,6 +4902,10 @@ static void open_effect(
+     }
+ }
+ 
++bool ui_metal_pool_ready(UiMetal *m) {
++    return m && atomic_load(&m->async_state->pool_ready) && m->async_state->pool_pso;
++}
++
+ static void start_effect(id<MTLDevice> device, UiMetalAsyncState *state, bool pool) {
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+         @autoreleasepool { open_effect(device, state, pool); }
+diff --git i/pkg/ui/mac/shell_mac.m w/pkg/ui/mac/shell_mac.m
+index 562659f..0a4cf14 100644
+--- i/pkg/ui/mac/shell_mac.m
++++ w/pkg/ui/mac/shell_mac.m
+@@ -3679,6 +3679,11 @@ uint64_t blood_mac_set_external_texture(uint64_t host, uint64_t slot, uint64_t k
+     return ok ? 1u : 0u;
+ }
+ 
++uint64_t blood_ui_pool_ready(uint64_t host) {
++    BORROW_SHELL(s, host);
++    return s && ui_metal_pool_ready(s->metal);
++}
++
+ uint64_t blood_ui_upload_external_pixels(uint64_t host, uint64_t slot, const uint8_t *pixels, uint64_t pixels_len, uint64_t w, uint64_t h, uint64_t row_bytes, uint64_t order) {
+     BORROW_SHELL(s, host);
+     if (!s || !s->metal || slot == 0 || slot > UI_MAX_EXTERNAL || w > UINT32_MAX || h > UINT32_MAX || order > UINT32_MAX) return 0;
+diff --git i/pkg/ui/mac/ui_abi.h w/pkg/ui/mac/ui_abi.h
+index 49fd2dd..7ed1e54 100644
+--- i/pkg/ui/mac/ui_abi.h
++++ w/pkg/ui/mac/ui_abi.h
+@@ -82,6 +82,7 @@ void       ui_mac_a11y_destroy(UiMacA11y *a);
+ // Metal renderer internal C interface (metal_mac.m -> shell_mac.m).
+ typedef struct UiMetal UiMetal;
+ UiMetal *ui_metal_create(void *ca_metal_layer_or_null, uint32_t width_pt, uint32_t height_pt, float scale, bool headless);
++bool     ui_metal_pool_ready(UiMetal *m);
+ void     ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float scale);
+ uint64_t ui_metal_render(
+     UiMetal *m,
+diff --git i/pkg/ui/pool.blood w/pkg/ui/pool.blood
+index 4059553..bdd31f6 100644
+--- i/pkg/ui/pool.blood
++++ w/pkg/ui/pool.blood
+@@ -24,6 +24,9 @@ pub fn View.pool<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, pool: ui.can
+     if !v.is_probe { v.decl.pool(node, size, pool) }
+ }
+ 
++/// Whether this window can show a pool by now. When that changes, the host has the window drawn again.
++pub fn Window.pool_ready(sh: ui.Window) -> bool needs { ui.WindowHost } { ui.WindowHost.pool_ready(sh.host_handle()) != 0 }
++
+ namespace ui.engine
+ 
+ pub const IMAGE_POOL: u32 = 128u32
+diff --git i/pkg/ui/ui_host_abi_gen.h w/pkg/ui/ui_host_abi_gen.h
+index 2f0447c..63dc26d 100644
+--- i/pkg/ui/ui_host_abi_gen.h
++++ w/pkg/ui/ui_host_abi_gen.h
+@@ -122,6 +122,7 @@ extern uint64_t blood_ui_set_title(uint64_t host, const uint8_t *title_ptr, uint
+ extern uint64_t blood_ui_set_theme(uint64_t host, uint64_t light);
+ extern uint64_t blood_ui_set_window_level(uint64_t host, uint64_t level);
+ extern void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt);
++extern uint64_t blood_ui_pool_ready(uint64_t host);
+ extern uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt);
+ extern uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind);
+ extern uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects_ptr, uint64_t rects_len, uint64_t blocking_len);

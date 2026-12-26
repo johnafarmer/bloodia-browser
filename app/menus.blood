@@ -3,7 +3,7 @@ namespace app
 
 /// What a menu is about.
 @derive(Copy, Eq, Show)
-enum Topic { Tab { id: TabId }, Pane { id: TabId }, Pin { id: TabId }, Group { id: GroupId }, Profiles }
+enum Topic { Tab { id: TabId }, Pane { id: TabId }, Pin { id: TabId }, Group { id: GroupId }, Profiles, Site { sign: skin.SiteSign }, Answer }
 
 @derive(Copy, Eq, Show)
 struct OpenMenu {
@@ -47,10 +47,14 @@ fn Browser.toggle_menu(mut b: Browser, s: u64, topic: Topic) {
 fn Browser.close_menu(mut b: Browser, s: u64) {
     if b.screens[s].chrome.menu.is_none() { return }
     b.screens[s].chrome.menu = .None
-    if b.screens[s].chrome.peek_over {
-        b.screens[s].chrome.peek_over = false
-        b.screens[s].chrome.peek = false
-    }
+    b.end_peek(s)
+}
+
+/// The sidebar that slid out goes, if the pointer left it while a panel of it was open and none is any more.
+fn Browser.end_peek(mut b: Browser, s: u64) {
+    if !b.screens[s].chrome.peek_over || b.screens[s].chrome.menu.is_some() || b.screens[s].chrome.controls.is_some() { return }
+    b.screens[s].chrome.peek_over = false
+    b.screens[s].chrome.peek = false
 }
 
 /// Closes each menu about something that is gone, and each bar that asks for the name of it. Returns the windows whose
@@ -60,6 +64,7 @@ fn Browser.close_orphans(mut b: Browser) -> Vec<WindowId> {
     for s in 0..b.screens.len() {
         let window = b.screens[s].id
         let held = b.holds_keyboard(s)
+        if !b.controls_fit(s) { b.close_menu(s); b.close_controls(s) }
         if b.screens[s].chrome.menu is .Some(m) { if b.menu_view(window, m).is_none() { b.close_menu(s) } }
         if b.screens[s].chrome.bar.asks is .Some(what) { if b.name_of(what).is_none() { b.close_bar(s) } }
         if held && !b.holds_keyboard(s) { freed.push(window) }
@@ -70,6 +75,8 @@ fn Browser.close_orphans(mut b: Browser) -> Vec<WindowId> {
 /// The open menu as it is drawn. `None` when what it is about is gone.
 fn Browser.menu_view(b: Browser, window: WindowId, m: OpenMenu) -> Option<skin.MenuView> {
     match m.topic {
+        .Site { sign } => .Some(skin.MenuView { x: m.x, y: m.y, w: skin.CHOICE_W, items: b.answer_items(sign)?, active: m.active })
+        .Answer => .Some(skin.MenuView { x: m.x, y: m.y, w: skin.CHOICE_W, items: b.saved_items(window, m)?, active: m.active })
         .Profiles => .Some(skin.MenuView { kind: .Profile, x: m.x, y: m.y, items: b.profile_items(window), active: m.active })
         .Tab { id } | .Pin { id } => .Some(skin.MenuView { x: m.x, y: m.y, w: 272.0, items: b.tab_items(id)?, active: m.active })
         .Group { id } => .Some(skin.MenuView { x: m.x, y: m.y, w: 272.0, items: b.group_items(id)?, active: m.active })
@@ -157,16 +164,12 @@ priv fn Browser.profile_items(b: Browser, window: WindowId) -> Vec<skin.MenuItem
 priv fn swap_keys(i: u64) -> str { if System.current() == .Mac { "\u{2303}${i + 1}" } else { "Alt+${i + 1}" } }
 
 /// The keys an open menu takes.
-fn Browser.menu_keys(b: Browser, s: u64) -> Vec<ui.KeyIn> { if b.screens[s].chrome.menu.is_some() { [.Up, .Down, .Enter] } else { [] } }
+fn Browser.menu_keys(b: Browser, s: u64) -> Vec<ui.KeyIn> { if b.screens[s].chrome.menu.is_some() { [.Up, .Down] } else { [] } }
 
-/// The keys of the open menu. Up and Down walk it, and Enter picks.
+/// The keys of the open menu. Up and Down walk it, and the row they come to has the keyboard, so Enter and Space pick it.
 fn Browser.press_menu_key(mut b: Browser, s: u64, key: ui.KeyIn) {
     let .Some(m) = b.screens[s].chrome.menu else { return }
     let .Some(v) = b.menu_view(b.screens[s].id, m) else { return }
-    if key == .Enter {
-        if m.active is .Some(id) { b.pick_menu(s, id) }
-        return
-    }
     if key != .Up && key != .Down { return }
     let ids: Vec<u64> = []
     for item in v.items {
@@ -187,6 +190,8 @@ fn Browser.pick_menu(mut b: Browser, s: u64, id: u64) {
     b.close_menu(s)
     let window = b.screens[s].id
     match m.topic {
+        .Site { sign } => b.pick_answer(sign, id)
+        .Answer => b.pick_saved(s, id)
         .Profiles => {
             if id == NEW_PROFILE { b.ask_name(s, .NewProfile) }
             else if id == RENAME_PROFILE { if b.model.window(window) is .Some(w) { b.ask_name(s, .Profile { id: w.shows }) } }

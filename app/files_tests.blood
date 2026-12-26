@@ -89,8 +89,8 @@ test "a picked picture is copied, and a new number says that the windows have it
     assert brief(b.take_ops()) == "pick a picture"
     assert b.picked(.Some("/a.png")) == "copy /a.png"
     assert b.picture == 0
-    assert brief(b.on(.PictureReady)) == ""
-    assert b.picture == 1
+    assert brief(b.on(.PictureReady)) == "keep new-tab=picture"
+    assert b.picture == 1 && b.view(b.window(0)).backdrop == .Picture
     // The next one is picked while the one before is still copied, and waits.
     let _ = b.ask()
     let _ = b.picked(.Some("/b.png"))
@@ -123,6 +123,7 @@ test "a picture that cannot be read is said so once, and the old one stays" {
 test "a window that comes up asks for the picture there is, and a damaged one is forgotten" {
     let b = Browser.new(Model.new())
     b.picture = 1
+    b.change(NEW_TAB.plain(), "picture")
     let _ = b.start("https://1.test/")
     assert brief(b.on(.WindowReady { window: b.window(0), width: 800.0, height: 600.0 })).ends_with(", read the picture")
     // Another window while a file is copied: it gets the new picture, or the old one if there is no new one.

@@ -1,0 +1,68 @@
+/// What the engine says about extensions, and what somebody could put in it.
+namespace app
+
+priv const ID: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+
+priv fn read_list(json: str) -> Vec<Extension> {
+    if extensions_listed(DEFAULT_PROFILE, "{\"extensions\":[$json]}") is .Extension { news: .Listed { items, .. } } { items } else { [] }
+}
+
+/// A PNG's first bytes, with these sides, as an address.
+fn png_address(width: u64, height: u64, more: u64 = 0) -> str {
+    let file: Vec<u8> = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]
+    for side in [width, height] { for shift in [24u64, 16, 8, 0] { file.push(((side >> shift) & 255).to_u8()) } }
+    for _ in 0..9 + more { file.push(0) }
+    "data:image/png;base64,${std.enc.base64_str(file.view_of(), .Standard)}"
+}
+
+test "an extension is read with all that a screen may show" {
+    let json = """
+        {"blockedByPolicy":false,"description":"Counts","enabled":true,"errors":[],"icon":"ICON","id":"ID","incognito":true,"location":"FROM_STORE",
+        "mayModify":true,"name":"Counter","optionsUrl":"chrome-extension://ID/o.html","permissions":["Read your browsing history"],"pinned":true,
+        "pinnedIndex":3,"siteAccess":"ON_SPECIFIC_SITES","sites":["https://a.test/*"],"state":"ENABLED","version":"1.2"}
+        """
+    let e = read_list(json.replace("ID", ID).replace("ICON", png_address(128, 128)))[0].clone()
+    assert e.icon.len() == 33
+    assert Extension { icon: [], ..e.clone() } == Extension {
+        id: ID, name: "Counter", version: "1.2", about: "Counts", on: true, from: .Store, may: ["Read your browsing history"], sites: .Chosen
+        chosen: ["https://a.test/*"], options: "chrome-extension://$ID/o.html", pinned: .Some(3), in_private: true, may_change: true
+    }
+    assert e.store_page() == .Some("https://chromewebstore.google.com/detail/$ID")
+}
+
+test "one with nothing but an id is off, may not be changed and goes by its id" {
+    let e = read_list("{\"id\":\"$ID\",\"icon\":null,\"optionsUrl\":null,\"siteAccess\":null}")[0].clone()
+    assert e == Extension { id: ID, name: ID, may_change: false } && !e.can_remove()
+    assert read_list("{\"id\":\"$ID\",\"mayModify\":true,\"blockedByPolicy\":true}")[0].may_change == false
+}
+
+test "text of an extension can not hide, reorder or fill what is around it" {
+    let long = "x".repeat(5000)
+    let e = read_list("{\"id\":\"$ID\",\"name\":\"\\u202egood\\u200b\\n  one\",\"description\":\"$long\",\"permissions\":[\"a\\tb\"]}")[0].clone()
+    assert e.name == "good one" && e.about.len() == 400 && e.may == ["a b"]
+    assert read_list("{\"id\":\"$ID\",\"name\":\" \\u200b \"}")[0].name == ID
+}
+
+test "an id that is none is left out, and an options page has to be the extension's own" {
+    for id in ["", "AAAAAAAAAAAAAAAABBBBBBBBBBBBBBBB", "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbq", "../../../../../../../../../../aa"] { assert read_list("{\"id\":\"$id\"}").is_empty() }
+    for address in ["https://bad.test/", "chrome-extension://ccccccccccccccccdddddddddddddddd/o.html", "chrome-extension://$ID.bad.test/", "javascript:1"] {
+        assert read_list("{\"id\":\"$ID\",\"optionsUrl\":\"$address\"}")[0].options == ""
+    }
+}
+
+test "an icon is a small PNG or nothing" {
+    assert picture_in(png_address(1, 256)).len() == 33
+    for address in ["", "https://a.test/i.png", "data:image/svg+xml;base64,PHN2Zy8+", "data:image/png;base64,!!!!", "data:image/png;base64,AAAA", png_address(0, 16), png_address(257, 16), png_address(16, 4294967295), png_address(16, 16, 300000)] {
+        assert picture_in(address).is_empty()
+    }
+}
+
+test "the short list, the count and the notice are read, and anything else is not one" {
+    let parts = extension_parts(DEFAULT_PROFILE, "{\"extensions\":[{\"id\":\"$ID\",\"hasAction\":true,\"sidePanel\":\"\",\"actionIcon\":\"\"},{\"id\":\"no\"}]}")
+    assert parts is .Extension { news: .Parts { parts: p, .. } } && p == [ExtensionParts { id: ID, has_button: true, has_panel: false }]
+    for (json, n) in [("{\"disabled\":{\"permissions\":2,\"user\":1}}", 2u64), ("{\"disabled\":{}}", 0), ("{\"error\":\"no\"}", 0), ("", 0)] {
+        assert extensions_waiting(DEFAULT_PROFILE, json) is .Extension { news: .Waiting { count, .. } } && count == n
+    }
+    assert extension_news("{\"topic\":\"extensions.changed\",\"payload\":{\"profile\":\"p0000000000000007\"}}") is .Some(.Extension { news: .Changed { profile } }) && profile.n == 7
+    for json in ["{\"topic\":\"downloads.changed\",\"payload\":{}}", "{\"topic\":\"extensions.changed\",\"payload\":{\"profile\":\"other\"}}", "{", "{\"topic\":\"extensions.changed\"}"] { assert extension_news(json).is_none() }
+}

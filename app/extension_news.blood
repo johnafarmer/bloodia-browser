@@ -1,0 +1,207 @@
+/// The engine's words about extensions, which are the same JSON on every system. Whoever makes an extension writes its name,
+/// its icon and more, so nothing in here is trusted: a text becomes one safe line of a bounded length, an icon has to be a
+/// small PNG, and an address one of the extension's own.
+namespace app
+
+/// What `{"topic", "payload"}` says. `None` when it is about something else or does not read as expected.
+pub fn extension_news(json: str) -> Option<Event> {
+    try {
+        let at = std.json.Cursor.new(json)
+        let topic = at.str_or("topic", "")?
+        if !topic.starts_with("extensions.") { return .None }
+        let news = at.field("payload")?
+        let .Some(profile) = ProfileId.from_folder(news.str_or("profile", "")?) else { return .None }
+        match topic {
+            "extensions.changed" => .Some(.Extension { news: .Changed { profile } })
+            // The other kind, "registry", comes with an "extensions.changed" of its own.
+            "extensions.action" => if news.str_or("kind", "")? == "action" { .Some(.Extension { news: .ButtonsChanged { profile } }) } else { .None }
+            _ => .None
+        }
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// More than anyone has. The rest is left out, or one answer could fill the memory.
+priv const MOST_EXTENSIONS: u64 = 500
+priv const MOST_TEXTS: u64 = 1000
+
+/// The answer to `ac_extensions_list`.
+pub fn extensions_listed(profile: ProfileId, json: str) -> Event {
+    let items: Vec<Extension> = []
+    try {
+        let rows = std.json.Cursor.new(json).field("extensions")?
+        while rows.next_elem()? is .Some(row) { if items.len() < MOST_EXTENSIONS { if extension_in(row)? is .Some(e) { items.push(move e) } } }
+    } catch { std.json.Bad { .. } => return .Extension { news: .NotListed { profile } } }
+    .Extension { news: .Listed { profile, items } }
+}
+
+/// The answer to `ac_extensions_list` with `"summary"`. What does not read as expected says nothing.
+pub fn extension_parts(profile: ProfileId, json: str) -> Event {
+    let parts: Vec<ExtensionParts> = []
+    try {
+        let rows = std.json.Cursor.new(json).field("extensions")?
+        while rows.next_elem()? is .Some(row) {
+            let id = row.str_or("id", "")?
+            if !is_extension_id(id) || parts.len() >= MOST_EXTENSIONS { continue }
+            parts.push(ExtensionParts {
+                id, has_button: row.bool_or("hasAction", false)?, has_panel: !(row.opt_str("sidePanel")? ?? "").is_empty(), icon: picture_in(row.opt_str("actionIcon")? ?? "")
+            })
+        }
+    } catch { std.json.Bad { .. } => return .Extension { news: .Parts { profile, parts: [] } } }
+    .Extension { news: .Parts { profile, parts } }
+}
+
+/// The answer to `ac_extensions_load_health`.
+pub fn extensions_waiting(profile: ProfileId, json: str) -> Event {
+    let count = try {
+        if std.json.Cursor.new(json).opt_field("disabled")? is .Some(why) { why.u64_or("permissions", 0)? } else { 0 }
+    } catch { std.json.Bad { .. } => 0 }
+    .Extension { news: .Waiting { profile, count } }
+}
+
+/// The engine's question, from the `prompt` in its event. `folder` is the engine's name for the profile, or its folder. `page`
+/// is the one that asked, if the engine names one. `None` for a question that has no name and so can not be answered. One that
+/// could not be shown whole is told without its content.
+pub fn extension_asked(folder: str, page: Option<PageId>, prompt: str) -> Option<Event> {
+    try {
+        let at = std.json.Cursor.new(prompt)
+        let request = at.str_or("requestId", "")?
+        if request.is_empty() { return .None }
+        let question: Option<ExtensionQuestion> = if ProfileId.from_folder(folder) is .Some(p) { question_in(p, request, at) catch { std.json.Bad { .. } => .None } } else { .None }
+        .Some(.Extension { news: .Asked { request, page, question } })
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// What an extension wants of the windows. `topic` is the engine's word for it. `None` for one that can not be answered.
+pub fn extension_window_asked(topic: str, json: str) -> Option<Event> {
+    try {
+        let at = std.json.Cursor.new(json)
+        let request = at.str_or("request", "")?
+        if request.is_empty() { return .None }
+        let open: Option<(ProfileId, Vec<str>)> = if topic == "extensionCreateWindow" { window_in(at) catch { std.json.Bad { .. } => .None } } else { .None }
+        .Some(.Extension { news: .WindowWanted(WindowRequest { request, open }) })
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// `None` for a private window, and for one that takes tabs from another.
+priv fn window_in(at: std.json.Cursor) -> Option<(ProfileId, Vec<str>)> fails { std.json.Bad } {
+    let .Some(profile) = ProfileId.from_folder(at.opt_str("profile")? ?? "?") else { return .None }
+    let tabs = at.field("tabs")?
+    if at.bool_or("incognito", false)? || tabs.next_elem()?.is_some() { return .None }
+    let addresses: Vec<str> = []
+    let list = at.field("urls")?
+    while list.next_elem()? is .Some(x) { addresses.push(x.as_str()?) }
+    .Some((profile, addresses))
+}
+
+/// More sentences than a person would read. The engine has a few dozen.
+priv const MOST_SENTENCES: u64 = 100
+
+priv fn question_in(profile: ProfileId, request: str, at: std.json.Cursor) -> Option<ExtensionQuestion> fails { std.json.Bad } {
+    let kind: QuestionKind = match at.str_or("type", "")? { "install" => .Add, "permissions" => .More, "re-enable" => .Again, _ => return .None }
+    let id = at.str_or("id", "")?
+    if !is_extension_id(id) { return .None }
+    let may: Vec<str> = []
+    let list = at.field("permissions")?
+    while list.next_elem()? is .Some(x) {
+        let sentence = x.as_str()?
+        // One that is cut, or has nothing to show, would hide what the extension may do.
+        let whole = skin.pasted_line(sentence)
+        if may.len() == MOST_SENTENCES || whole.is_empty() || whole != safe_text(sentence) { return .None }
+        may.push(whole)
+    }
+    .Some(ExtensionQuestion {
+        request: request.clone(), kind, profile, name: extension_name(at.str_or("name", "")?, id), version: safe_text(at.str_or("version", "")?)
+        icon: picture_in(at.opt_str("icon")? ?? ""), may, extension: id
+    })
+}
+
+/// The answer to `actionStates`, which leaves out an extension that has no button here. A refusal is no buttons.
+pub fn extension_buttons_told(page: PageId, json: str) -> Event {
+    let buttons: Vec<ExtensionButton> = []
+    try {
+        let rows = std.json.Cursor.new(json)
+        while rows.next_field()? is .Some(row) {
+            let (id, at) = (std.text.from_utf8_slice(row.key_raw) ?? "", row.value)
+            if !is_extension_id(id) || buttons.len() >= MOST_EXTENSIONS { continue }
+            let popup = at.opt_str("popup")? ?? ""
+            buttons.push(ExtensionButton {
+                title: safe_text(at.opt_str("title")? ?? ""), badge: clip(safe_text(at.opt_str("badgeText")? ?? ""), LONGEST_BADGE)
+                popup: if is_page_of(popup, id) { popup } else { "" }, on: at.bool_or("enabled", false)?, icon: picture_in(at.opt_str("icon")? ?? ""), id
+            })
+        }
+    } catch { std.json.Bad { .. } => buttons = [] }
+    .Extension { news: .Buttons { page, buttons } }
+}
+
+priv const LONGEST_BADGE: u64 = 16
+
+/// The answer to `executeExtensionAction`.
+pub fn extension_pressed(page: PageId, extension: str, json: str) -> Event {
+    let opens: Option<ViewKind> = match json.trim() { "\"popup\"" => .Some(.Popup), "\"sidePanel\"" => .Some(.Panel), _ => .None }
+    .Extension { news: .Pressed { page, extension: extension.clone(), opens } }
+}
+
+priv fn extension_in(at: std.json.Cursor) -> Option<Extension> fails { std.json.Bad } {
+    let id = at.str_or("id", "")?
+    if !is_extension_id(id) { return .None }
+    let name = extension_name(at.str_or("name", "")?, id)
+    let options = at.opt_str("optionsUrl")? ?? ""
+    let sites: SiteAccess = match at.opt_str("siteAccess")? ?? "" {
+        "ON_CLICK" => .OnPress
+        "ON_SPECIFIC_SITES" => .Chosen
+        "ON_ALL_SITES" => .All
+        _ => .Nowhere
+    }
+    let from: ExtensionSource = match at.str_or("location", "")? { "FROM_STORE" => .Store, "UNPACKED" => .Folder, _ => .Other }
+    let pinned: Option<u64> = if at.bool_or("pinned", false)? { .Some(at.opt_u64("pinnedIndex")? ?? 0) } else { .None }
+    .Some(Extension {
+        name, version: safe_text(at.str_or("version", "")?), about: safe_text(at.str_or("description", "")?), icon: picture_in(at.opt_str("icon")? ?? "")
+        on: at.bool_or("enabled", false)?, from, may: texts_in(at, "permissions")?, sites, chosen: texts_in(at, "sites")?
+        options: if is_page_of(options, id) { options } else { "" }, pinned, in_private: at.bool_or("incognito", false)?
+        may_change: at.bool_or("mayModify", false)? && !at.bool_or("blockedByPolicy", false)?, id
+    })
+}
+
+/// An extension's name as it may be drawn. One that has nothing to show goes by its id.
+fn extension_name(name: str, id: str) -> str {
+    let clean = safe_text(name)
+    if clean.is_empty() { id.clone() } else { clean }
+}
+
+/// One line without anything that hides or reorders what is around it.
+fn safe_text(text: str) -> str { skin.one_line(text) }
+
+priv fn texts_in(at: std.json.Cursor, field: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if at.opt_field(field)? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(x) { if out.len() < MOST_TEXTS { out.push(safe_text(x.as_str()?)) } }
+    }
+    out
+}
+
+priv const PNG_START: str = "data:image/png;base64,"
+/// The engine draws them 128 pixels wide at most. A PNG is never larger than its pixels by much.
+priv const MOST_SIDE: u64 = 256
+priv const MOST_ICON_BYTES: u64 = 300000
+
+/// The PNG in a `data:` address. Nothing for any other kind, for one that is too large, and for bytes that are no PNG.
+fn picture_in(address: str) -> Vec<u8> {
+    if !address.starts_with(PNG_START) || address.len() > PNG_START.len() + MOST_ICON_BYTES / 3 * 4 { return [] }
+    let bytes: [u8] = address
+    let file = std.enc.base64_decode_vec(bytes[PNG_START.len()..], .Standard) catch { std.Malformed { .. } => return [] }
+    if is_small_png(file) { file } else { [] }
+}
+
+/// Whether the file begins as a PNG does, with sides that an icon can have. The decoder checks the rest.
+priv fn is_small_png(file: Vec<u8>) -> bool {
+    let start: [u8; 16] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]
+    if file.len() < 33 { return false }
+    for i in 0..start.len { if file[i] != start[i] { return false } }
+    for at in [16u64, 20] {
+        let side: u64 = 0
+        for i in 0..4 { side = (side << 8) | file[at + i].to_u64() }
+        if side == 0 || side > MOST_SIDE { return false }
+    }
+    true
+}

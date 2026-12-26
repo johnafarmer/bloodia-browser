@@ -1,0 +1,88 @@
+/// What extensions see of the windows, and the windows they get.
+namespace app
+
+/// Two tabs in a window, and an extension that is on.
+priv fn watched() -> Browser {
+    let b = browsing(2)
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension("aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb")])
+    b
+}
+
+priv fn reports(ops: Vec<EngineOp>) -> Vec<str> { [op.brief() for op in ops if op is .Extension { op: .Report { .. } | .RefuseWindow { .. } }] }
+
+priv fn Browser.wants_window(mut b: Browser, request: str, addresses: str, more: str = "") -> Vec<str> {
+    let json = "{\"request\":\"$request\",\"tabs\":[],\"urls\":[$addresses],\"focused\":true,\"state\":\"normal\",\"type\":\"normal\",\"profile\":\"\",\"incognito\":false$more}"
+    reports(b.on(extension_window_asked("extensionCreateWindow", json) ?? .Tick))
+}
+
+test "windows are reported only while an extension is on, and only when something changed" {
+    let b = browsing(2)
+    let (w, one, two) = (b.window(0), b.page_at(0).n, b.page_at(1).n)
+    assert reports(b.on(.Tick)).is_empty()
+    let first = reports(b.on(.Extension { news: .Listed { profile: DEFAULT_PROFILE, items: [plain_extension("aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb")] } }))
+    assert first == ["report ${w.n} [$one $two] pinned 0 active $two focused"]
+    assert reports(b.on(.Tick)).is_empty()
+    assert reports(b.on(.PageChanged { page: b.page_at(0), change: .Titled { title: "x" } })).is_empty()
+    assert reports(b.on(.Message { window: w, msg: .SelectTab { tab: b.tab_at(0) } })) == ["report ${w.n} [$one $two] pinned 0 active $one focused"]
+    // The sidebar's order, pins first.
+    assert reports(b.on(.Message { window: w, msg: .Do { command: .MoveTabDown } })) == ["report ${w.n} [$two $one] pinned 0 active $one focused"]
+    assert reports(b.on(.Message { window: w, msg: .Do { command: .TogglePin } })) == ["report ${w.n} [$one $two] pinned 1 active $one focused"]
+    assert reports(b.on(.WindowBlurred { window: w })) == ["report ${w.n} [$one $two] pinned 1 active $one"]
+    assert reports(b.on(.WindowFilled { window: w, on: true })) == ["report ${w.n} [$one $two] pinned 1 active $one filled"]
+}
+
+test "a new tab page has no page to name, and a tab that opens is named once it is there" {
+    let b = watched()
+    let (w, one, two) = (b.window(0), b.page_at(0).n, b.page_at(1).n)
+    assert reports(b.on(.Message { window: w, msg: .Do { command: .NewTab } })) == ["report ${w.n} [$one $two] pinned 0 active 0 focused"]
+    assert reports(b.on(.Message { window: w, msg: .Go { address: "https://3.test/" } })).is_empty()
+    let three = b.page_at(2)
+    assert reports(b.on(.PageOpened { page: three })) == ["report ${w.n} [$one $two ${three.n}] pinned 0 active ${three.n} focused"]
+}
+
+test "of two windows the one the person goes to is told first" {
+    let b = watched()
+    let _ = b.send(.Do { command: .NewWindow })
+    let (first, second) = (b.window(0), b.window(1))
+    let _ = b.on(.WindowReady { window: second, width: 800.0, height: 600.0 })
+    let told = reports(b.on(.WindowFocused { window: first }))
+    assert told.len() == 2 && told[0].starts_with("report ${first.n} ") && told[0].ends_with(" focused") && told[1].starts_with("report ${second.n} ") && !told[1].contains("focused")
+}
+
+test "an extension's window opens as one of Bloodia's, and is done when its pages are there" {
+    let b = watched()
+    assert b.wants_window("r1", "\"https://a.test/\",\"bloodia:settings\"").is_empty()
+    let w = b.window(1)
+    let tabs = b.model.windows[1].lists[0].tabs.clone()
+    assert [t.address() for t in tabs] == ["https://a.test/", "about:blank"]
+    assert !reports(b.on(.WindowReady { window: w, width: 800.0, height: 600.0 })).any({ r => r.contains("done") })
+    let (a, c) = (tabs[0].page ?? PageId { n: 0 }, tabs[1].page ?? PageId { n: 0 })
+    assert !reports(b.on(.PageOpened { page: a })).any({ r => r.contains("done") })
+    assert reports(b.on(.PageOpened { page: c })) == ["report ${w.n} [${a.n} ${c.n}] pinned 0 active ${a.n} focused done r1"]
+    assert reports(b.on(.Tick)).is_empty()
+}
+
+test "a window without an address is a new tab, and done as soon as it is up" {
+    let b = watched()
+    let _ = b.wants_window("r1", "")
+    let w = b.window(1)
+    assert reports(b.on(.WindowReady { window: w, width: 800.0, height: 600.0 })).contains("report ${w.n} [] pinned 0 active 0 focused done r1")
+}
+
+test "a window that does not come up, and what Bloodia does not do, is turned down" {
+    let b = watched()
+    let _ = b.wants_window("r1", "\"https://a.test/\"")
+    assert reports(b.on(.WindowFailed { window: b.window(1) })) == ["refuse-window r1"]
+    for (topic, json) in [
+        ("extensionMoveTabs", "{\"request\":\"r3\",\"tabs\":[\"page-1\"],\"window\":\"42\"}")
+        ("extensionRemoveWindow", "{\"request\":\"r3\",\"window\":\"42\",\"profile\":\"\"}")
+        ("extensionCreateWindow", "{\"request\":\"r3\",\"tabs\":[\"page-1\"],\"urls\":[],\"profile\":\"\"}")
+        ("extensionCreateWindow", "{\"request\":\"r3\",\"tabs\":[],\"urls\":[],\"profile\":\"\",\"incognito\":true}")
+        ("extensionCreateWindow", "{\"request\":\"r3\",\"tabs\":[],\"urls\":[]}")
+        ("extensionCreateWindow", "{\"request\":\"r3\",\"tabs\":[],\"urls\":[],\"profile\":\"p0000000000000009\"}")
+    ] {
+        assert reports(b.on(extension_window_asked(topic, json) ?? .Tick)) == ["refuse-window r3"]
+    }
+    assert b.model.windows.len() == 1
+    assert extension_window_asked("extensionCreateWindow", "{\"tabs\":[]}").is_none()
+}

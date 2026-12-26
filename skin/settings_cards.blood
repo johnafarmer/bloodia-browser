@@ -16,7 +16,9 @@ priv fn card(mut v: ui.View<Act>, id: str, c: Card, on: bool, at: ui.Rect, shape
     let edge = if on { p.crimson } else if over { p.frame } else { p.edge }
     place(mut v, key, at, v.style(ui.Style { bg: .Some(p.raised), border_w: 1.0, border: .Some(edge) })) { mut v =>
         press(mut v, if on { "${c.name}, chosen" } else { c.name }, at.w, at.h, look, false, .PickSetting { id: id.clone(), value: c.value.clone() })
-        stays_in_sight(mut v, at)
+        // Above the first cards stands a title. With the end of what is over that in sight too, Shift and Tab goes there.
+        let from = if at.y == shape.at.y { shape.top - 24.0 } else { at.y }
+        stays_in_sight(mut v, ui.Rect.new(at.x, from, at.w, at.bottom() - from))
         if top { goes_up(mut v) }
         ring(mut v, at.w, at.h)
         let thumb = ui.Rect.new(7.0, 7.0, at.w - 14.0, THUMB_H * shape.thumb)
@@ -24,29 +26,39 @@ priv fn card(mut v: ui.View<Act>, id: str, c: Card, on: bool, at: ui.Rect, shape
             still(mut v, c.still, ui.Rect.new(1.0, 1.0, thumb.w - 2.0, thumb.h - 2.0), shape.thumb, win, look)
         }
         let y = thumb.bottom() + 12.0
-        say(mut v, "name", c.name, ui.Rect.new(15.0, y, at.w - 30.0, 23.0), if shape.note_lines > 1.0 { 15.5 } else { 16.5 }, p.bright)
+        let (name, size) = (ui.Rect.new(15.0, y, at.w - 30.0, 23.0), if shape.note_lines > 1.0 { 15.5f32 } else { 16.5f32 })
+        say(mut v, "name", c.name, name, size, p.bright)
+        mark_line(mut v, "name", c.name, name, size, win.typed(), look)
         if on { icon(mut v, "check", icons.CHECK, ui.Rect.new(at.w - 30.0, y + 4.0, 15.0, 15.0), p.bright) }
-        paragraph(mut v, "note", c.note, ui.Rect.new(15.0, y + 25.0, at.w - 28.0, 20.0 * shape.note_lines), 14.0, p.second)
+        let note = ui.Rect.new(15.0, y + 25.0, at.w - 28.0, 20.0 * shape.note_lines)
+        paragraph(mut v, "note", c.note, note, 14.0, p.second)
+        mark_lines(mut v, "note", c.note, note, 14.0, win.typed(), look)
     }
 }
 
 /// Draws `which` into `at`, the box inside a card's edge line. `k` is how much smaller than full size it is, which is 229
 /// by 148 in the widest column. A drawing that shows how things are now takes that from `win`, which has every value the
 /// window itself is drawn from, and dark or light from `look`.
-fn still(mut v: ui.View<Act>, which: Still, at: ui.Rect, k: f32, _win: WindowView, look: Look) {
+fn still(mut v: ui.View<Act>, which: Still, at: ui.Rect, k: f32, win: WindowView, look: Look) {
     match which {
         .WindowDark => small_window(mut v, false, look.art.small_dark, at, k)
         .WindowLight => small_window(mut v, true, look.art.small_light, at, k)
         .WindowBoth => small_window(mut v, false, look.art.small_both, at, k)
+        .MovingBlood => backdrop_card(mut v, "back", .Blood, at, look.light, look.art, win.blood, win.dim)
+        .Cathedral => backdrop_card(mut v, "back", .Cathedral, at, look.light, look.art, win.blood, win.dim)
+        // Until the window has it the card is plain, and never the empty frame that offers to pick one.
+        .OwnPicture => if win.picture > 0 && look.art.picture.is_none() && look.art.picture_small.is_none() { fill(mut v, "back", at, look.p.chrome) }
+            else { backdrop_card(mut v, "back", .Picture, at, look.light, look.art, win.blood, win.dim) }
     }
 }
 
-/// The window in dark or light: the engraving at the right, a few tabs at the left.
-priv fn small_window(mut v: ui.View<Act>, light: bool, image: ui.ImageId, at: ui.Rect, k: f32) {
+/// The window in dark or light: the blood behind everything, a few tabs at the left and the new tab's line.
+pub fn small_window(mut v: ui.View<Act>, light: bool, image: ui.ImageId, at: ui.Rect, k: f32) {
     let own = palette(if light { 1.0 } else { 0.0 })
     place(mut v, "window", at, v.style(ui.Style { clip_children: true, bg: .Some(own.chrome) })) { mut v =>
-        let (w, h) = (SMALL_W * k, SMALL_W * PLATE_H / PLATE_W * k)
-        picture(mut v, "plate", ui.Rect.new(at.w - w, at.h - h, w, h), image, 1.0)
+        let (w, h) = (SMALL_W * k, SMALL_H * k)
+        picture(mut v, "blood", ui.Rect.new(at.w - w, at.h - h, w, h), image, 1.0)
+        fill(mut v, "line", ui.Rect.new(at.w - 122.0 * k, at.h - 78.0 * k, 70.0 * k, 1.0), palette(0.0).crimson)
         let bar = ui.Color.mix_srgb(own.chrome, if light { own.second } else { own.quiet }, 0.55)
         for y in [13.0f32, 23.0, 44.0, 54.0] { fill(mut v, "tab-${y.to_u64()}", ui.Rect.new(8.0 * k, y * k, 42.0 * k, 4.0 * k), bar) }
         let (from, to) = if light { (0xd3aaa5u32, 0xe0d2cau32) } else { (0x5a161cu32, 0x230c10u32) }

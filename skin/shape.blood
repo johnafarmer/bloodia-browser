@@ -78,6 +78,15 @@ pub fn sink(h: f32, s: f32, list_end: f32) -> Sink {
     Sink { solid, clear: solid + 140.0 * s, scrolls: false }
 }
 
+/// The same over blood or a picture, which show from under the last row on. It is gone at `top`, where the pool begins, for as
+/// long as there is some room to clear in.
+fn sink_below(h: f32, list_end: f32, top: f32) -> Sink {
+    if list_end > h - 20.0 { return Sink { solid: h, clear: h, scrolls: true } }
+    let solid = list_end + 16.0
+    let k = h / 960.0
+    Sink { solid, clear: solid + std.num.clamp(top - solid, 40.0 * k, 140.0 * k), scrolls: false }
+}
+
 pub fn pin_columns(side: f32, pins: u64) -> u64 {
     let room = std.num.max(((side - SIDE * 2.0) / 40.0).to_u64(), 3)
     std.num.min(std.num.min(room, 6), std.num.max(pins, 4))

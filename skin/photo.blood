@@ -1,0 +1,180 @@
+/// Words on the person's picture. The picture is looked at: they are set in bone or in ink, whichever it needs less help for,
+/// and a soft veil gives them the rest.
+namespace skin
+
+/// The picture is divided into this many places.
+pub const SHADES_W: u64 = 32
+pub const SHADES_H: u64 = 24
+priv const PLACES: u64 = SHADES_W * SHADES_H
+/// Each place is looked at in squares, this many across it, about 6 wide in a window of 1440: half a letter. Anything
+/// smaller is lost between the letters.
+priv const FINE: u64 = 8
+
+/// The darkest and the lightest spot in each place of a picture, row by row, from 0 to 255 as screens count.
+@derive(Copy)
+pub struct Shades {
+    /// Until somebody has looked, there may be black and white everywhere.
+    pub dark: [u8; 768] = [0u8; 768]
+    pub light: [u8; 768] = [255u8; 768]
+}
+
+/// Looks at a picture once, when it is loaded. `pixels` is RGBA, `w` by `h`. It takes a moment for a large one, so it
+/// belongs on the thread that decodes. The answer goes to `Art.picture_shades`.
+pub fn shades_of(pixels: [u8], w: u64, h: u64) -> Shades {
+    let s = Shades {}
+    if w == 0 || h == 0 || pixels.len() < w * h * 4 { return s }
+    let table: Vec<f32> = [ui.Color.srgb(i.to_u8(), i.to_u8(), i.to_u8(), 1.0).g for i in 0u64..256u64]
+    for i in 0..PLACES {
+        let (x, y) = (i % SHADES_W, i / SHADES_W)
+        let (dark, light) = (1.0f32, 0.0f32)
+        for k in 0..FINE * FINE {
+            let (left, right) = part(x * FINE + k % FINE, SHADES_W * FINE, w)
+            let (top, foot) = part(y * FINE + k / FINE, SHADES_H * FINE, h)
+            let (sum, clear) = (0.0f32, 0.0f32)
+            for py in top..foot {
+                for px in left..right {
+                    let at = (py * w + px) * 4
+                    let a = pixels[at + 3].to_f32() / 255.0
+                    sum += (0.2126 * table[pixels[at].to_u64()] + 0.7152 * table[pixels[at + 1].to_u64()] + 0.0722 * table[pixels[at + 2].to_u64()]) * a
+                    clear += 1.0 - a
+                }
+            }
+            let n = ((right - left) * (foot - top)).to_f32()
+            // Where it is clear the window shows, which is dark or light.
+            dark = dark.min(sum / n)
+            light = light.max((sum + clear) / n)
+        }
+        s.dark[i] = (number_of(dark) * 255.0).floor().to_u8()
+        s.light[i] = (number_of(light) * 255.0).ceil().min(255.0).to_u8()
+    }
+    s
+}
+
+/// Part `i` of `n` equal ones of a side, at least one pixel of it.
+priv fn part(i: u64, n: u64, side: u64) -> (u64, u64) {
+    let from = i * side / n
+    (from, std.num.max((i + 1) * side / n, from + 1))
+}
+
+/// A brightness as screens count it, both from 0 to 1.
+priv fn number_of(light: f32) -> f32 { if light <= 0.0031308 { light * 12.92 } else { 1.055 * std.f32.pow(light, 1.0 / 2.4) - 0.055 } }
+
+/// The darkest and lightest brightness behind `r`, in a picture that lies at `at`.
+fn Shades.behind(s: Shades, at: ui.Rect, r: ui.Rect) -> (f32, f32) {
+    let (dark, light) = (255u8, 0u8)
+    let (left, right) = (place_at(r.x - at.x, at.w, SHADES_W), place_at(r.right() - at.x, at.w, SHADES_W))
+    let (top, foot) = (place_at(r.y - at.y, at.h, SHADES_H), place_at(r.bottom() - at.y, at.h, SHADES_H))
+    for y in top..=foot {
+        for x in left..=right {
+            dark = std.num.min(dark, s.dark[y * SHADES_W + x])
+            light = std.num.max(light, s.light[y * SHADES_W + x])
+        }
+    }
+    (ui.Color.srgb(dark, dark, dark, 1.0).g, ui.Color.srgb(light, light, light, 1.0).g)
+}
+
+priv fn place_at(x: f32, side: f32, n: u64) -> u64 { std.num.min((ui.clamp01(x / side) * n.to_f32()).to_u64(), n - 1) }
+
+/// How the new tab page's words are set on a picture.
+@derive(Copy)
+struct OnPhoto {
+    /// 0 for bone words, 1 for ink.
+    pub ink: f32
+    /// How much of the veil is needed, from 0 to 1.
+    pub veil: f32
+    /// The words, all together.
+    pub at: ui.Rect
+}
+
+/// The least contrast, and a little for what rounding takes.
+const READABLE: f32 = 4.6
+
+/// The window's colors for words on a picture. Secondary text is nearer to the text's color there.
+fn photo_palette(ink: f32) -> Palette {
+    let p = palette(ink)
+    Palette { second: ui.Color.mix_srgb(p.second, p.text, 0.8), ..p }
+}
+
+fn brightness(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+/// How bright it may be behind bone words at the most, or behind ink at the least.
+priv fn limit(ink: f32) -> f32 {
+    let word = brightness(photo_palette(ink).second) + 0.05
+    if ink < 0.5 { word / READABLE - 0.05 } else { word * READABLE - 0.05 }
+}
+
+/// How much veil the words in `ink` need where the picture goes from `dark` to `light`.
+fn veil_for(ink: f32, dark: f32, light: f32) -> f32 {
+    let (worst, bound, cover) = (if ink < 0.5 { light } else { dark }, limit(ink), brightness(palette(ink).chrome))
+    if (if ink < 0.5 { worst <= bound } else { worst >= bound }) { 0.0 } else { ui.clamp01((worst - bound) / (worst - cover)) }
+}
+
+/// How far the veil would move the worst spot, as an eye sees it. Below 0 there is room to spare.
+priv fn strain(ink: f32, dark: f32, light: f32) -> f32 {
+    if ink < 0.5 { number_of(light) - number_of(limit(ink)) } else { number_of(limit(ink)) - number_of(dark) }
+}
+
+/// How much worse a pale veil looks than a dark one that moves the picture as far.
+priv const FOG: f32 = 4.0
+
+/// Decides for `words`, the boxes with text in them. `room` is every box that may get some while the person types, so the
+/// words never change color under their hands.
+fn on_photo(words: Vec<ui.Rect>, room: Vec<ui.Rect>, dim: u8, look: Look) -> OnPhoto {
+    let at = cover_box(look.w, look.h, look.art.picture_size)
+    let (dimmed, cover) = (dim_alpha(dim), brightness(palette(0.0).chrome))
+    let (dark, light) = (1.0f32, 0.0f32)
+    for r in room {
+        let (lo, hi) = look.art.picture_shades.behind(at, r)
+        dark = dark.min(mix(lo, cover, dimmed))
+        light = light.max(mix(hi, cover, dimmed))
+    }
+    // A dark veil is like light falling off, and a pale one like fog. So ink is for a picture bright enough to need next to none.
+    let ink: f32 = if strain(1.0, dark, light) * FOG < strain(0.0, dark, light) { 1.0 } else { 0.0 }
+    let veil: f32 = 0.0
+    let all = words[0]
+    for r in words {
+        let (lo, hi) = look.art.picture_shades.behind(at, r)
+        veil = veil.max(veil_for(ink, mix(lo, cover, dimmed), mix(hi, cover, dimmed)))
+        all = ui.Rect.new(all.x.min(r.x), all.y.min(r.y), all.right().max(r.right()) - all.x.min(r.x), all.bottom().max(r.bottom()) - all.y.min(r.y))
+    }
+    OnPhoto { ink, veil, at: all }
+}
+
+/// The part of the veil's image that is whole, from its middle, and how far it reaches past the words at the least.
+priv const WHOLE_X: f32 = 0.34
+priv const WHOLE_Y: f32 = 0.2
+const VEIL_REACH: f32 = 420.0
+/// The side of the veil's image. It is stretched, and what it shows has no detail to lose.
+pub const VEIL_SIDE: u64 = 128
+
+/// The veil in a theme's window color, as RGBA: whole in the middle and gone at the edge.
+pub fn veil_pixels(light: f32) -> Vec<u8> {
+    let p = palette(light)
+    let rgb: [u8; 3] = if light < 0.5 { [0x05, 0x05, 0x06] } else { [0xe3, 0xdc, 0xd4] }
+    let out: Vec<u8> = Vec.with_capacity(VEIL_SIDE * VEIL_SIDE * 4)
+    for y in 0..VEIL_SIDE {
+        for x in 0..VEIL_SIDE {
+            let (u, w) = (past(x, WHOLE_X), past(y, WHOLE_Y))
+            for c in rgb { out.push(c) }
+            out.push((falloff(p, ui.clamp01(std.f32.sqrt(u * u + w * w))) * 255.0).round().to_u8())
+        }
+    }
+    out
+}
+
+/// How far a pixel is on its way from the whole part to the edge.
+priv fn past(i: u64, whole: f32) -> f32 {
+    let from_middle = ((i.to_f32() + 0.5) / VEIL_SIDE.to_f32() * 2.0 - 1.0).abs()
+    std.num.max(from_middle - whole, 0.0) / (1.0 - whole)
+}
+
+/// What is left of a shadow at `t` of its way out. It begins and ends without a bend, so no edge shows.
+fn falloff(p: Palette, t: f32) -> f32 { cover_alpha(p.chrome, p.stone, 1.0 - t * t * (3.0 - 2.0 * t)) }
+
+fn veil_under(mut v: ui.View<Act>, x: OnPhoto, look: Look) {
+    if x.veil <= 0.0 { return }
+    let w = std.num.max(x.at.w / WHOLE_X, x.at.w + VEIL_REACH * 2.0)
+    let h = std.num.max(x.at.h / WHOLE_Y, x.at.h + VEIL_REACH * 2.0)
+    let at = ui.Rect.new(x.at.x + (x.at.w - w) / 2.0, x.at.y + (x.at.h - h) / 2.0, w, h)
+    picture(mut v, "words-veil", at, if x.ink < 0.5 { look.art.veil_dark } else { look.art.veil_light }, x.veil)
+}

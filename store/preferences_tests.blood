@@ -1,0 +1,21 @@
+namespace store
+
+priv fn put_in(object: str) -> Option<str> { if object == "{}" { .Some("{\"put\":1}") } else { .None } }
+
+test "preferences that can not be read are set aside, not lost" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-store")?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/Chromium/Default/Preferences"
+        std.sys.Fs.make_dir_all("${dir.path()}/Chromium/Default")?
+        for broken in ["", "{\"a\":", "[]", "3", "{} x"] {
+            std.sys.write_text(path, broken)?
+            change_preferences(dir.path(), "", { object => put_in(object) })?
+            assert std.sys.Fs.read_text(path)? == "{\"put\":1}"
+            assert std.sys.Fs.read_text("$path.bad")? == broken
+        }
+        std.sys.Fs.write(path, [0x7B, 0x22, 0xFF, 0x22, 0x3A, 0x31, 0x7D])?
+        change_preferences(dir.path(), "", { object => put_in(object) })?
+        assert std.sys.Fs.read_text(path)? == "{\"put\":1}"
+    }
+}

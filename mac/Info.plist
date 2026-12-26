@@ -8,7 +8,12 @@
     <key>CFBundleName</key><string>Bloodia</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
+    <key>LSFileQuarantineEnabled</key><true/>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>NSCameraUsageDescription</key><string>Sites you allow can use your camera.</string>
+    <key>NSLocationUsageDescription</key><string>Sites you allow can see where you are.</string>
+    <key>NSLocationWhenInUseUsageDescription</key><string>Sites you allow can see where you are.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Sites you allow can use your microphone.</string>
     <key>NSPrincipalClass</key><string>BrowserCrApplication</string>
 </dict>
 </plist>

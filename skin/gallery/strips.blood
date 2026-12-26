@@ -1,0 +1,30 @@
+/// The strip over a page that asks for something.
+namespace skin.gallery
+
+priv fn asking(sites: [ui.ImageId], frame: skin.Frame, light: bool, move s: skin.StripView) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    win.sidebar.host = if s.inside.is_empty() { s.host.clone() } else { s.inside.clone() }
+    win.strip = .Some(move s)
+    win
+}
+
+priv fn call() -> skin.StripView { skin.StripView { n: 1, host: "call.example.test", wish: "wants to use your camera and microphone", sign: .Camera } }
+
+fn strip_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
+    for light in [false, true] {
+        let end = if light { "-light" } else { "" }
+        list.push(Scene { name: "strip-camera$end", w: 1440.0, h: 960.0, win: asking(sites, .Mac, light, call()), page: true })
+        list.push(Scene { name: "strip-location$end", w: 1440.0, h: 960.0, win: asking(sites, .Mac, light, skin.StripView { n: 1, host: "map.example.test", wish: "wants to know where you are", sign: .Location }), page: true })
+        list.push(Scene { name: "strip-notifications$end", w: 1440.0, h: 960.0, win: asking(sites, .Linux, light, skin.StripView { n: 1, host: "notes.example.test", wish: "wants to send you notifications", sign: .Notifications }), page: true, over: .Some((1385.0, 68.0)) })
+        list.push(Scene { name: "strip-inside$end", w: 1440.0, h: 960.0, win: asking(sites, .Mac, light, skin.StripView { inside: "news.example.test", ..call() }), page: true })
+        let sly = "accounts.your-bank.example.sign-in.a-very-long-name-that-goes-on-and-on-for-longer-than-any-strip-has-room-for.evil.test"
+        list.push(Scene { name: "strip-long$end", w: 1440.0, h: 960.0, win: asking(sites, .Mac, light, skin.StripView { host: sly, ..call() }), page: true })
+        for w in [1000u64, 760u64, 480u64] { list.push(Scene { name: "strip-$w$end", w: w.to_f32(), h: 700.0, win: asking(sites, .Mac, light, call()), page: true }) }
+        let wide = asking(sites, .Mac, light, call())
+        wide.side_shown = false
+        list.push(Scene { name: "strip-no-sidebar$end", w: 1440.0, h: 960.0, win: move wide, page: true })
+        let bar = asking(sites, .Mac, light, call())
+        bar.command = .Some(skin.CommandView { field: ui.TextField {}, rows: [] })
+        list.push(Scene { name: "strip-command$end", w: 1440.0, h: 960.0, win: move bar, page: true })
+    }
+}

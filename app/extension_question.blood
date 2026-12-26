@@ -1,0 +1,141 @@
+/// The question whether an extension may be added, or may do more. The engine waits for the answer.
+///
+/// **Yes is only ever what a person pressed**, on the question that was drawn, in its window, once it had been there long
+/// enough to be read. In every other case the answer is no: a page that moved on, another tab or profile, a closed window, a
+/// second question, one that does not read as expected. Each question is answered once. This matters to the engine too: a yes
+/// that comes after the page moved on adds nothing, and its store then adds that extension no more until the next start.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum QuestionKind {
+    /// Add it? A page of the store asks.
+    Add
+    /// The extension would like to do more. It asks by itself, in use.
+    More
+    /// The person turned it on, and its new version wants more. `may` is all it wants, not only what is new.
+    Again
+}
+
+@derive(Eq, Show)
+pub struct ExtensionQuestion {
+    /// The engine's name for the question.
+    pub request: str
+    pub kind: QuestionKind
+    pub profile: ProfileId
+    pub extension: str
+    /// One safe line, as whoever made it wrote it.
+    pub name: str
+    pub version: str = ""
+    pub icon: Vec<u8> = []
+    /// Every sentence of the engine's, and none cut. Empty when it asks for nothing special.
+    pub may: Vec<str> = []
+}
+
+/// The question that is open.
+struct Pending {
+    question: ExtensionQuestion
+    window: WindowId
+    /// The page that asked.
+    page: Option<PageId> = .None
+    /// What the window showed. With anything else there the question is not about it any more.
+    over: Option<PageId> = .None
+    since: u64
+}
+
+/// The person has turned this one on, so the engine may ask about it.
+struct TurningOn { window: WindowId, profile: ProfileId, extension: str }
+
+/// How long a question has to stand there before a yes counts. A page chooses when it comes, and could have it come under a
+/// press that was meant for something else.
+const READ_MS: u64 = 500
+
+/// The question `window` has to ask the person.
+pub fn Browser.extension_question(b: Browser, window: WindowId) -> Option<ExtensionQuestion> {
+    if b.ext.pending is .Some(p) { if p.window == window { return .Some(p.question.clone()) } }
+    .None
+}
+
+/// The engine asks. `question` is `None` when it can not be shown as it is.
+fn Browser.extension_asked(mut b: Browser, request: str, page: Option<PageId>, question: Option<ExtensionQuestion>) {
+    if !b.ext.shown {
+        b.answer_extension(request, false)
+        return b.notify(.None, .Extension)
+    }
+    if b.ext.pending is .Some(p) {
+        // The same one again is not the one that was drawn.
+        if p.question.request == request { return b.refuse_question() }
+        return b.answer_extension(request, false)
+    }
+    let .Some(q) = question else { return b.answer_extension(request, false) }
+    let .Some(at) = b.place_of_question(q, page) else { return b.answer_extension(request, false) }
+    if q.kind == .Again { b.ext.turning_on = .None }
+    b.ext.pending = .Some(Pending { question: q.clone(), window: at.0, page: at.1, over: b.shown_page(at.0), since: b.clock })
+    // It may not fit there after all.
+    b.check_question()
+}
+
+/// The window to ask in, and the page that has to stay. `None` when nobody could tell what the question is about.
+priv fn Browser.place_of_question(b: Browser, q: ExtensionQuestion, page: Option<PageId>) -> Option<(WindowId, Option<PageId>)> {
+    if q.extension == BUILT_IN_ID { return .None }
+    match q.kind {
+        .Add => {
+            let asks = page?
+            let s = b.screens.find_index({ s => s.shown == .Some(asks) })?
+            .Some((b.screens[s].id, .Some(asks)))
+        }
+        .More => {
+            if !b.extension(q.profile, q.extension)?.on { return .None }
+            .Some((b.focus?, .None))
+        }
+        .Again => {
+            let .Some(t) = b.ext.turning_on else { return .None }
+            if t.profile != q.profile || t.extension != q.extension { return .None }
+            .Some((t.window, .None))
+        }
+    }
+}
+
+/// Called after every event: whether the question still stands where it was asked.
+fn Browser.check_question(mut b: Browser) {
+    let .Some(p) = b.ext.pending else { return }
+    let (window, over, profile) = (p.window, p.over, p.question.profile)
+    let stands = if b.screen(window) is .Some(s) { b.profile_in(window) == .Some(profile) && b.shown_page(window) == over && !b.screens[s].is_filled() } else { false }
+    if !stands || b.quitting || b.leaving == .Some(window) { b.refuse_question() }
+}
+
+/// News of a page. A question ends when the page that asked goes elsewhere, or the one that shows behind it: the person would
+/// read it over something else.
+fn Browser.question_hears(mut b: Browser, page: PageId, change: PageChange) {
+    let .Some(p) = b.ext.pending else { return }
+    if p.page != .Some(page) && p.over != .Some(page) { return }
+    if change is .Committed { .. } | .Crashed | .NotOpened { b.refuse_question() }
+}
+
+/// The engine has given the question up.
+fn Browser.question_withdrawn(mut b: Browser, request: str) {
+    if b.ext.pending is .Some(p) { if p.question.request == request { b.ext.pending = .None } }
+}
+
+fn Browser.refuse_question(mut b: Browser) { if std.mem.take(mut b.ext.pending) is .Some(p) { b.answer_extension(p.question.request, false) } }
+
+/// Puts the window's question away, which is a no.
+fn Browser.drop_question(mut b: Browser, window: WindowId) { if b.extension_question(window).is_some() { b.refuse_question() } }
+
+/// The clock went back by this much.
+fn Browser.turn_question_back(mut b: Browser, by: u64) {
+    if std.mem.take(mut b.ext.pending) is .Some(p) {
+        p.since -= std.num.min(p.since, by)
+        b.ext.pending = .Some(p)
+    }
+}
+
+/// The person pressed an answer in `window`.
+fn Browser.answer_question(mut b: Browser, window: WindowId, profile: ProfileId, request: str, yes: bool) {
+    let .Some(p) = b.ext.pending else { return }
+    if p.window != window || p.question.profile != profile || p.question.request != request { return }
+    if yes && b.clock < p.since + READ_MS { return }
+    b.ext.pending = .None
+    b.answer_extension(request, yes)
+}
+
+priv fn Browser.answer_extension(mut b: Browser, request: str, yes: bool) { b.out.push(.Extension { op: .Answer { request: request.clone(), yes } }) }

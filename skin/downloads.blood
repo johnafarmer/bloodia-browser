@@ -1,0 +1,232 @@
+/// The downloads list, a framed panel that hangs from the sidebar, and what its button in the profile row shows.
+namespace skin
+
+/// What the button says without a press.
+@derive(Copy, Eq)
+pub struct DownloadsButton {
+    pub open: bool = false
+    /// Files are coming in, and `part` of all that is expected is here. `None` for both when that is not known.
+    pub coming: bool = false
+    pub part: Option<f32> = .None
+    pub mark: DownloadsMark = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum DownloadsMark {
+    None
+    /// One finished, and the list was not looked at since.
+    New
+    /// One waits to be kept or discarded.
+    Waits
+}
+
+@derive(Eq)
+pub struct DownloadsView {
+    /// Newest first.
+    pub rows: Vec<DownloadRow>
+    /// How far the rows have scrolled, from 0 to `downloads_room`.
+    pub scroll: f32 = 0.0
+}
+
+@derive(Eq)
+pub struct DownloadRow {
+    pub id: u64
+    /// The file's name in two parts. The first gives way when there is no room, the ending never does.
+    pub name: str
+    pub ending: str
+    /// What there is to say about it, in our own words.
+    pub note: str
+    pub kind: FileKind = .Other
+    pub state: DownloadState
+}
+
+@derive(Copy, Eq, Show)
+pub enum FileKind { Archive, Picture, Text, Other }
+
+@derive(Copy, Eq, Show)
+pub enum DownloadState {
+    Coming { part: Option<f32>, paused: bool }
+    /// It waits to be kept or discarded.
+    Held
+    Done
+    /// It was here, and the file is not there any more.
+    Gone
+    Cancelled
+    Failed
+}
+
+const DOWNLOADS_W: f32 = 400.0
+const DOWNLOADS_HEAD: f32 = 48.0
+const DOWNLOADS_FOOT: f32 = 47.0
+const DOWNLOADS_PAD: f32 = 4.0
+const DOWNLOADS_NONE: f32 = 98.0
+/// Where a row's words begin.
+const DOWNLOAD_X: f32 = 53.0
+
+priv fn DownloadRow.height(r: DownloadRow) -> f32 { if r.state is .Coming { part: .Some(_), .. } { 67.0 } else { 56.0 } }
+
+/// All rows with the lines between them.
+priv fn DownloadsView.height(d: DownloadsView) -> f32 {
+    if d.rows.is_empty() { return DOWNLOADS_NONE }
+    let h = DOWNLOADS_PAD * 2.0 + (d.rows.len() - 1).to_f32()
+    for r in d.rows { h += r.height() }
+    h
+}
+
+/// The list's box in a window `w` by `h`.
+pub fn downloads_box(frame: Frame, w: f32, h: f32, side: f32, d: DownloadsView) -> ui.Rect {
+    hung_box(w, h, parts(frame, side, 0).profile + 40.0, DOWNLOADS_W, 2.0 + DOWNLOADS_HEAD + TRIM_H + d.height() + DOWNLOADS_FOOT)
+}
+
+priv fn rows_height(at: ui.Rect) -> f32 { std.num.max(at.h - 2.0 - DOWNLOADS_HEAD - TRIM_H - DOWNLOADS_FOOT, 0.0) }
+
+/// How far the rows can scroll: 0 while they fit.
+pub fn downloads_room(frame: Frame, w: f32, h: f32, side: f32, d: DownloadsView) -> f32 {
+    std.num.max(d.height() - rows_height(downloads_box(frame, w, h, side, d)), 0.0)
+}
+
+fn downloads(mut v: ui.View<Act>, win: WindowView, d: DownloadsView, look: Look) {
+    let at = downloads_box(win.frame, look.w, look.h, win.side, d)
+    // What is on the panel lies on its color, not the window's.
+    let on = Look { p: Palette { chrome: look.p.overlay, hover: look.p.pressed, ..look.p }, ..look }
+    hung(mut v, "downloads", win, at, .CloseDownloads, look) { mut v =>
+        let p = on.p
+        let ink = Ink { size: 18.0, color: p.bright, under: p.overlay, under_end: p.overlay }
+        words(mut v, "head", "Downloads", ui.Rect.new(21.0, 1.0, 140.0, DOWNLOADS_HEAD), ink)
+        if !d.rows.is_empty() { let _ = word_button(mut v, "clear", "Clear list", at.w - 13.0, 9.0, 32.0, 8.0, false, on, .ClearDownloads) }
+        trim(mut v, ui.Rect.new(21.0, 1.0 + DOWNLOADS_HEAD, at.w - 42.0, TRIM_H), on.p.overlay, on)
+        let top = 1.0 + DOWNLOADS_HEAD + TRIM_H
+        let view = ui.Rect.new(1.0, top, at.w - 2.0, rows_height(at))
+        place(mut v, "list", view, v.style(ui.Style { clip_children: true })) { mut v =>
+            rows_box(mut v, d, view, on)
+        }
+        let foot = view.bottom()
+        fill(mut v, "foot", ui.Rect.new(13.0, foot, at.w - 26.0, 1.0), p.line)
+        folder_row(mut v, ui.Rect.new(9.0, foot + 7.0, at.w - 18.0, 32.0), on)
+    }
+}
+
+priv fn rows_box(mut v: ui.View<Act>, d: DownloadsView, view: ui.Rect, look: Look) {
+    v.stack("rows", fixed(view.w, view.h, ui.StyleId.none())) { mut v => download_rows(mut v, d, view, look) }
+    v.on_input() { move e => if e.kind is .Wheel { dy, .. } && dy != 0.0 { .Send(.ScrollDownloads { by: dy }) } else { .Pass } }
+}
+
+priv fn nothing_yet(mut v: ui.View<Act>, w: f32, look: Look) {
+    let p = look.p
+    let ink = Ink { size: 16.0, color: p.bright, under: p.overlay, under_end: p.overlay }
+    words(mut v, "none", "No downloads yet", ui.Rect.new(20.0, 26.0, w - 40.0, 22.0), ink)
+    words(mut v, "none-note", "Files you save from a page are listed here.", ui.Rect.new(20.0, 51.0, w - 40.0, 19.0), Ink { size: 14.0, color: p.second, ..ink })
+}
+
+priv fn folder_row(mut v: ui.View<Act>, at: ui.Rect, look: Look) {
+    let p = look.p
+    let over = v.hover_within(v.scope_id().child("folder").child("in"))
+    let under = if over { p.pressed } else { p.overlay }
+    place(mut v, "folder", at, v.style(ui.Style { radius: 3.0, bg: .Some(under) })) { mut v =>
+        hit(mut v, "Show the downloads folder", at.w, at.h, look, false, .ShowDownloadsFolder)
+        icon(mut v, "icon", icons.FOLDER, ui.Rect.new(10.0, 8.5, 15.0, 15.0), p.icon)
+        words(mut v, "label", "Show the downloads folder", ui.Rect.new(37.0, 0.0, at.w - 47.0, at.h), Ink { color: if over { p.bright } else { p.text }, under, under_end: under })
+    }
+}
+
+/// Only the rows in sight are drawn. The list keeps every download the engine remembers.
+priv fn download_rows(mut v: ui.View<Act>, d: DownloadsView, view: ui.Rect, look: Look) {
+    if d.rows.is_empty() { return nothing_yet(mut v, view.w, look) }
+    let y = DOWNLOADS_PAD - std.num.clamp(d.scroll, 0.0, std.num.max(d.height() - view.h, 0.0))
+    for i in 0..d.rows.len() {
+        let tall = d.rows[i].height()
+        if y >= view.h { break }
+        if i > 0 && y > 0.0 { fill(mut v, "line-${d.rows[i].id}", ui.Rect.new(9.0, y - 1.0, view.w - 18.0, 1.0), look.p.line) }
+        if y + tall > 0.0 { download_row(mut v, d.rows[i], ui.Rect.new(9.0, y, view.w - 18.0, tall), look) }
+        y += tall + 1.0
+    }
+    let all = d.height()
+    if all <= view.h { return }
+    let bar = std.num.max((view.h - 8.0) * view.h / all, 24.0)
+    let from = 4.0 + (view.h - 8.0 - bar) * std.num.clamp(d.scroll, 0.0, all - view.h) / (all - view.h)
+    place(mut v, "bar", ui.Rect.new(view.w - 9.0, from, 3.0, bar), v.style(ui.Style { bg: .Some(look.p.edge), radius: 1.5 })) { mut _v => }
+}
+
+priv fn download_row(mut v: ui.View<Act>, r: DownloadRow, at: ui.Rect, look: Look) {
+    let p = look.p
+    let id = r.id
+    place(mut v, "row-$id", at, ui.StyleId.none()) { mut v =>
+        let warns = r.state == .Held || r.state == .Failed
+        let sign = if warns { icons.WARNING } else { match r.kind { .Archive => icons.ARCHIVE, .Picture => icons.PICTURE, .Text => icons.FILE_TEXT, .Other => icons.FILE } }
+        icon(mut v, "icon", sign, ui.Rect.new(11.0, (at.h - 18.0) / 2.0, 18.0, 18.0), if warns { p.amber } else { p.icon })
+        let end = download_acts(mut v, r, at, look) - 12.0
+        // The words' own left, counted from the row's.
+        let x = DOWNLOAD_X - 10.0
+        let gone = r.state == .Gone
+        let ink = Ink { size: 15.0, color: if gone { p.second } else { p.bright }, under: p.overlay, under_end: p.overlay }
+        let wide = file_name(mut v, r, ui.Rect.new(x, 9.0, end - x, 19.0), ink)
+        if gone { fill(mut v, "struck", ui.Rect.new(x, 19.0, wide, 1.0), p.second) }
+        let y: f32 = 28.0
+        if r.state is .Coming { part: .Some(part), paused } {
+            fill(mut v, "way", ui.Rect.new(x, 33.0, end - x, 2.0), p.edge)
+            fill(mut v, "here", ui.Rect.new(x, 33.0, (end - x) * ui.clamp01(part), 2.0), if paused { p.quiet } else { p.bright })
+            y = 39.0
+        }
+        words(mut v, "note", r.note, ui.Rect.new(x, y, end - x, 18.0), Ink { size: 14.0, color: if warns { p.amber_text } else { p.second }, ..ink })
+    }
+}
+
+/// The name, whose first part fades out when both do not fit. They are two texts, so that right-to-left letters in one can
+/// not move the other. Answers how wide it is.
+priv fn file_name(mut v: ui.View<Act>, r: DownloadRow, at: ui.Rect, ink: Ink) -> f32 {
+    let last = words_width(mut v, r.ending, ink).ceil() + 1.0
+    let first = words_width(mut v, r.name, ink)
+    let wide = std.num.min(first + last, at.w)
+    place(mut v, "name", at, ui.StyleId.none()) { mut v =>
+        // Room for the fade past the last letter, when all of it fits.
+        words(mut v, "start", r.name, ui.Rect.new(0.0, 0.0, if first + last <= at.w { first + 16.0 } else { at.w - last }, at.h), ink)
+        let _ = words_before(mut v, "ending", one_line(r.ending), wide, at.h, ink)
+    }
+    wide
+}
+
+/// What the row offers, from its right end. Answers where that starts.
+priv fn download_acts(mut v: ui.View<Act>, r: DownloadRow, at: ui.Rect, look: Look) -> f32 {
+    let id = r.id
+    let right = at.w - 9.0
+    let mid = (at.h - 30.0) / 2.0
+    match r.state {
+        .Coming { paused, .. } => {
+            icon_button(mut v, "cancel", "Cancel", icons.CLOSE, button_spot(right - 30.0, mid), 15.0, true, look, .PickDownload { id, act: .Cancel })
+            if r.ending.is_empty() { return right - 30.0 }
+            let (label, sign, act): (str, str, DownloadAct) = if paused { ("Resume", icons.PLAY, .Resume) } else { ("Pause", icons.PAUSE, .Pause) }
+            icon_button(mut v, "pause", label, sign, button_spot(right - 62.0, mid), 15.0, true, look, .PickDownload { id, act })
+            right - 62.0
+        }
+        .Held => {
+            let x = word_button(mut v, "keep", "Keep", right, mid + 1.0, 28.0, 10.0, true, look, .PickDownload { id, act: .Keep })
+            word_button(mut v, "discard", "Discard", x - 8.0, mid + 1.0, 28.0, 10.0, true, look, .PickDownload { id, act: .Discard })
+        }
+        .Done => {
+            icon_button(mut v, "show", "Show in its folder", icons.FOLDER_SEARCH, button_spot(right - 30.0, mid), 16.0, true, look, .PickDownload { id, act: .Show })
+            word_button(mut v, "open", "Open", right - 32.0, mid + 1.0, 28.0, 10.0, false, look, .PickDownload { id, act: .Open })
+        }
+        .Gone | .Cancelled | .Failed => right
+    }
+}
+
+/// The button in the profile row. It lies in a stack of its own at `at`, 30 by 30.
+fn downloads_button(mut v: ui.View<Act>, b: DownloadsButton, at: ui.Rect, look: Look) {
+    let p = look.p
+    let over = v.hover_within(v.scope_id().child("downloads").child("in"))
+    let back = if b.open { p.pressed } else if over { p.hover } else { p.chrome }
+    let ink = if b.open { p.bright } else if look.focused { p.second } else { mid(p.second, p.off) }
+    place(mut v, "downloads", at, v.style(ui.Style { radius: 3.0, bg: if b.open { .Some(p.pressed) } else { .None } })) { mut v =>
+        hit(mut v, "Downloads", at.w, at.h, look, !b.open, .ToggleDownloads)
+        if b.coming {
+            icon(mut v, "icon", icons.DOWNLOAD, ui.Rect.new(7.5, 5.0, 15.0, 15.0), ink)
+            fill(mut v, "way", ui.Rect.new(7.0, 23.0, 16.0, 2.0), p.edge)
+            if b.part is .Some(part) { fill(mut v, "here", ui.Rect.new(7.0, 23.0, 16.0 * ui.clamp01(part), 2.0), p.bright) }
+        } else { icon(mut v, "icon", icons.DOWNLOAD, ui.Rect.new(7.0, 7.0, 16.0, 16.0), ink) }
+        match b.mark {
+            .None => {}
+            .New => diamond(mut v, "mark", 23.5, 6.5, 7.0, p.bright, back)
+            .Waits => diamond(mut v, "mark", 23.5, 6.5, 7.0, p.amber, p.amber)
+        }
+    }
+}

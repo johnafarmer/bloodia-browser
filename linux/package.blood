@@ -9,6 +9,6 @@ Package {
     test_deps: [Dep { name: "engine.fake", allow_ffi: true }]
     ffi: Ffi {
         symbols: ["ArdiaAppAbiVersion", "ArdiaAppStart", "ArdiaAppStartFailureText", "ArdiaAppStop", "bloodia_*", "setenv"]
-        linux: Link { c_sources: ["desktop.c", "picker.c", "state.c", "work.c", "writer.c"] }
+        linux: Link { c_sources: ["desktop.c", "files.c", "picker.c", "state.c", "work.c", "writer.c"] }
     }
 }

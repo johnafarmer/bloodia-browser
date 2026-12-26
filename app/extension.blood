@@ -1,0 +1,97 @@
+/// An extension as a profile has it. The engine keeps the extensions, runs them and updates them. What it tells of one was
+/// written by whoever made it, so `extension_news.blood` cleans and bounds every text before it is here.
+namespace app
+
+@derive(Eq, Show)
+pub struct Extension {
+    /// The engine's name for it: 32 letters from a to p.
+    pub id: str
+    /// One safe line. Never empty.
+    pub name: str
+    pub version: str = ""
+    pub about: str = ""
+    /// A PNG, or nothing.
+    pub icon: Vec<u8> = []
+    pub on: bool = false
+    pub from: ExtensionSource = .Other
+    /// What it may do beside reading sites, in the engine's own sentences.
+    pub may: Vec<str> = []
+    pub sites: SiteAccess = .Nowhere
+    /// The sites it may read now, as patterns such as `https://*.a.test/*`.
+    pub chosen: Vec<str> = []
+    /// Its own options page, or "".
+    pub options: str = ""
+    /// Its place among the pinned ones.
+    pub pinned: Option<u64> = .None
+    /// It runs in private windows too.
+    pub in_private: bool = false
+    /// The person may change it. False for one the owner of this computer has set.
+    pub may_change: bool = true
+    /// It has a button.
+    pub has_button: bool = false
+    /// The button's own picture while the extension has drawn none, or nothing.
+    pub button_icon: Vec<u8> = []
+    /// It has a side panel.
+    pub has_panel: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum ExtensionSource {
+    /// The Chrome Web Store.
+    Store
+    /// A folder on this computer.
+    Folder
+    Other
+}
+
+/// Which pages an extension may read and change.
+@derive(Copy, Eq, Show)
+pub enum SiteAccess {
+    /// It asks for no site, so there is nothing to choose.
+    Nowhere
+    /// Only the page it is used on, until the person leaves that page.
+    OnPress
+    Chosen
+    /// Every site it asks for, which need not be every site there is.
+    All
+}
+
+fn SiteAccess.word(s: SiteAccess) -> Option<str> {
+    match s { .OnPress => .Some("onClick"), .Chosen => .Some("specificSites"), .All => .Some("allSites"), .Nowhere => .None }
+}
+
+/// The uBlock Origin that comes with Bloodia. It has a switch of its own in the settings, and is never removed or kept off a
+/// site. The engine lists it like any other and would let it be turned off here.
+pub const BUILT_IN_ID: str = "blockjmkbacgjkknlgpkjjiijinjdanf"
+
+pub fn Extension.is_built_in(e: Extension) -> bool { e.id == BUILT_IN_ID }
+
+pub fn Extension.can_remove(e: Extension) -> bool { e.may_change && !e.is_built_in() }
+
+/// Where the store has it. `None` for one from elsewhere.
+pub fn Extension.store_page(e: Extension) -> Option<str> {
+    if e.from == .Store { .Some("https://chromewebstore.google.com/detail/${e.id}") } else { .None }
+}
+
+pub fn is_extension_id(id: str) -> bool {
+    if id.len() != 32 { return false }
+    for i in 0..id.len() { if id.byte(i) < 'a' || id.byte(i) > 'p' { return false } }
+    true
+}
+
+/// Whether the address is a page of this extension's own.
+fn is_page_of(address: str, id: str) -> bool { is_extension_id(id) && address.starts_with("chrome-extension://$id/") }
+
+/// The pattern for a site a person typed, such as `a.test` or `https://a.test/x`: that host alone, with the scheme they
+/// typed or with both. `None` for what names no site.
+pub fn site_pattern(typed: str) -> Option<str> {
+    let .Some(.Address { url }) = destination(typed) else { return .None }
+    let host = host_of(url)
+    // The engine's patterns have a meaning for `*`, and none for a port.
+    if (try host.find(":")).ok() is .Some(at) { host = host[0..at].clone() }
+    if host.is_empty() || host.contains("*") || host.contains("[") { return .None }
+    // The same text that `destination` read. With a blank left in front, a typed `https:` would go unseen and allow `http` too.
+    let text: view str = trimmed(typed)
+    let scheme = if starts_with_fold(text, "https:") { "https" } else if starts_with_fold(text, "http:") { "http" } else { "*" }
+    .Some("$scheme://$host/*")
+}

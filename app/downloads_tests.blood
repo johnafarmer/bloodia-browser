@@ -1,0 +1,336 @@
+/// Downloads without an engine: each test says what the engine would.
+namespace app
+
+fn coming(key: str) -> DownloadItem { DownloadItem { key: key.clone(), name: "$key.zip", address: "https://a.test/$key.zip", path: "/d/$key.zip", total: .Some(100), started: 5 } }
+
+fn Browser.hears(mut b: Browser, item: DownloadItem) {
+    b.download_told(DEFAULT_PROFILE, item)
+    b.arrange()
+    let _ = b.take_ops()
+}
+
+fn Browser.downloads_do(mut b: Browser, key: str, act: skin.DownloadAct) -> str {
+    let id = if b.download_at(DEFAULT_PROFILE, key) is .Some(i) { b.downloads[i].id } else { DownloadId { n: 0 } }
+    // The list has stood still for long enough.
+    b.set_clock(b.clock + STILL_MS)
+    let focus = "focus ${b.page_at(0).n}"
+    b.act_on(.PickDownload { id: id.n, act }).replace(", $focus", "").replace(focus, "").replace("focus-window", "")
+}
+
+fn Browser.keys_in(b: Browser, at: u64) -> str { std.text.join([d.item.key.clone() for d in b.downloads_in(b.window(at))], " ") }
+
+test "each download can be asked just what its state allows" {
+    let every = [skin.DownloadAct.Pause, .Resume, .Cancel, .Keep, .Discard, .Open, .Show]
+    let cases = [
+        (coming("a"), "pause a, cancel a")
+        (DownloadItem { paused: true, ..coming("a") }, "resume a, cancel a")
+        (DownloadItem { risky: true, ..coming("a") }, "keep a, cancel a")
+        (DownloadItem { risky: true, paused: true, ..coming("a") }, "keep a, cancel a")
+        (DownloadItem { state: .Done, ..coming("a") }, "open-file /d/a.zip, show-file /d/a.zip")
+        (DownloadItem { state: .Done, risky: true, ..coming("a") }, "")
+        (DownloadItem { state: .Failed, ..coming("a") }, "")
+        (DownloadItem { state: .Cancelled, ..coming("a") }, "")
+    ]
+    for (item, does) in cases {
+        let b = browsing(1)
+        b.hears(item)
+        let said: Vec<str> = []
+        for act in every {
+            let ops = b.downloads_do("a", act)
+            if !ops.is_empty() { said.push(ops) }
+        }
+        assert std.text.join(said, ", ") == does
+    }
+}
+
+test "the list is newest first, follows the engine, and shows a window its own profile" {
+    let b = browsing(1)
+    b.hears(DownloadItem { started: 10, ..coming("a") })
+    b.hears(DownloadItem { started: 30, ..coming("c") })
+    b.hears(DownloadItem { started: 20, ..coming("b") })
+    assert b.keys_in(0) == "c b a"
+    b.hears(DownloadItem { started: 10, received: 40, ..coming("a") })
+    assert b.keys_in(0) == "c b a"
+    assert b.downloads_in(b.window(0))[2].item.received == 40
+    let other = ProfileId { n: 5 }
+    assert b.model.make_profile("Work", other.n)
+    b.download_changed(other, coming("w"))
+    assert b.keys_in(0) == "c b a"
+    let theirs = b.downloads[b.download_at(other, "w") ?? 0].id
+    assert b.act_on(.PickDownload { id: theirs.n, act: .Cancel }).starts_with("focus")
+    let _ = b.send(.ShowProfile { profile: other })
+    assert b.keys_in(0) == "w"
+    assert b.act_on(.PickDownload { id: theirs.n, act: .Cancel }).starts_with("cancel w")
+    b.download_removed(other, "a")
+    b.download_removed(DEFAULT_PROFILE, "b")
+    let _ = b.send(.ShowProfile { profile: DEFAULT_PROFILE })
+    assert b.keys_in(0) == "c a"
+}
+
+test "looking at the list marks what ended as seen, and a file that is gone can not be opened" {
+    let b = browsing(1)
+    b.hears(coming("a"))
+    let _ = b.act_on(.CloseDownloads)
+    b.hears(DownloadItem { state: .Done, ..coming("a") })
+    b.hears(DownloadItem { state: .Done, ..coming("old") })
+    assert b.downloads[b.download_at(DEFAULT_PROFILE, "a") ?? 9].unseen
+    assert !b.downloads[b.download_at(DEFAULT_PROFILE, "old") ?? 9].unseen
+    let ops = b.act_on(.ToggleDownloads)
+    assert ops.contains("check-file /d/a.zip") && ops.contains("check-file /d/old.zip")
+    let i = b.download_at(DEFAULT_PROFILE, "a") ?? 9
+    assert !b.downloads[i].unseen
+    let _ = b.on(.FileMissing { id: b.downloads[i].id })
+    assert b.downloads_do("a", .Open) == "" && b.downloads_do("a", .Show) == ""
+}
+
+test "clearing takes only what has ended, and only of this profile" {
+    let b = browsing(1)
+    let other = ProfileId { n: 5 }
+    assert b.model.make_profile("Work", other.n)
+    b.hears(coming("runs"))
+    b.hears(DownloadItem { risky: true, ..coming("held") })
+    b.hears(DownloadItem { state: .Done, ..coming("done") })
+    b.hears(DownloadItem { state: .Failed, ..coming("failed") })
+    b.download_changed(other, DownloadItem { state: .Done, ..coming("theirs") })
+    let ops = b.act_on(.ClearDownloads)
+    assert ops.contains("remove done") && ops.contains("remove failed") && !ops.contains("theirs")
+    assert b.downloads.len() == 3
+}
+
+fn named(name: str) -> (str, str) {
+    Download { id: DownloadId { n: 1 }, profile: DEFAULT_PROFILE, item: DownloadItem { key: "k", name: name.clone() } }.name()
+}
+
+test "a name is one safe line whose real ending always shows" {
+    assert named("") == ("", "")
+    assert named("a.zip") == ("", "a.zip")
+    assert named("quarterly report.pdf") == ("quarterl", "y report.pdf")
+    // Turned around, "gpj.exe" would read "exe.jpg".
+    assert named("photo_\u{202e}gpj.exe") == ("p", "hoto_gpj.exe")
+    assert named("tide tables.html") == ("tid", "e tables.html")
+    let blanks = ""
+    for _ in 0..300 { blanks.push(" \u{3000}") }
+    assert named("invoice.pdf$blanks.exe") == ("invo", "ice.pdf .exe")
+    assert named("two\nlines\u{0}.exe").1.ends_with("lines.exe")
+    let long = ""
+    for _ in 0..900 { long.push("é") }
+    let (start, ending) = named("$long.jpg.scr")
+    assert ending.ends_with(".jpg.scr") && start.len() > 1000
+    assert named("$long.application-with-a-long-end").1 == ".application-with-a-long-end"
+    assert named(long).1 == "éééééé"
+}
+
+fn Browser.said(b: Browser) -> str { b.view(b.window(0)).notice }
+
+priv const STILL: str = "Still downloading. Quit again to stop."
+
+test "ending the app while files come in takes asking twice, soon after another" {
+    let b = browsing(1)
+    let w = b.window(0)
+    b.set_clock(1000)
+    b.hears(coming("a"))
+    assert !b.do(.Quit).contains("quit") && b.said() == STILL
+    // Later it is a first time again.
+    b.set_clock(1000 + skin.NOTICE_MS)
+    let _ = b.on(.Tick)
+    assert b.said() == ""
+    assert !brief(b.on(.WindowClosed { window: w })).contains("quit") && b.said() == STILL
+    // What comes in is called off first.
+    assert b.do(.Quit) == "cancel a, quit"
+    // The engine asks for itself then, and the person has already said.
+    assert brief(b.on(.ClosingAsked { request: 7 })) == "leave 7"
+    // A page held the app back, so it all starts over.
+    let _ = b.on(.QuitCancelled)
+    b.set_clock(2000 + skin.NOTICE_MS * 2)
+    assert brief(b.on(.ClosingAsked { request: 8 })).starts_with("stay 8")
+    assert brief(b.on(.ClosingAsked { request: 9 })) == "leave 9"
+}
+
+test "nothing that would not stop holds the app back" {
+    let b = browsing(1)
+    b.set_clock(1000)
+    b.hears(DownloadItem { state: .Done, ..coming("a") })
+    b.hears(DownloadItem { risky: true, ..coming("held") })
+    assert b.do(.Quit).contains("quit")
+    assert brief(b.on(.ClosingAsked { request: 3 })) == "leave 3"
+}
+
+test "the last tab leaves a new tab page while a file comes in, and that page takes asking twice" {
+    for by_itself in [false, true] {
+        let b = browsing(1)
+        b.set_clock(1000)
+        b.hears(coming("a"))
+        let page = b.page_at(0)
+        if !by_itself { assert b.do(.CloseTab).contains("ask ${page.n}") && b.count() == 1 }
+        assert !brief(b.on(.PageClosed { page })).contains("quit")
+        assert b.addresses() == [""]
+        assert !b.do(.CloseTab).contains("quit") && b.said() == STILL
+        assert b.addresses() == [""]
+        assert b.do(.CloseTab).ends_with("cancel a, quit")
+    }
+    let b = browsing(2)
+    b.hears(coming("a"))
+    let _ = b.on(.PageClosed { page: b.page_at(1) })
+    assert b.addresses() == ["https://1.test/"]
+}
+
+test "the engine's list and its news make one list, which old downloads do not open" {
+    let b = browsing(1)
+    let _ = b.on(.DownloadsListed { profile: DEFAULT_PROFILE, items: [DownloadItem { state: .Done, ..coming("old") }] })
+    assert !b.lists() && b.keys_in(0) == "old"
+    let _ = b.on(.DownloadChanged { profile: DEFAULT_PROFILE, item: DownloadItem { received: 9, started: 30, ..coming("new") } })
+    assert b.lists() && b.keys_in(0) == "new old"
+    assert b.view(b.window(0)).sidebar.downloads is .Some(d) && d.coming && d.open
+    let _ = b.on(.DownloadRemoved { profile: DEFAULT_PROFILE, key: "old" })
+    assert b.keys_in(0) == "new"
+}
+
+test "how long it still takes is said only while it runs at a known speed" {
+    let b = browsing(1)
+    b.hears(DownloadItem { received: 40, speed: 25, ..coming("a") })
+    assert b.downloads[0].seconds_left() == .Some(3)
+    b.hears(DownloadItem { received: 400, speed: 25, ..coming("a") })
+    assert b.downloads[0].seconds_left() == .Some(0)
+    for item in [DownloadItem { speed: 0, ..coming("a") }, DownloadItem { speed: 5, total: .None, ..coming("a") }, DownloadItem { speed: 5, paused: true, ..coming("a") }] {
+        b.hears(item)
+        assert b.downloads[0].seconds_left() == .None
+    }
+}
+
+fn Browser.lists(b: Browser) -> bool { b.view(b.window(0)).downloads.is_some() }
+
+test "a download that begins opens the list without taking the page's typing, unless a panel is open" {
+    let b = browsing(1)
+    let (w, escape) = (b.window(0), Chord { key: "Escape" })
+    b.hears(coming("a"))
+    assert b.lists() && !b.holds_keyboard(0)
+    assert !b.takes_key(w, escape) && b.takes_leftover_key(w, escape)
+    let _ = b.on(.KeyPressed { window: w, chord: escape.clone() })
+    assert !b.lists()
+    // More of the same is no reason to open it again. A warning is.
+    b.hears(DownloadItem { received: 5, ..coming("a") })
+    assert !b.lists()
+    b.hears(DownloadItem { risky: true, ..coming("a") })
+    assert b.lists()
+    let _ = b.on(.PagePressed { window: w, page: .Some(b.page_at(0)) })
+    assert !b.lists()
+    let _ = b.do(.OpenCommandBar)
+    b.hears(coming("b"))
+    assert !b.lists()
+    let _ = b.act_on(.CloseCommand)
+    let _ = b.on(.PageFilled { page: b.page_at(0), on: true })
+    b.hears(coming("full"))
+    let _ = b.on(.PageFilled { page: b.page_at(0), on: false })
+    assert !b.lists()
+    // Another profile's download does not open this one's list.
+    let other = ProfileId { n: 5 }
+    assert b.model.make_profile("Work", other.n)
+    b.download_told(other, coming("w"))
+    assert !b.lists()
+}
+
+test "the list the person opens has the keyboard until it closes" {
+    let b = browsing(1)
+    let n = b.page_at(0).n
+    assert b.act_on(.ToggleDownloads).ends_with("focus-window")
+    assert b.takes_key(b.window(0), Chord { key: "Escape" })
+    assert b.act_on(.CloseDownloads).ends_with("focus $n")
+    let _ = b.act_on(.ToggleDownloads)
+    let _ = b.do(.OpenCommandBar)
+    assert !b.lists()
+    let _ = b.act_on(.CloseCommand)
+    let _ = b.act_on(.ToggleDownloads)
+    assert b.act_on(.ToggleDownloads).ends_with("focus $n") && !b.lists()
+}
+
+test "keeping and opening wait until the list has stood still, for a page can move it" {
+    let b = browsing(1)
+    b.set_clock(10000)
+    b.hears(DownloadItem { risky: true, ..coming("a") })
+    b.hears(DownloadItem { state: .Done, ..coming("d") })
+    let (a, d) = (b.downloads[b.download_at(DEFAULT_PROFILE, "a") ?? 9].id.n, b.downloads[b.download_at(DEFAULT_PROFILE, "d") ?? 9].id.n)
+    b.set_clock(10499)
+    assert !b.act_on(.PickDownload { id: a, act: .Keep }).contains("keep")
+    assert !b.act_on(.PickDownload { id: d, act: .Open }).contains("open-file")
+    b.set_clock(10500)
+    assert b.act_on(.PickDownload { id: d, act: .Open }).contains("open-file")
+    b.hears(coming("new"))
+    assert !b.act_on(.PickDownload { id: a, act: .Keep }).contains("keep")
+    // No is always an answer.
+    assert b.act_on(.PickDownload { id: a, act: .Discard }).contains("cancel a")
+}
+
+test "the list says in words how each download stands" {
+    let says = [
+        (DownloadItem { received: 32_400_000, total: .Some(52_100_000), speed: 5_000_000, ..coming("a") }, "32.4 MB of 52.1 MB, 4 seconds left")
+        (DownloadItem { received: 41_000_000, total: .Some(96_200_000), paused: true, ..coming("a") }, "41.0 MB of 96.2 MB, paused")
+        (DownloadItem { received: 32_400_000, total: .None, speed: 9, ..coming("a") }, "32.4 MB")
+        (DownloadItem { risky: true, ..coming("a") }, "This type of file can do harm")
+        (DownloadItem { risky: true, address: "http://a.test/a.zip", ..coming("a") }, "Not a secure download")
+        (DownloadItem { state: .Done, received: 84_000, total: .None, ..coming("a") }, "84 KB")
+        (DownloadItem { state: .Cancelled, ..coming("a") }, "Cancelled")
+        (DownloadItem { state: .Failed, error: "FILE_NO_SPACE", ..coming("a") }, "Failed: the disk is full")
+        (DownloadItem { state: .Failed, error: "ODD <b>", ..coming("a") }, "Failed")
+    ]
+    for (item, words) in says {
+        let b = browsing(1)
+        b.hears(item)
+        assert b.downloads[0].note() == words
+    }
+    assert size_words(0) == "0 bytes" && size_words(1) == "1 byte" && size_words(999) == "999 bytes"
+    assert size_words(999_499) == "999 KB" && size_words(999_500) == "1.0 MB" && size_words(1_340_000_000) == "1.3 GB"
+    assert time_words(1) == "1 second" && time_words(61) == "2 minutes" && time_words(3600) == "1 hour" && time_words(9000) == "3 hours"
+}
+
+test "the button shows how far everything is, and what waits before what is new" {
+    let b = browsing(1)
+    assert b.downloads_button(b.screens[0]) == (skin.DownloadsButton {})
+    b.hears(DownloadItem { received: 50, total: .Some(100), ..coming("a") })
+    b.hears(DownloadItem { received: 30, total: .Some(300), ..coming("b") })
+    b.hears(DownloadItem { received: 7, total: .None, ..coming("c") })
+    let _ = b.act_on(.CloseDownloads)
+    let shows = b.downloads_button(b.screens[0])
+    assert shows.coming && shows.part == .Some(0.2) && shows.mark == .None
+    b.hears(DownloadItem { state: .Done, ..coming("a") })
+    assert b.downloads_button(b.screens[0]).mark == .New
+    b.hears(DownloadItem { risky: true, ..coming("b") })
+    assert b.downloads_button(b.screens[0]).mark == .Waits
+    assert b.downloads_button(b.screens[0]).part == .None && b.downloads_button(b.screens[0]).coming
+}
+
+test "a tab that turned out to be a file is a new tab page again, or closes when a page opened it" {
+    let b = browsing(1)
+    let one = b.page_at(0)
+    let _ = b.on(.PageChanged { page: one, change: .Committed { url: "https://1.test/", failed: false } })
+    let _ = b.on(.PageBecameFile { page: one })
+    assert b.addresses() == ["https://1.test/"] && b.page_at(0) == one
+    let _ = b.do(.NewTab)
+    let _ = b.send(.Go { address: "https://2.test/a.zip" })
+    b.open_all()
+    let _ = b.on(.PageBecameFile { page: b.page_at(1) })
+    assert b.addresses() == ["https://1.test/", ""]
+    assert b.view(b.window(0)).body is .NewTab(_)
+    let _ = b.do(.SelectTab { index: 0 })
+    let _ = b.on(.PageOffered { opener: .Some(one), adopt: "a", url: "https://1.test/b.zip", background: false })
+    b.open_all()
+    let opened = b.shown_page(b.window(0)) ?? one
+    assert opened != one
+    let _ = b.on(.PageBecameFile { page: opened })
+    assert b.shown_page(b.window(0)) == .Some(one)
+    assert !b.addresses().contains("https://1.test/b.zip")
+    // Nothing brings the file's address back.
+    let _ = b.do(.ReopenClosedTab)
+    assert !b.addresses().contains("https://1.test/b.zip")
+}
+
+test "what an older build turned away before it had a name is no row, and a nameless one that failed is" {
+    let b = browsing(1)
+    let nameless = DownloadItem { name: "", path: "", ..coming("a") }
+    let _ = b.on(.DownloadsListed { profile: DEFAULT_PROFILE, items: [
+        DownloadItem { state: .Cancelled, ..nameless.clone() }
+        DownloadItem { key: "b", state: .Failed, error: "FILE_BLOCKED", ..nameless.clone() }
+        DownloadItem { key: "c", state: .Failed, error: "NETWORK_FAILED", ..nameless.clone() }
+        DownloadItem { state: .Cancelled, ..coming("d") }
+    ] })
+    assert [d.item.key.clone() for d in b.downloads_in(b.window(0))] == ["d", "c"]
+}

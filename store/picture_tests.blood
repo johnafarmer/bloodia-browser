@@ -8,7 +8,7 @@ fn import_picture(root: str, file: str) -> image.Image needs { std.sys.Fs } fail
     p
 }
 
-fn kept(root: str) -> str needs { std.sys.Fs } { if load_picture(root) is .Some(p) { "${p.w}x${p.h} ${corners(p)}" } else { "none" } }
+fn kept(root: str) -> str needs { std.sys.Fs } { if load_picture(root, PICTURE_SIDE) is .Some(p) { "${p.w}x${p.h} ${corners(p)}" } else { "none" } }
 
 /// Whether anything in the folder is called other than `names`.
 fn names_in(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -56,7 +56,7 @@ test "see-through pixels stay so, and the colors nobody can see in them go" {
         p.pixels[7] = 128
         std.sys.Fs.write("/a.png", image.png_encode(p)?)?
         let _ = import_picture("/d", "/a.png")?
-        let .Some(back) = load_picture("/d") else { assert false; return }
+        let .Some(back) = load_picture("/d", PICTURE_SIDE) else { assert false; return }
         assert back.pixels.slice(0, 8) == [0, 0, 0, 0, 0, 255, 0, 128]
     }
 }
@@ -144,6 +144,21 @@ test "a power cut before or after any step leaves the new picture or the one bef
     }
 }
 
+test "the picture is looked at as it is made and as it is read again, and a bad one leaves the most careful guess" {
+    provide { std.sys.MemFs } {
+        let night: Vec<u8> = [if i % 4 == 3 { 255u8 } else { 20 } for i in 0u64..64 * 48 * 4]
+        std.sys.Fs.write("/night.png", image.png_encode(image.Image { w: 64, h: 48, pixels: night })?)?
+        for file in [Option<str>.Some("/night.png"), Option<str>.None] {
+            let w = PictureWork { root: "/d", file: file.clone() }
+            w.run()
+            assert w.picture.is_some() && w.shades.light[0] < 26 && w.shades.light[767] < 26
+        }
+        let bad = PictureWork { root: "/d", file: .Some("/missing.png") }
+        bad.run()
+        assert bad.picture is .None && bad.shades.light[0] == 255 && bad.shades.dark[0] == 0
+    }
+}
+
 test "a copy that cannot be saved is told apart from a bad file, and leaves the one before" {
     provide { std.sys.MemFs } {
         std.sys.Fs.write("/a.png", image.png_encode(quarters(20, 10))?)?
@@ -173,6 +188,27 @@ test "a small one comes with the picture, new or kept, and keeps its shape" {
                 assert work.small is .Some(s) && "${s.w}x${s.h}" == small
                 if work.small is .Some(s) && h > 9 { assert corners(s) == "rgbw" }
             }
+        }
+    }
+}
+
+test "the small one alone is the same as beside the picture, for a photo and for a see-through one" {
+    provide { std.sys.MemFs } {
+        for clear in [false, true] {
+            let p = quarters(3840, 2400)
+            if clear { p.pixels[3] = 0 }
+            std.sys.Fs.write("/a.png", image.png_encode(p)?)?
+            let _ = import_picture("/d", "/a.png")?
+            let w = PictureWork { root: "/d", file: .None, whole: false }
+            w.run()
+            assert w.worked() && w.picture is .None
+            assert w.small is .Some(s) && s.w == 460 && s.h == 288 && corners(s) == "rgbw"
+        }
+        std.sys.Fs.write("/d/state/picture", [1, 2, 3])?
+        for whole in [true, false] {
+            let w = PictureWork { root: "/d", file: .None, whole }
+            w.run()
+            assert !w.worked()
         }
     }
 }

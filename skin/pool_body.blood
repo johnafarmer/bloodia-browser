@@ -112,7 +112,7 @@ fn Pool.step_balls(mut p: Pool, dt: f32, settle: f32) {
     }
     // A pool that is coming to rest gets no new drops.
     p.next_fall -= dt
-    if p.next_fall <= 0.0 && settle == 0.0 && p.shown is .Page && p.rest_in() > 5.0 {
+    if p.next_fall <= 0.0 && !p.sparing && settle == 0.0 && p.shown is .Page && p.rest_in() > 5.0 {
         p.next_fall = 3.2 + dice(mut p.seed) * 3.4
         p.let_one_go()
     }

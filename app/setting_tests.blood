@@ -60,21 +60,23 @@ test "every value of every setting is read back as it was written" {
             .Switch { .. } => ["on", "off"]
             .Amount { least, most, .. } => ["$least", "$most"]
             .Choice { of, .. } => [p.id.clone() for p in of]
+            .Folder => ["/d/a b"]
             .Action { .. } => []
         }
+        if what.kind is .Folder { assert restored(kept_as(what.about.id, values[0])).has(what, values[0], DEFAULT_PROFILE); continue }
         for value in values { assert restored(kept_as(what.about.id, value)).now(what, DEFAULT_PROFILE) == (what.number(value) ?? 9999) }
     }
 }
 
 /// Settings of each kind that no list has.
 priv const OFFERS: Switch = Switch { about: About { id: "offers", section: .Appearance, name: "Offers", whose: .Profile, by_engine: true }, usual: true }
-priv const DIM: Amount = Amount { about: About { id: "dim", section: .Appearance, name: "Dim", only: .Some(Only { id: "theme", is: "light" }) }, least: 10, most: 1000, usual: 30 }
+priv const FADE: Amount = Amount { about: About { id: "fade", section: .Appearance, name: "Fade", only: .Some(Only { id: "theme", is: "light" }) }, least: 10, most: 1000, usual: 30 }
 priv const SHARP: Amount = Amount { about: About { id: "sharp", section: .Appearance, name: "Sharp", only: .Some(Only { id: "offers", is: "off" }) }, most: 10, usual: 1 }
 priv const PRESS: Action = Action { about: About { id: "press", section: .Appearance, name: "Picture" }, does: .ChoosePicture }
 
 priv fn with_more(tabs: u64) -> Browser {
     let b = browsing(tabs)
-    b.settings = Settings.with([THEME.plain(), DIM.plain(), OFFERS.plain(), SHARP.plain(), PRESS.plain()])
+    b.settings = Settings.with([THEME.plain(), FADE.plain(), OFFERS.plain(), SHARP.plain(), PRESS.plain()])
     b.screens[0].chrome.section = .Appearance
     b
 }
@@ -91,12 +93,12 @@ test "a profile's own setting is read and changed for that profile alone" {
 
 test "a setting that leans on another shows only while that one has its value, and keeps its own" {
     let b = with_more(1)
-    assert !b.settings.shows(DIM.plain(), DEFAULT_PROFILE)
+    assert !b.settings.shows(FADE.plain(), DEFAULT_PROFILE)
     let _ = b.act_on(.PickSetting { id: "theme", value: "light" })
-    let _ = b.act_on(.StepSetting { id: "dim", key: .End })
-    assert b.settings.shows(DIM.plain(), DEFAULT_PROFILE) && b.settings.amount(DIM) == 1000
+    let _ = b.act_on(.StepSetting { id: "fade", key: .End })
+    assert b.settings.shows(FADE.plain(), DEFAULT_PROFILE) && b.settings.amount(FADE) == 1000
     let _ = b.act_on(.PickSetting { id: "theme", value: "dark" })
-    assert !b.settings.shows(DIM.plain(), DEFAULT_PROFILE) && b.settings.amount(DIM) == 1000
+    assert !b.settings.shows(FADE.plain(), DEFAULT_PROFILE) && b.settings.amount(FADE) == 1000
     // On a switch too, and for each profile by itself.
     b.change(OFFERS.plain(), "off", DEFAULT_PROFILE)
     assert b.settings.shows(SHARP.plain(), DEFAULT_PROFILE) && !b.settings.shows(SHARP.plain(), ProfileId { n: 7 })
@@ -142,7 +144,7 @@ test "a change that is held shows and keeps nothing, and is made later without a
 test "the button asks for a picture in the window it is in" {
     let b = with_more(1)
     assert b.act_on(.PressSetting { id: "press" }).contains("pick a picture")
-    assert !b.act_on(.PressSetting { id: "dim" }).contains("pick")
+    assert !b.act_on(.PressSetting { id: "fade" }).contains("pick")
 }
 
 test "a profile that opens learns once what the engine carries out" {
@@ -157,7 +159,7 @@ test "the page puts a choice under its own name, and the rest in boxes under the
     let b = with_more(1)
     b.change(THEME.plain(), "light")
     let v = b.settings_view(0)
-    assert v.sections == [skin.Section.Appearance] && v.groups.len() == 2
+    assert v.sections == [skin.Section.Appearance, .Privacy] && v.groups.len() == 2
     assert v.groups[0].title == "Theme" && v.groups[0].body is .Cards { chosen, of, .. } && chosen == 1 && of.len() == 3
     assert v.groups[1].body is .Options { of: rows } && rows.len() == 3
     if v.groups[1].body is .Options { of: rows } {

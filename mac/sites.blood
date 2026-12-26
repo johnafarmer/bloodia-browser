@@ -1,0 +1,20 @@
+/// Site calls, between `app` and the engine's services.
+namespace mac
+
+fn call_sites(handle: u64, profile: app.ProfileId, name: str, call: app.SiteCall) needs { Mac } {
+    let number = std.hot.with_box_mut<App, u64>(handle) { mut a =>
+        a.calls_made += 1
+        a.calls.push((a.calls_made, profile, call.clone()))
+        a.calls_made
+    }
+    let (service, args) = call.service()
+    Mac.service(number, std.bytes.of_str(service).view_of(), std.bytes.of_str(name).view_of(), std.bytes.of_str(args).view_of())
+}
+
+fn served(handle: u64, number: u64, reply: str) needs { Live } {
+    let asked = std.hot.with_box_mut<App, Option<(u64, app.ProfileId, app.SiteCall)>>(handle) { mut a =>
+        let .Some(i) = a.calls.find_index { c => c.0 == number } else { return .None }
+        a.calls.try_remove(i)
+    }
+    if asked is .Some(c) { tell(handle, .SitesReplied { profile: c.1, call: c.2, reply: reply.clone() }) }
+}

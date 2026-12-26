@@ -203,13 +203,17 @@ fn TabList.group_of(l: TabList, tab: Tab) -> Option<Group> {
 }
 
 /// Opens a window with the profile's parked pins and one tab, at `url` or a new tab page.
-pub fn Model.open_window(mut m: Model, profile: ProfileId, url: str, now: u64) -> Vec<PageOp> {
+pub fn Model.open_window(mut m: Model, profile: ProfileId, url: str, now: u64) -> Vec<PageOp> { m.open_window_for(profile, url, "", now) }
+
+/// The same for a page the engine already made, under its id there.
+fn Model.open_window_for(mut m: Model, profile: ProfileId, url: str, adopt: str, now: u64) -> Vec<PageOp> {
     if m.profile_index(profile) == .None { return [] }
     let w = m.push_window(profile)
     let l = m.list_for(w, profile)
     m.adopt_pins(w, l)
     let t = m.push_blank(w, l)
     m.windows[w].lists[l].tabs[t].aim(url)
+    if !adopt.is_empty() { m.open_page(Spot { w, l, t }, .None, adopt) }
     m.activate(Spot { w, l, t }, now)
     m.finish()
 }

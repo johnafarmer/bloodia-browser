@@ -3,12 +3,14 @@
 namespace app
 
 /// Asked when the person picks a value on the page, before it takes effect. On `false` nothing changes, is drawn or is
-/// saved. The feature then does what it needs and may call `change` later, which asks nobody:
-///
-///     if id == NEW_TAB.about.id && value == "picture" && b.picture == 0 { b.ask_picture(window); return false }
+/// saved. The feature then does what it needs and may call `change` later, which asks nobody.
 ///
 /// An amount is not asked about, and neither is what comes from the disk.
-fn Browser.may_change(mut b: Browser, _window: WindowId, _id: str, _value: str) -> bool { true }
+fn Browser.may_change(mut b: Browser, window: WindowId, id: str, value: str) -> bool {
+    // The choice takes effect once the copy is there: `picture_ready`.
+    if id == NEW_TAB.about.id && value == "picture" && !b.has_picture() { b.ask_picture(window); return false }
+    true
+}
 
 /// Hears each change after it took effect, for what has to act on it and not just look different. While an amount is
 /// dragged it hears every move.
@@ -16,16 +18,25 @@ fn Browser.may_change(mut b: Browser, _window: WindowId, _id: str, _value: str) 
 /// For a setting with `by_engine` it is called once for each open profile the change is for, and also when a profile opens,
 /// for its value at that moment. So it says what holds now, and it does no harm to say it again:
 ///
-///     if id == DOWNLOADS.about.id { b.out.push(.SetDownloads { profile, folder: b.settings.folder(DOWNLOADS) }) }
+///     if id == DOWNLOADS.about.id { b.send_downloads_folder(profile) }
 ///
 /// For any other `profile` is the one the change is for, or `ALL_PROFILES`.
-fn Browser.setting_changed(mut b: Browser, id: str, _profile: ProfileId) {
+fn Browser.setting_changed(mut b: Browser, id: str, profile: ProfileId) {
     // What is typed in another window finds the new engine too.
     if id == SEARCH_ENGINE.about.id { for s in 0..b.screens.len() { b.find_again(s) } }
+    if id == DOWNLOADS.about.id { b.send_downloads_folder(profile) }
+}
+
+/// The folder that counts now, for a person in `profile`: what stands under the setting's name.
+fn Browser.folder_words(b: Browser, id: str, profile: ProfileId) -> str {
+    if id != DOWNLOADS.about.id { return "" }
+    if b.downloads_folder(profile) is .Some(f) { skin.exact_line(f.path) } else { "" }
 }
 
 /// What is on the button now.
-fn Browser.action_words(_b: Browser, does: Does) -> str { match does { .ChoosePicture => "Choose a picture\u{2026}" } }
+fn Browser.action_words(b: Browser, does: Does) -> str {
+    match does { .ChoosePicture => if b.has_picture() { "Change it\u{2026}" } else { "Choose a picture\u{2026}" } }
+}
 
 fn Browser.do_action(mut b: Browser, window: WindowId, does: Does) { match does { .ChoosePicture => b.ask_picture(window) } }
 
@@ -75,7 +86,25 @@ fn Browser.step_setting(mut b: Browser, window: WindowId, id: str, key: ui.KeyIn
 /// Presses the button of the setting `id`.
 fn Browser.press_setting(mut b: Browser, window: WindowId, id: str) {
     let .Some(what) = b.setting(id) else { return }
-    if what.kind is .Action { does } { b.do_action(window, does) }
+    match what.kind {
+        .Action { does } => b.do_action(window, does)
+        .Folder => b.ask_folder(window, id)
+        _ => {}
+    }
+}
+
+priv fn Browser.ask_folder(mut b: Browser, window: WindowId, id: str) {
+    let .Some(profile) = b.profile_in(window) else { return }
+    if id == DOWNLOADS.about.id { if b.downloads_folder(profile) is .Some(f) { if f.fixed { return b.say(window, "This computer's owner chose the folder") } } }
+    if b.asking.is_some() { return }
+    b.folder_for = .Some((id.clone(), profile))
+    b.ask_file(window, .Folder)
+}
+
+/// The person picked `path` in the system's picker. No page can name one.
+fn Browser.folder_picked(mut b: Browser, path: str) {
+    let .Some((id, profile)) = std.mem.take(mut b.folder_for) else { return }
+    if b.setting(id) is .Some(what) { b.change(what, path, what.about.holder(profile)) }
 }
 
 priv fn Browser.setting(b: Browser, id: str) -> Option<Setting> { if b.settings.setting(id) is .Some(x) { .Some(x.to_owned()) } else { .None } }
@@ -83,8 +112,7 @@ priv fn Browser.setting(b: Browser, id: str) -> Option<Setting> { if b.settings.
 fn Browser.profile_in(b: Browser, window: WindowId) -> Option<ProfileId> { if b.model.window(window) is .Some(w) { .Some(w.shows) } else { .None } }
 
 priv fn Browser.put(mut b: Browser, what: Setting, value: str, profile: ProfileId) -> bool {
-    let .Some(n) = what.number(value) else { return false }
-    if b.settings.now(what, profile) == n { return false }
+    if !what.takes(value) || b.settings.has(what, value, profile) { return false }
     b.settings.put(what.about.id, value, profile)
     b.settings_unsaved = true
     if !what.about.by_engine { b.setting_changed(what.about.id, profile); return true }

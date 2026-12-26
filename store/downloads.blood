@@ -1,96 +1,35 @@
-/// Refusing downloads. Bloodia has no downloads yet, so a page must not be able to put a file on this computer.
-///
-/// The engine's own preference blocks every download before it gets a name, and takes "Save as" out of the menus.
-/// Cancelling a download once it started is too late: a small one is over by then. The preference is an ordinary value in
-/// the profile's `Preferences` file, which the engine reads once, when it opens the profile, and writes back from memory.
-///
-/// The value stays in the profile. The release that adds downloads must take it out again.
+/// Letting the engine take downloads. A build without a list to show them in wrote a refusal into every profile, as an
+/// ordinary value in its preferences. It stays there until `ready_profiles` takes it out.
 namespace store
 
-priv const REFUSE: str = "\"download_restrictions\":3"
-priv const MAX_PREFERENCES: u64 = 64 * 1024 * 1024
+priv const REFUSAL: str = "download_restrictions"
 
-/// On macOS an empty profile must stay empty until the engine checks whether it may create a key.
-/// A killed first start can leave just the initial rule. Put that exact file back under its temporary
-/// name while holding the first-start lock. Anything else in the profile stays where it is.
-pub fn wait_to_refuse_downloads(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+/// These preferences with every refusal out, or `None` when there is none. All other values stay byte for byte and in
+/// their order.
+fn without_refusal(object: str) -> Option<str> { without_key(object, REFUSAL) }
+
+/// The object without the values named `gone` at its top, or `None` when there is none.
+fn without_key(object: str, gone: str) -> Option<str> {
+    let at = std.json.Cursor.new(object)
+    let left: Vec<str> = []
+    let found = false
+    try {
+        while at.next_field()? is .Some(f) {
+            let key = std.text.from_utf8_slice(f.key_raw)?
+            if key == gone { found = true } else { left.push("\"$key\":${std.text.from_utf8_slice(f.value.raw()?)?}") }
+        }
+    } catch { std.json.Bad { .. } | std.Malformed { .. } => return .None }
+    if found { .Some("{${std.text.join(left, ",")}}") } else { .None }
+}
+
+/// Whether the engine never opened a profile in `root`. On macOS such a folder must hold nothing the engine could take for
+/// an old profile that has lost its key. A start that was killed can leave folders behind, and the file of a write that
+/// was not finished.
+pub fn is_untouched(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let folder = engine_folder(root)
     if std.sys.Fs.exists("$folder/Local State")? { return false }
-    for entry in std.sys.Fs.list(folder)? {
-        if entry.name.starts_with("Profile ") { return false }
-    }
-    let dir = "$folder/Default"
-    if !std.sys.Fs.exists(dir)? { return true }
-    let files = std.sys.Fs.list(dir)?
-    if files.is_empty() { return true }
-    if files.len() != 1 { return false }
-    if files[0].name != "Preferences" { return files[0].name == "Preferences.bloodia" }
-    let path = "$dir/Preferences"
-    let rule = "{$REFUSE}"
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, rule.len()) catch {
-        std.sys.IoError { .. } => return false
-    }
-    if bytes.view_of() != std.bytes.of_str(rule).view_of() { return false }
-    std.sys.Fs.rename(path, "$path.bloodia")?
+    for entry in std.sys.Fs.list(folder)? { if entry.name.starts_with("Profile ") { return false } }
+    if !std.sys.Fs.exists("$folder/Default")? { return true }
+    for entry in std.sys.Fs.list("$folder/Default")? { if entry.name != "Preferences.bloodia" { return false } }
     true
-}
-
-/// Refuses downloads in every profile there is, and in the default one before it is made. Call it before the engine
-/// starts: it opens the default profile before Bloodia hears from it.
-pub fn refuse_all_downloads(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    refuse_downloads(root, "")?
-    for entry in std.sys.Fs.list(engine_folder(root))? {
-        if entry.name.starts_with("Profile ") { refuse_downloads(root, entry.name["Profile ".len()..entry.name.len()])? }
-    }
-}
-
-/// Refuses downloads in the profile the engine calls `name` (`ProfileId.engine_name`). Call it before the engine opens the
-/// profile for the first time. A profile that refuses them already is left alone.
-pub fn refuse_downloads(root: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } { change_preferences(root, name, { object => with_refusal(object) })? }
-
-/// Changes the engine's preferences for the profile it calls `name`, before it opens it. `change` gets them as one JSON
-/// object, and returns `None` to leave them alone.
-fn change_preferences(root: str, name: str, change: |str| -> Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let folder = std.path.join(engine_folder(root), if name.is_empty() { "Default" } else { "Profile $name" })
-    let path = std.path.join(folder, "Preferences")
-    let old: Option<std.bytes.Bytes> = try { .Some(std.sys.Fs.read_regular_bounded_nofollow(path, MAX_PREFERENCES)?) } catch {
-        std.sys.IoError { kind: .NotFound, .. } => .None
-        _ => ?
-    }
-    let new = change("{}") ?? return
-    if old is .Some(bytes) {
-        if object_in(bytes.view_of()) is .Some(object) {
-            let .Some(more) = change(object) else { return }
-            new = more
-        // The engine sets a file aside that it can not read, and starts over. The refusal has to outlast that.
-        } else { std.sys.Fs.rename(path, "$path.bad")? }
-    }
-    make_private_folder(root)?
-    make_private_folder(engine_folder(root))?
-    make_private_folder(folder)?
-    let fresh = "$path.bloodia"
-    if std.sys.Fs.exists(fresh)? { std.sys.Fs.remove(fresh)? }
-    write_synced(fresh, std.bytes.of_str(new))?
-    std.sys.Fs.rename(fresh, path)?
-}
-
-/// The text of a file that is one JSON object and nothing else.
-priv fn object_in(file: [u8]) -> Option<str> {
-    let at = std.json.Cursor.new(file)
-    try {
-        if !(at.kind()? is .Object) { return .None }
-        at.skip_value()?
-        if at.at_end() { .Some(std.text.from_utf8_slice(file)?) } else { .None }
-    } catch { std.json.Bad { .. } | std.Malformed { .. } => .None }
-}
-
-/// These preferences with the refusal in them, or `None` when it is there. Everything else stays byte for byte.
-fn with_refusal(object: str) -> Option<str> {
-    let at = std.json.Cursor.new(object)
-    let has = try { at.opt_i64("download_restrictions")? == .Some(3) } catch { std.json.Bad { .. } => false }
-    if has { return .None }
-    let text = object.trim()
-    let inside = text[1..text.len() - 1]
-    // At the end, because the engine takes the last of two values with one name.
-    .Some(if inside.trim().is_empty() { "{$REFUSE}" } else { "{$inside,$REFUSE}" })
 }

@@ -1,0 +1,39 @@
+/// The sites a person has answered, on the settings page.
+namespace skin.gallery
+
+priv fn row(kind: str, name: str, says: str, sign: skin.SiteSign) -> skin.SiteAnswerRow { skin.SiteAnswerRow { kind: kind.clone(), name: name.clone(), says: says.clone(), sign: .Some(sign) } }
+
+priv fn page(of: Vec<skin.SiteEntry>, blank: skin.NoSites) -> skin.SettingsView {
+    skin.SettingsView {
+        section: .Privacy, sections: [.General, .Appearance, .Search, .Privacy], search: skin.SettingSearch { keys: "Ctrl+F" }
+        groups: [skin.SettingGroup { title: "Sites you have answered", note: "Take an answer back and the site has to ask again. Permission to use cookies inside another site is not listed here.", body: .Sites { of: of.clone(), blank } }]
+    }
+}
+
+fn site_scenes(sites: [ui.ImageId], light: bool, end: str, mut list: Vec<Scene>) {
+    let answers: Vec<skin.SiteAnswerRow> = [row("camera", "Camera", "Allowed", .Camera), row("microphone", "Microphone", "Allowed", .Microphone), row("notifications", "Notifications", "Blocked", .Notifications)]
+    let three: Vec<skin.SiteEntry> = [
+        skin.SiteEntry { origin: "https://call.example.test", host: "call.example.test", sum: "", open: true, answers }
+        skin.SiteEntry { origin: "https://map.example.test", host: "map.example.test", sum: "Location allowed", open: false, answers: [row("location", "Location", "Allowed", .Location)] }
+        skin.SiteEntry { origin: "http://map.example.test", host: "map.example.test (not secure)", sum: "Not known", open: false, answers: [] }
+        skin.SiteEntry { origin: "https://nga.gov", host: "nga.gov", icon: sites[MAIL], sum: "Location blocked", open: false, answers: [row("location", "Location", "Blocked", .Location)] }
+    ]
+    for (name, w, h, frame) in [("sites", 1440.0f32, 960.0f32, skin.Frame.Mac), ("sites-small", 1000.0, 700.0, .Linux), ("sites-narrow", 620.0, 760.0, .Linux)] {
+        let win = with_settings(sites, frame, light)
+        let v = page(three, .None)
+        win.body = .Settings(v.clone())
+        if w > 1200.0 {
+            let shape = skin.settings_shape(frame, w, h, 280.0, v)
+            if shape.answer_spot(v, "https://call.example.test", "notifications") is .Some((x, y)) {
+                let item = ["Allowed", "Blocked", "Ask again"]
+                win.menu = .Some(skin.MenuView { x, y, w: skin.CHOICE_W, active: .Some(2), items: [.Entry { id: i, label: item[i].clone(), keys: "", enabled: true, checked: i == 1 } for i in 0..3] })
+            }
+        }
+        list.push(Scene { name: "settings-$name$end", w, h, win })
+    }
+    for (name, blank) in [("sites-none", skin.NoSites.None), ("sites-unread", .Unreadable), ("sites-waiting", .Waiting)] {
+        let win = with_settings(sites, .Linux, light)
+        win.body = .Settings(page([], blank))
+        list.push(Scene { name: "settings-$name$end", w: 1000.0, h: 700.0, win })
+    }
+}

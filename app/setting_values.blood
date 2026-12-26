@@ -56,6 +56,17 @@ pub fn Settings.to_saved(s: Settings) -> str {
 /// Keeps the one value a setting has, whether or not this build knows it.
 fn Settings.put(mut s: Settings, id: str, value: str, profile: ProfileId) { s.keep(id, profile, "", [value.clone()]) }
 
+/// What is kept under `id` about one site, extension or other thing, and nothing for what is not kept.
+fn Settings.about(s: Settings, id: str, profile: ProfileId, of: str) -> Vec<str> {
+    let .Some(i) = s.kept.find_index { k => k.id == id && k.profile == profile && k.of == of } else { return [] }
+    s.kept[i].value.clone()
+}
+
+/// Keeps `value` about one thing. An empty one is forgotten.
+fn Settings.put_about(mut s: Settings, id: str, profile: ProfileId, of: str, value: Vec<str>) {
+    if value.is_empty() { s.kept.retain { k => k.id != id || k.profile != profile || k.of != of } } else { s.keep(id, profile, of, value) }
+}
+
 priv fn Settings.keep(mut s: Settings, id: str, profile: ProfileId, of: str, value: Vec<str>) {
     let number: Option<u32> = .None
     if of.is_empty() && value.len() == 1 { if s.setting(id) is .Some(what) { number = what.number(value[0]) } }
@@ -80,8 +91,23 @@ pub fn Settings.choice<T: std.arena.Ordinal>(s: Settings, what: Choice<T>, profi
     std.arena.Ordinal.of<T>(if s.chosen(what.about.id, profile) is .Some(n) { n.to_u64() } else { std.arena.Ordinal.index<T>(what.usual) })
 }
 
+/// The folder a person chose.
+pub fn Settings.folder(s: Settings, what: Folder, profile: ProfileId = ALL_PROFILES) -> Option<str> {
+    let .Some(i) = s.place(what.about.id, profile) else { return .None }
+    if s.kept[i].value.len() == 1 && what.plain().takes(s.kept[i].value[0]) { .Some(s.kept[i].value[0].clone()) } else { .None }
+}
+
+/// Whether `value` is what it has already.
+fn Settings.has(s: Settings, what: Setting, value: str, profile: ProfileId) -> bool {
+    if what.number(value) is .Some(n) { return s.now(what, profile) == n }
+    let .Some(i) = s.place(what.about.id, what.about.holder(profile)) else { return false }
+    s.kept[i].value == [value.clone()]
+}
+
+priv fn Settings.place(s: Settings, id: str, profile: ProfileId) -> Option<u64> { s.kept.find_index { k => k.id == id && k.profile == profile && k.of.is_empty() } }
+
 priv fn Settings.chosen(s: Settings, id: str, profile: ProfileId) -> Option<u32> {
-    let .Some(i) = s.kept.find_index { k => k.id == id && k.profile == profile && k.of.is_empty() } else { return .None }
+    let .Some(i) = s.place(id, profile) else { return .None }
     s.kept[i].number
 }
 

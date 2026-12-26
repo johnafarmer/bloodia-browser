@@ -1,0 +1,200 @@
+/// Site controls: what a site may do, under the icon at the end of the address. A framed panel that hangs from the address.
+namespace skin
+
+@derive(Eq)
+pub struct ControlsView {
+    /// From the engine, like the address line's.
+    pub host: str
+    pub icon: ui.ImageId = ui.ImageId.none()
+    pub connection: Connection
+    pub rows: Vec<SiteRow>
+    /// In percent.
+    pub zoom: u16 = 100
+    /// The foot asks whether to clear the site's data.
+    pub clearing: bool = false
+}
+
+@derive(Eq, Show)
+pub enum Connection {
+    /// The engine has not said yet.
+    Unknown
+    /// `issuer` is who vouches for the site. It may be empty.
+    Secure { issuer: str }
+    /// The page is safe, but parts of it came over an open line.
+    Mixed
+    Open
+    BadCertificate
+}
+
+/// One thing a site may do, which `sign` names. `says` is the answer that holds, and `yours` whether the person gave it.
+@derive(Eq)
+pub struct SiteRow { pub sign: SiteSign, pub name: str, pub says: str, pub yours: bool }
+
+@derive(Copy, Eq, Show)
+pub enum SiteSign { Camera, Microphone, Location, Notifications, Popups, Sound }
+
+priv const CONTROLS_W: f32 = 340.0
+priv const HEAD_H: f32 = 105.0
+priv const SITE_ROW: f32 = 32.0
+priv const ROWS_PAD: f32 = 7.0
+
+/// How tall the panel is with everything in it.
+priv fn ControlsView.height(c: ControlsView) -> f32 {
+    2.0 + HEAD_H + 1.0 + c.rows.len().to_f32() * SITE_ROW + ROWS_PAD * 2.0 + 1.0 + SITE_ROW + ROWS_PAD * 2.0 + 1.0
+        + (if c.clearing { 116.0 } else { SITE_ROW * 2.0 + ROWS_PAD + 9.0 })
+}
+
+/// The panel's box. Its top line lies on the address line's bottom one.
+pub fn controls_box(win: WindowView, c: ControlsView, w: f32, h: f32) -> ui.Rect {
+    hung_box(w, h, parts(win.frame, win.side, 0).pins - 1.0, CONTROLS_W, c.height())
+}
+
+/// Where the menu of the row with `sign` goes: its right edge under the row's, 5 below it. `None` without such a row.
+pub fn choice_spot(win: WindowView, sign: SiteSign) -> Option<(f32, f32)> {
+    let i = win.controls?.rows.find_index({ r => r.sign == sign })?
+    let top = parts(win.frame, win.side, 0).pins - 1.0
+    .Some((SIDE + CONTROLS_W - 11.0 - CHOICE_W, top + 2.0 + HEAD_H + ROWS_PAD + (i + 1).to_f32() * SITE_ROW + 5.0))
+}
+
+pub const CHOICE_W: f32 = 150.0
+
+/// The button that keeps the site's data, for the app to give the keyboard to when the foot asks.
+pub fn keep_button() -> ui.Id {
+    ui.key("window").child("controls").child("in").child("panel").child("in").child("all").child("page").child("keep").child("in").child("hit")
+}
+
+fn controls(mut v: ui.View<Act>, win: WindowView, c: ControlsView, look: Look) {
+    let at = controls_box(win, c, look.w, look.h)
+    hung(mut v, "controls", win, at, .CloseControls, look) { mut v => panel_page(mut v, c, at, look) }
+}
+
+/// A window too low for the panel scrolls it.
+priv fn panel_page(mut v: ui.View<Act>, c: ControlsView, at: ui.Rect, look: Look) {
+    let whole = ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: c.height() } }
+    v.scroll("all", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h } }) { mut v => v.stack("page", whole) { mut v => contents(mut v, c, at.w, look) } }
+}
+
+priv fn contents(mut v: ui.View<Act>, c: ControlsView, w: f32, look: Look) {
+    let p = look.p
+    let plain = Ink { size: 15.5, color: p.text, under: p.overlay, under_end: p.overlay }
+    let note = Ink { size: 14.0, ..Ink { color: p.second, ..plain } }
+    let on = Look { p: Palette { chrome: p.overlay, hover: p.pressed, ..p }, ..look }
+    site_icon(mut v, "icon", c.icon, 21.0, 24.0, on)
+    host(mut v, c.host, ui.Rect.new(47.0, 19.0, w - 47.0 - 21.0, 26.0), Ink { size: 21.0, color: p.bright, ..plain })
+    let (sign, ink, says, more) = match c.connection {
+        .Unknown => (icons.GLOBE, p.second, "", "")
+        .Secure { issuer } => (icons.LOCK, p.second, "Connection is secure", if one_line(issuer).is_empty() { "" } else { "Certificate from ${one_line(issuer)}" })
+        .Mixed => (icons.WARNING, p.amber, "Parts of this page are not secure", "Do not type anything private on this site.")
+        .Open => (icons.WARNING, p.amber, "Connection is not secure", "Do not type anything private on this site.")
+        .BadCertificate => (icons.WARNING, p.amber, "The certificate is not valid", "Do not type anything private.")
+    }
+    if !says.is_empty() {
+        icon(mut v, "sign", sign, ui.Rect.new(21.0, 57.0, 16.0, 16.0), ink)
+        let warns = ink == p.amber
+        words(mut v, "says", says, ui.Rect.new(48.0, if more.is_empty() { 64.0 } else { 54.0 }, w - 69.0, 22.0), Ink { color: if warns { p.amber_text } else { p.text }, ..plain })
+        words(mut v, "more", more, ui.Rect.new(48.0, 75.0, w - 69.0, 20.0), note)
+    }
+    let y: f32 = 1.0 + HEAD_H
+    rule(mut v, "rule-1", y, w, p)
+    y += 1.0 + ROWS_PAD
+    for i in 0..c.rows.len() {
+        site_row(mut v, c.rows[i], i, ui.Rect.new(11.0, y, w - 22.0, SITE_ROW), on)
+        y += SITE_ROW
+    }
+    y += ROWS_PAD
+    rule(mut v, "rule-2", y, w, p)
+    y += 1.0 + ROWS_PAD
+    zoom_row(mut v, c.zoom, ui.Rect.new(11.0, y, w - 22.0, SITE_ROW), on)
+    y += SITE_ROW + ROWS_PAD
+    rule(mut v, "rule-3", y, w, p)
+    y += 1.0
+    if !c.clearing {
+        line_button(mut v, "clear", "Clear cookies and site data", icons.COOKIE, ui.Rect.new(11.0, y + ROWS_PAD, w - 22.0, SITE_ROW), .AskToClear, on)
+        line_button(mut v, "list", "All site permissions", icons.SETTINGS, ui.Rect.new(11.0, y + ROWS_PAD + SITE_ROW, w - 22.0, SITE_ROW), .OpenSiteList, on)
+        return
+    }
+    words(mut v, "ask", "Clear this site's cookies and data?", ui.Rect.new(21.0, y + 12.0, w - 42.0, 24.0), Ink { color: p.bright, ..plain })
+    words(mut v, "after", "You will be signed out here.", ui.Rect.new(21.0, y + 36.0, w - 42.0, 20.0), note)
+    let clear_w = 30.0 + v.measure_text("Clear", ui.Font.sized(14.5, FACE)).ceil()
+    let keep_w = 30.0 + v.measure_text("Keep", ui.Font.sized(14.5, FACE)).ceil()
+    let x = w - 21.0 - clear_w
+    text_button(mut v, "yes", "Clear", ui.Rect.new(x, y + 68.0, clear_w, 32.0), .ClearSite, on)
+    text_button(mut v, "keep", "Keep", ui.Rect.new(x - 10.0 - keep_w, y + 68.0, keep_w, 32.0), .KeepSite, on)
+}
+
+priv fn rule(mut v: ui.View<Act>, key: str, y: f32, w: f32, p: Palette) { fill(mut v, key, ui.Rect.new(21.0, y, w - 42.0, 1.0), p.line) }
+
+/// The row's fill and color under the pointer.
+priv fn lit(mut v: ui.View<Act>, key: str, look: Look) -> (ui.Color, ui.Color) {
+    if v.hover_within(v.scope_id().child(key).child("in")) { (look.p.pressed, look.p.bright) } else { (look.p.overlay, look.p.text) }
+}
+
+priv fn site_row(mut v: ui.View<Act>, r: SiteRow, i: u64, at: ui.Rect, look: Look) {
+    let p = look.p
+    let key = "site-$i"
+    let ready = !r.says.is_empty()
+    let (under, ink) = lit(mut v, key, look)
+    place(mut v, key, at, v.style(ui.Style { radius: 3.0, bg: .Some(under) })) { mut v =>
+        if ready { hit_anew(mut v, "${r.name}: ${r.says}", at.w, at.h, look, false, .PickSite { sign: r.sign }) }
+        let plain = Ink { color: ink, under, under_end: under }
+        icon(mut v, "sign", r.sign.icon(), ui.Rect.new(10.0, 8.5, 15.0, 15.0), p.icon)
+        words(mut v, "name", r.name, ui.Rect.new(37.0, 0.0, at.w - 160.0, at.h), plain)
+        if !ready { return }
+        icon(mut v, "open", icons.DOWN, ui.Rect.new(at.w - 23.0, 9.5, 13.0, 13.0), p.second)
+        let _ = words_before(mut v, "says", r.says, at.w - 35.0, at.h, Ink { color: if r.yours { p.bright } else { p.second }, ..plain })
+    }
+}
+
+fn SiteSign.icon(s: SiteSign) -> str {
+    match s {
+        .Camera => icons.VIDEO, .Microphone => icons.MIC, .Location => icons.MAP_PIN, .Notifications => icons.BELL
+        .Popups => icons.APP_WINDOW, .Sound => icons.SOUND
+    }
+}
+
+priv fn zoom_row(mut v: ui.View<Act>, zoom: u16, at: ui.Rect, look: Look) {
+    let p = look.p
+    place(mut v, "zoom", at, ui.StyleId.none()) { mut v =>
+        let plain = Ink { color: p.text, under: p.overlay, under_end: p.overlay }
+        icon(mut v, "sign", icons.ZOOM, ui.Rect.new(10.0, 8.5, 15.0, 15.0), p.icon)
+        words(mut v, "name", "Zoom", ui.Rect.new(37.0, 0.0, 100.0, at.h), plain)
+        let right = at.w
+        zoom_button(mut v, "more", "Zoom in", icons.PLUS, right - 30.0, .In, look)
+        place(mut v, "usual", ui.Rect.new(right - 74.0, 1.0, 44.0, 30.0), ui.StyleId.none()) { mut v => hit_anew(mut v, "Zoom $zoom%, back to 100%", 44.0, 30.0, look, true, .Zoom { to: .Usual }) }
+        let wide = words_width(mut v, "$zoom%", plain).ceil()
+        let _ = words_before(mut v, "percent", "$zoom%", right - 52.0 + wide / 2.0, at.h, plain)
+        zoom_button(mut v, "less", "Zoom out", icons.MINUS, right - 104.0, .Out, look)
+    }
+}
+
+priv fn zoom_button(mut v: ui.View<Act>, key: str, label: str, path: str, x: f32, to: ZoomTo, look: Look) {
+    place(mut v, key, ui.Rect.new(x, 1.0, 30.0, 30.0), ui.StyleId.none()) { mut v =>
+        hit_anew(mut v, label, 30.0, 30.0, look, true, .Zoom { to })
+        icon(mut v, "icon", path, ui.Rect.new(8.0, 8.0, 14.0, 14.0), if look.focused { look.p.second } else { mid(look.p.second, look.p.off) })
+    }
+}
+
+priv fn line_button(mut v: ui.View<Act>, key: str, text: str, path: str, at: ui.Rect, act: Act, look: Look) {
+    let (under, ink) = lit(mut v, key, look)
+    place(mut v, key, at, v.style(ui.Style { radius: 3.0, bg: .Some(under) })) { mut v =>
+        hit_anew(mut v, text, at.w, at.h, look, false, act)
+        icon(mut v, "sign", path, ui.Rect.new(10.0, 8.5, 15.0, 15.0), look.p.icon)
+        words(mut v, "text", text, ui.Rect.new(37.0, 0.0, at.w - 47.0, at.h), Ink { color: ink, under, under_end: under })
+    }
+}
+
+/// A button with a word in it and a line around it.
+priv fn text_button(mut v: ui.View<Act>, key: str, text: str, at: ui.Rect, act: Act, look: Look) {
+    let p = look.p
+    let (under, ink) = lit(mut v, key, look)
+    place(mut v, key, at, v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(p.frame), bg: .Some(under) })) { mut v =>
+        press(mut v, text, at.w, at.h, look, false, act)
+        only_anew(mut v)
+        // The toolkit draws its ring from 2 to 3.5 points outside this shape.
+        let ring = v.style(ui.Style { focus_for: v.scope_id().child("hit"), radius: 3.0 })
+        place(mut v, "ring", ui.Rect.new(0.0, 0.0, at.w, at.h), ring) { mut _v => }
+        let plain = Ink { color: ink, under, under_end: under }
+        let wide = words_width(mut v, text, plain).ceil()
+        let _ = words_before(mut v, "text", text, ((at.w + wide) / 2.0).round(), at.h, plain)
+    }
+}

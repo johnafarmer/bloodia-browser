@@ -20,19 +20,3 @@ test "preferences of another shape are left alone and marked" {
         assert without_our_blocks(odd) == .Some("${odd[0..odd.len() - 1]},\"bloodia_asks\":1}")
     }
 }
-
-test "every profile there is may ask, and so may one made later, beside the refusal of downloads" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
-        let dir = std.r#test.TempDir.with_prefix("bloodia-store")?
-        defer dir.close_quiet()
-        let root = "${dir.path()}/root"
-        std.sys.Fs.make_dir_all("$root/Chromium/Profile p01")?
-        std.sys.write_text("$root/Chromium/Profile p01/Preferences", sites("\"notifications\":{\"https://a.test:443,*\":{\"setting\":2}}"))?
-        refuse_all_downloads(root)?
-        let_all_ask(root)?
-        refuse_downloads(root, "p02")?
-        let_ask(root, "p02")?
-        assert std.sys.Fs.read_text("$root/Chromium/Profile p01/Preferences")?.contains("\"notifications\":{}")
-        for name in ["Default", "Profile p02"] { assert std.sys.Fs.read_text("$root/Chromium/$name/Preferences")? == "{\"download_restrictions\":3,\"bloodia_asks\":1}" }
-    }
-}

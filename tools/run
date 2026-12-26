@@ -69,7 +69,7 @@ if [ "$platform" = wayland ]; then
   # Chromium's Wayland thread reads for both clients, including during Vulkan presentation.
   set -- --ardia-shared-wayland-display "$@"
 fi
-# The engine reads the profiles before it loads Bloodia. Without this a page could put a file in the downloads folder.
+# The engine reads the profiles before it loads Bloodia. What is to change in them changes now.
 BLOOD_CC="$PWD/tools/clang" "$blood/blood" build store.prepare.main -o build/prepare
 build/prepare "$profile"
 status=0

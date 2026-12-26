@@ -192,7 +192,7 @@ test "with the slider at 0 nothing is followed, and turning it up brings nothing
 }
 
 test "a file, an answer with nothing in it and a stopped load uncover the page, with or without a word that it began" {
-    for i in 0u64..3u64 {
+    for i in 1u64..3u64 {
         let b = browsing(1)
         let w = b.window(0)
         let _ = b.send(.Do { command: .NewTab })
@@ -200,7 +200,6 @@ test "a file, an answer with nothing in it and a stopped load uncover the page, 
         b.open_all()
         let two = b.page_at(1)
         assert b.view(w).body is .NewTab(_)
-        if i == 0 { let _ = b.on(.Refused { page: .Some(two), wish: .Download }) }
         if i == 1 { b.told(two, .Loading { loading: false }) }
         if i == 2 {
             b.told(two, .Loading { loading: true })

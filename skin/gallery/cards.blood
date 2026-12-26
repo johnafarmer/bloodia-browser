@@ -1,0 +1,26 @@
+/// The pictures on the theme cards, then those of the backdrops: at their full size, in a narrow window, and at half size, which samples a picture as a screen of single density does.
+namespace skin.gallery
+
+fn cards(mut v: ui.View<skin.Act>, art: skin.Art, pale: bool) {
+    let light = if pale { 1.0f32 } else { 0.0f32 }
+    let p = skin.palette(light)
+    let empty = skin.Art { picture: ui.ImageId.none(), picture_small: ui.ImageId.none(), ..art }
+    v.stack("ground", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.surface) }) }) { mut v =>
+        for (row, y, w, h) in [(0u64, 20.0f32, 231.0f32, 150.0f32), (1, 188.0, 143.0, 92.0), (2, 300.0, 115.5, 75.0)] {
+            for i in 0..3 {
+                let at = ui.Rect.new(20.0 + i.to_f32() * (w + 19.0), y, w, h)
+                spot(mut v, "theme-$i-$row", at, .Some(p.edge)) { mut v =>
+                    skin.small_window(mut v, i == 1, [art.small_dark, art.small_light, art.small_both][i], ui.Rect.new(1.0, 1.0, w - 2.0, h - 2.0), h / 150.0)
+                }
+            }
+        }
+        for i in 0..4 {
+            let (kind, own) = [(skin.Backdrop.Blood, art), (skin.Backdrop.Cathedral, art), (skin.Backdrop.Picture, art), (skin.Backdrop.Picture, empty)][i]
+            for (row, y, w, h) in [(0u64, 20.0f32, 231.0f32, 150.0f32), (1, 188.0, 143.0, 92.0), (2, 300.0, 115.5, 75.0)] {
+                let x = 20.0 + (i + 3).to_f32() * (w + 19.0)
+                spot(mut v, "edge-$i-$row", ui.Rect.new(x, y, w, h), .Some(p.edge)) { mut _v => }
+                skin.backdrop_card(mut v, "card-$i-$row", kind, ui.Rect.new(x + 1.0, y + 1.0, w - 2.0, h - 2.0), light, own, skin.BLOOD, skin.DIM)
+            }
+        }
+    }
+}

@@ -1,0 +1,195 @@
+/// The strip across the top of a page that asks for something. The page moves down below it, so nothing of the page lies
+/// under a button, and a page can not cover the strip.
+namespace skin
+
+/// A question of the page on screen.
+@derive(Eq)
+pub struct StripView {
+    /// Counts the questions put to the person, so that an answer never reaches another one.
+    pub n: u64
+    /// Who asks, from the engine. Empty for a page without a host.
+    pub host: str
+    /// The host of the page that holds the asking one. Empty when that asks for itself.
+    pub inside: str = ""
+    /// What it wants, in our words, to follow the host.
+    pub wish: str
+    pub sign: Sign = .Other
+    /// Whether the buttons work yet. They look the same before.
+    pub ready: bool = true
+    /// Whether the keys work yet. They do after a first Tab: a key that was meant for the page must not answer.
+    pub keyed: bool = true
+    /// In split view, whether it lies over the right pane.
+    pub on_right: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Sign { Camera, Microphone, Location, Notifications, Other }
+
+@derive(Copy, Eq, Show)
+pub enum Reply { NotNow, Refuse, Allow }
+
+/// How long a question must be on screen before a press or a key can answer it.
+pub const STRIP_WAIT_MS: u64 = 500
+
+priv const ONE_ROW: f32 = 700.0
+priv const TWO_ROWS: f32 = 330.0
+priv const BUTTON_H: f32 = 32.0
+priv const PAD: f32 = 20.0
+
+/// The strip's height over a page this wide. A narrow page gets the buttons in a row of their own, and a very narrow one
+/// each on its own row.
+pub fn strip_height(w: f32) -> f32 { if w >= ONE_ROW { 64.0 } else if w >= TWO_ROWS { 108.0 } else { 232.0 } }
+
+/// The strip, and the page below it. Without a question the page has it all.
+pub fn strip_and_page(area: ui.Rect, asks: bool) -> (ui.Rect, ui.Rect) {
+    let tall = if asks { std.num.min(strip_height(area.w), area.h) } else { 0.0 }
+    (ui.Rect.new(area.x, area.y, area.w, tall), ui.Rect.new(area.x, area.y + tall, area.w, area.h - tall))
+}
+
+/// The button that gives this reply, for the app to put the keyboard on. It starts on `Refuse`.
+pub fn strip_button(r: Reply) -> ui.Id {
+    let key = match r { .NotNow => "later", .Refuse => "refuse", .Allow => "allow" }
+    ui.key("window").child("strip").child("in").child(key).child("in").child("hit")
+}
+
+fn strip(mut v: ui.View<Act>, s: StripView, at: ui.Rect, look: Look) {
+    if !(at.w > 0.0 && at.h > 0.0) { return }
+    let p = look.p
+    let ground = v.style(ui.Style { bg: .Some(p.overlay), clip_children: true })
+    place(mut v, "strip", at, ground) { mut v =>
+        fill(mut v, "foot", ui.Rect.new(0.0, at.h - 1.0, at.w, 1.0), p.frame)
+        let wide = at.w >= ONE_ROW
+        let left = [button_width(mut v, "Not now", true), button_width(mut v, "Don't allow", false), button_width(mut v, "Allow", false)]
+        let ends = if wide { at.w - PAD - left[0] - left[1] - left[2] - 20.0 - PAD } else { at.w - PAD }
+        let allows = says(mut v, s, ends, look)
+        if at.w >= TWO_ROWS || wide {
+            let y: f32 = if wide { 16.0 } else { 64.0 }
+            let x = at.w - PAD - left[2]
+            if allows { button(mut v, "allow", "Allow", ui.Rect.new(x, y, left[2], BUTTON_H), false, s, .Allow, look, allows) }
+            x -= 10.0 + left[1]
+            button(mut v, "refuse", "Don't allow", ui.Rect.new(x, y, left[1], BUTTON_H), false, s, .Refuse, look, allows)
+            x -= 10.0 + left[0]
+            button(mut v, "later", "Not now", ui.Rect.new(x, y, left[0], BUTTON_H), true, s, .NotNow, look, allows)
+        } else {
+            let w = at.w - PAD * 2.0
+            button(mut v, "refuse", "Don't allow", ui.Rect.new(PAD, 104.0, w, BUTTON_H), false, s, .Refuse, look, allows)
+            if allows { button(mut v, "allow", "Allow", ui.Rect.new(PAD, 144.0, w, BUTTON_H), false, s, .Allow, look, allows) }
+            button(mut v, "later", "Not now", ui.Rect.new(PAD, 184.0, w, BUTTON_H), true, s, .NotNow, look, allows)
+        }
+    }
+}
+
+/// The host and the wish on one line with the note below, or on two lines without the note. The host may lose its start,
+/// never its end. Says whether the whole wish is in sight: nobody can allow what the strip does not show.
+priv fn says(mut v: ui.View<Act>, s: StripView, ends: f32, look: Look) -> bool {
+    let p = look.p
+    let sign = match s.sign {
+        .Camera => icons.VIDEO, .Microphone => icons.MIC, .Location => icons.MAP_PIN, .Notifications => icons.BELL, .Other => icons.CONTROLS
+    }
+    icon(mut v, "sign", sign, ui.Rect.new(PAD, if ends + PAD < TWO_ROWS { 12.0 } else { 23.0 }, 18.0, 18.0), p.second)
+    let x = PAD + 30.0
+    let room = ends - x
+    if !(room > 0.0) { return false }
+    let name = Ink { size: 17.0, color: p.bright, under: p.overlay, under_end: p.overlay }
+    let wish = Ink { size: 17.0, color: p.text, under: p.overlay, under_end: p.overlay }
+    let note = Ink { size: 14.0, color: p.second, under: p.overlay, under_end: p.overlay }
+    let who = if s.host.is_empty() { "This page" } else { s.host.clone() }
+    let host_w = words_width(mut v, who, name).ceil()
+    let wish_w = words_width(mut v, s.wish, wish).ceil()
+    let within = if s.inside.is_empty() { "" } else { "inside ${s.inside}" }
+    let within_w = if within.is_empty() { 0.0 } else { words_width(mut v, within, note).ceil() + 8.0 }
+    if host_w + within_w + 5.0 + wish_w + 18.0 <= room {
+        words(mut v, "who", who, ui.Rect.new(x, 11.0, host_w + 16.0, 24.0), name)
+        if !within.is_empty() { words(mut v, "within", within, ui.Rect.new(x + host_w + 8.0, 12.0, within_w + 16.0, 24.0), note) }
+        words(mut v, "wish", s.wish, ui.Rect.new(x + host_w + within_w + 5.0, 11.0, wish_w + 16.0, 24.0), wish)
+        words(mut v, "note", "Your answer is remembered for this site.", ui.Rect.new(x, 34.0, room, 20.0), note)
+        return true
+    }
+    let first = if within_w > 0.0 && host_w + 17.0 + within_w <= room { host_w + 17.0 } else { room }
+    host(mut v, who, ui.Rect.new(x, 9.0, first, 24.0), name)
+    if first < room { words(mut v, "within", within, ui.Rect.new(x + host_w + 8.0, 10.0, room - host_w - 8.0, 24.0), note) }
+    let small = Ink { size: 15.0, ..wish }
+    // The strip over a very narrow page has room for three lines, under the sign too.
+    if ends + PAD < TWO_ROWS {
+        let lines = broken(mut v, s.wish, ends - PAD, small)
+        for i in 0..std.num.min(lines.len(), 3) { words(mut v, "wish-$i", lines[i], ui.Rect.new(PAD, 36.0 + i.to_f32() * 20.0, ends - PAD, 20.0), small) }
+        return lines.len() <= 3
+    }
+    words(mut v, "wish", s.wish, ui.Rect.new(x, 32.0, room, 22.0), small)
+    words_width(mut v, s.wish, small) + 16.0 <= room
+}
+
+/// The text in lines that fit `w`, fade included.
+priv fn broken(mut v: ui.View<Act>, text: str, w: f32, ink: Ink) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        let more = if line.is_empty() { word.clone() } else { "$line $word" }
+        if !line.is_empty() && words_width(mut v, more, ink) + 16.0 > w {
+            lines.push(line)
+            line = word.clone()
+        } else { line = more }
+    }
+    lines.push(line)
+    lines
+}
+
+priv fn button_width(mut v: ui.View<Act>, text: str, bare: bool) -> f32 {
+    v.measure_text(text, ui.Font.sized(14.5, FACE)).ceil() + (if bare { 16.0 } else { 30.0 })
+}
+
+/// "Allow" and "Don't allow" look the same on purpose. Before the question is ready there is nothing to press.
+priv fn button(mut v: ui.View<Act>, key: str, text: str, at: ui.Rect, bare: bool, s: StripView, reply: Reply, look: Look, allows: bool) {
+    let p = look.p
+    let n = s.n
+    let line = v.style(ui.Style { radius: 3.0, border_w: if bare { 0.0 } else { 1.0 }, border: .Some(p.frame) })
+    let under = s.ready && v.hover_within(v.scope_id().child(key).child("in"))
+    place(mut v, key, at, line) { mut v =>
+        if under { place(mut v, "lit", ui.Rect.new(1.0, 1.0, at.w - 2.0, at.h - 2.0), v.style(ui.Style { bg: .Some(p.pressed), radius: 2.0 })) { mut _v => } }
+        if s.ready {
+            press(mut v, text, at.w, at.h, look, false, .Answer { n, reply })
+            let keyed = s.keyed
+            strip_keys(mut v, StripKeys { n, keyed, allows }, reply)
+            // The toolkit draws its ring from 2 to 3.5 points outside this shape. Before the first Tab no key would press it.
+            if keyed {
+                let style = v.style(ui.Style { focus_for: v.scope_id().child("hit"), radius: 3.0 })
+                place(mut v, "ring", ui.Rect.new(0.0, 0.0, at.w, at.h), style) { mut _v => }
+            }
+        }
+        let wide = v.measure_text(text, ui.Font.sized(14.5, FACE)).ceil() + 1.0
+        let ink = if under { p.bright } else if bare { p.second } else { p.text }
+        let style = v.style(ui.Style { font: ui.Font.sized(14.5, FACE), color: .Some(ink) })
+        place(mut v, "text", ui.Rect.new(((at.w - wide) / 2.0).round(), (at.h - 24.0) / 2.0, wide, 24.0), ui.StyleId.none()) { mut v =>
+            v.text_box("text", text, .Fixed { pt: wide }, .Fixed { pt: 24.0 }, style)
+        }
+    }
+}
+
+/// What decides over a key, but for the button it is on.
+@derive(Copy)
+struct StripKeys { n: u64, keyed: bool, allows: bool }
+
+priv fn strip_keys(mut v: ui.View<Act>, s: StripKeys, here: Reply) { v.on_input() { move e => strip_key(e, s, here) } }
+
+/// What a key does on the button `here`. Every key is new here: one held since before the strip came, or held on, repeats, and
+/// a repeat is taken and does nothing. The first Tab says that the person means the strip, and puts the keyboard on "Don't
+/// allow". Until then the other keys may belong to what they did in the page.
+fn strip_key(e: ui.InputEvent, s: StripKeys, here: Reply) -> ui.Reply<Act> {
+    let n = s.n
+    // With more than Shift held these are shortcuts of the app.
+    if e.mods.cmd || e.mods.ctrl || e.mods.opt { return .Pass }
+    let .Key { key, repeat } = e.kind else { return if e.kind is .Text { .. } { .Take } else { .Pass } }
+    if repeat { return .Take }
+    if key == .Escape { return .Send(.Answer { n, reply: .NotNow }) }
+    if !s.keyed { return if key == .Tab { .Send(.KeyStrip { n, to: .Refuse }) } else { .Take } }
+    let last: Reply = if s.allows { .Allow } else { .Refuse }
+    let next: Reply = if here == .NotNow { .Refuse } else { last }
+    let back: Reply = if here == .Allow { .Refuse } else { .NotNow }
+    match key {
+        .Right | .Down => .Send(.KeyStrip { n, to: next })
+        .Left | .Up => .Send(.KeyStrip { n, to: back })
+        .Tab => .Send(.KeyStrip { n, to: if e.mods.shift { if here == .NotNow { last } else { back } } else if here == last { .NotNow } else { next } })
+        .Enter | .Space => .Send(.Answer { n, reply: here })
+        _ => .Take
+    }
+}
