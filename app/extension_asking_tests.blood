@@ -1,0 +1,173 @@
+/// The panel that asks about an extension: when it is there, what it says, and what follows a yes.
+namespace app
+
+priv fn Browser.question_there(b: Browser) -> Option<skin.QuestionView> { b.view(b.window(0)).question }
+
+priv fn Browser.title(b: Browser) -> str { if b.question_there() is .Some(q) { "${q.before}${q.name}${q.after}" } else { "" } }
+
+priv fn Browser.does_this(mut b: Browser, move act: skin.Act) -> str { b.send(.Did { act: move act }) }
+
+priv fn Browser.time_goes(mut b: Browser, by: u64) -> str {
+    b.set_clock(b.clock + by)
+    brief(b.on(.Tick))
+}
+
+test "the panel comes with the question, takes the keyboard, and covers its part of the page" {
+    let b = questioned()
+    let _ = b.send(.Did { act: .ToggleDownloads })
+    let ops = brief(b.on(extension_asked("", .Some(b.page_at(1)), prompt("q1")) ?? .Tick))
+    assert ops.contains("cover 1") && b.title() == "Add It?" && b.holds_keyboard(0)
+    // It took the place of the list that was open, and its button shows it.
+    assert b.view(b.window(0)).downloads.is_none() && b.view(b.window(0)).sidebar.extensions is .Some(bar) && bar.open
+    assert b.question_there() is .Some(q) && q.request == "q1" && q.lead == "It may" && q.rows == [skin.AskedRow { sign: skin.icons.PUZZLE, words: "Read what you copy" }]
+    b.reads()
+    let after = b.does_this(.AnswerExtension { request: "q1", yes: false })
+    assert after.contains("no q1") && after.contains("focus ${b.page_at(1).n}") && b.question_there().is_none()
+}
+
+test "in the first half second nothing answers, and nothing ends the question" {
+    for way in 0..6 {
+        let b = questioned()
+        let _ = b.store_asks()
+        assert b.question_there() is .Some(q) && q.stage == .Asks { ready: false } && b.wake_at() == .Some(b.clock + READ_MS)
+        let ops = match way {
+            0 => b.does_this(.AnswerExtension { request: "q1", yes: true })
+            1 => b.does_this(.AnswerExtension { request: "q1", yes: false })
+            2 => b.does_this(.CloseExtensionQuestion)
+            3 => brief(b.on(.KeyPressed { window: b.window(0), chord: Chord { key: "Escape" } }))
+            4 => brief(b.on(.PagePressed { window: b.window(0), page: .Some(b.page_at(1)) }))
+            _ => b.does_this(.RemoveAskedExtension { request: "q1" })
+        }
+        assert !ops.contains("q1") && b.question_there().is_some()
+        let _ = b.time_goes(READ_MS)
+        assert b.question_there() is .Some(q) && q.stage == .Asks { ready: true } && b.wake_at().is_none()
+    }
+}
+
+test "coming back to the window starts the wait again" {
+    let b = questioned()
+    let _ = b.store_asks()
+    b.reads()
+    let _ = b.on(.WindowBlurred { window: b.window(0) })
+    let _ = b.on(.WindowFocused { window: b.window(0) })
+    assert !b.does_this(.AnswerExtension { request: "q1", yes: true }).contains("q1")
+    b.reads()
+    assert b.does_this(.AnswerExtension { request: "q1", yes: true }).contains("yes q1")
+}
+
+test "Escape and a press outside are a no, and so is whatever opens over the question" {
+    for way in 0..5 {
+        let b = questioned()
+        let _ = b.store_asks()
+        b.reads()
+        let ops = match way {
+            0 => b.does_this(.CloseExtensionQuestion)
+            1 => b.send(.Do { command: .OpenCommandBar })
+            2 => b.send(.Do { command: .OpenDownloads })
+            3 => b.send(.Do { command: .OpenProfileMenu })
+            _ => b.send(.Do { command: .ToggleSidebar })
+        }
+        assert ops.contains("no q1") && !ops.contains("yes") && b.question_there().is_none()
+    }
+}
+
+test "a hidden sidebar comes out for the question and goes with it" {
+    let b = questioned()
+    let _ = b.send(.Do { command: .ToggleSidebar })
+    let _ = b.store_asks()
+    assert b.screens[0].chrome.peek && b.question_there().is_some()
+    b.reads()
+    let _ = b.does_this(.CloseExtensionQuestion)
+    assert !b.screens[0].chrome.peek
+}
+
+test "a window too small to show it is a no, and the person is told" {
+    let b = questioned()
+    let _ = b.on(.WindowResized { window: b.window(0), width: 360.0, height: 600.0 })
+    assert b.store_asks() == "no q1" && b.question_there().is_none()
+    assert b.view(b.window(0)).notice == "Make the window larger for this"
+}
+
+test "after a yes the panel says it is adding, until the extension is there" {
+    let b = questioned()
+    let _ = b.store_asks()
+    b.reads()
+    let _ = b.does_this(.AnswerExtension { request: "q1", yes: true })
+    assert b.question_there() is .Some(q) && q.stage == .Adding && b.title() == "Add It?"
+    // News of others changes nothing, and another answer says nothing.
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(BLUE)])
+    assert b.question_there().is_some() && !b.does_this(.AnswerExtension { request: "q1", yes: true }).contains("q1")
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(BLUE), plain_extension(IT)])
+    assert b.question_there().is_none() && !b.holds_keyboard(0)
+}
+
+test "one that has not come after 30 seconds was not added, and can still come" {
+    let b = questioned()
+    let _ = b.store_asks()
+    b.reads()
+    let _ = b.does_this(.AnswerExtension { request: "q1", yes: true })
+    let _ = b.time_goes(ADDING_MS - 1)
+    assert b.question_there() is .Some(q) && q.stage == .Adding && b.wake_at() == .Some(b.clock + 1)
+    let _ = b.time_goes(1)
+    assert b.question_there() is .Some(q) && q.stage == .Failed && q.no == "Close" && b.title() == "It was not added" && b.wake_at().is_none()
+    let late = b.clock
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(IT)])
+    assert b.clock == late && b.question_there().is_none()
+}
+
+test "Close puts the failure away, and a new question takes its place" {
+    for again in [false, true] {
+        let b = questioned()
+        let _ = b.store_asks()
+        b.reads()
+        let _ = b.does_this(.AnswerExtension { request: "q1", yes: true })
+        let _ = b.time_goes(ADDING_MS)
+        if again {
+            assert b.store_asks("q2") == "" && b.question_there() is .Some(q) && q.request == "q2"
+        } else {
+            let _ = b.does_this(.CloseExtensionQuestion)
+            assert b.question_there().is_none()
+        }
+    }
+}
+
+test "only a page of the store lets the panel name it" {
+    for (url, named) in [("https://chromewebstore.google.com/detail/x", true), ("https://chromewebstore.google.com.bad.test/", false), ("http://chromewebstore.google.com/", false)] {
+        let b = questioned()
+        let _ = b.on(.PageChanged { page: b.page_at(1), change: .Committed { url: url.clone(), failed: false } })
+        let _ = b.store_asks()
+        assert b.question_there() is .Some(q) && q.from_store == named
+    }
+}
+
+test "a new version says it is off, and Remove is a no that leads to its own question" {
+    let b = questioned()
+    b.has_extensions(DEFAULT_PROFILE, [Extension { on: false, from: .Store, ..plain_extension(IT) }], 1)
+    let _ = b.send(.Did { act: .ToggleExtensions })
+    let _ = b.does_this(.DecideExtension { id: IT })
+    assert b.asks(prompt("q1", "re-enable"), .None) == ""
+    assert b.question_there() is .Some(q) && q.from_store && q.removes && q.say == "Version 1 is off until you decide. This is everything it may do." && b.title() == "It wants more"
+    b.reads()
+    let ops = b.does_this(.RemoveAskedExtension { request: "q1" })
+    assert ops.contains("no q1") && !ops.contains("uninstall")
+    assert b.screens[0].chrome.extension_page == .Some(ExtensionPage { id: IT, removing: true })
+}
+
+test "a yes to more is done at once: nothing is added" {
+    let b = questioned()
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(IT)])
+    let _ = b.asks(prompt("q1", "permissions"), .None)
+    assert b.question_there() is .Some(q) && q.lead == "It would like to" && q.no == "Don't allow" && q.yes == "Allow" && q.note.is_empty()
+    b.reads()
+    assert b.does_this(.AnswerExtension { request: "q1", yes: true }).contains("yes q1") && b.question_there().is_none()
+}
+
+test "a page's own question waits until the one about the extension is answered" {
+    let b = questioned()
+    let _ = b.store_asks()
+    let _ = b.on(.Asked { ask: Ask { id: "a", page: b.page_at(1), origin: "https://2.test", want: .Permission { things: ["camera"] } } })
+    assert b.view(b.window(0)).strip.is_none() && b.question_there().is_some()
+    b.reads()
+    let _ = b.does_this(.CloseExtensionQuestion)
+    assert b.view(b.window(0)).strip.is_some()
+}

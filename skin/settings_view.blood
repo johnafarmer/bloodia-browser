@@ -14,6 +14,8 @@ pub struct SettingsView {
     /// Of the section, or what was found.
     pub groups: Vec<SettingGroup>
     pub search: SettingSearch = SettingSearch {}
+    /// The page is about one extension, and leads back to its section.
+    pub head: Option<ExtensionHead> = .None
 }
 
 /// What stands under one title.
@@ -32,6 +34,11 @@ pub enum GroupBody {
     Open { section: Section }
     /// The sites a person has answered.
     Sites { of: Vec<SiteEntry>, blank: NoSites }
+    /// What an extension may do, and a line below the box.
+    May { of: Vec<AskedRow>, below: str }
+    Reach { of: ReachView }
+    /// Extensions. `key` tells the boxes of a page apart, and `store` adds the way to the store.
+    Extensions { key: str, profile: u64, of: Vec<ExtensionEntry>, blank: NoExtensions, store: bool }
     /// Saved passwords that the person has not unlocked.
     Locked
     NoLogins
@@ -48,7 +55,21 @@ pub struct Card { pub value: str, pub name: str, pub note: str, pub still: Still
 pub struct ChoiceRow { pub value: str, pub name: str, pub note: str }
 
 @derive(Eq)
-pub struct OptionRow { pub id: str, pub name: str, pub note: str, pub control: Control }
+pub struct OptionRow {
+    pub id: str
+    pub name: str
+    pub note: str
+    pub control: Control
+    /// The most lines the note may take.
+    pub lines: u64 = 1
+    /// The note asks for attention.
+    pub warns: bool = false
+    pub hop: Hop = .None
+}
+
+/// Where Tab goes past what an extension may do: from the control before it down, or from the one behind it up.
+@derive(Copy, Eq, Show)
+pub enum Hop { None, Down, Up }
 
 @derive(Eq)
 pub enum Control {
@@ -56,6 +77,12 @@ pub enum Control {
     /// `mark` is a place the pointer is caught at.
     Slider { value: u32, least: u32, most: u32, mark: Option<u32> }
     Button { words: str }
+    /// A button that says what is chosen and opens the choices.
+    Choices { now: str }
+    /// The row asks. `PickSetting` brings the answer, "yes" or "no".
+    Question { yes: str, no: str }
+    /// It only says something.
+    Nothing
 }
 
 /// The drawing on a card: what the choice looks like. `still` has a line for each.

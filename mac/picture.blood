@@ -3,29 +3,15 @@ namespace mac
 
 fn use_picture(handle: u64, file: Option<str>, whole: bool) needs { Live } {
     let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return tell(handle, .PictureUnsaved) }
-    let work = std.hot.box_new_shared<store.PictureWork>(store.PictureWork { root, file: file.clone(), whole })
-    std.hot.with_box_mut<App, ()>(handle) { mut a => a.work = work }
-    Mac.start_work(Mac.work(), work)
+    start_work(handle, Task { picture: .Some(store.PictureWork { root, file: file.clone(), whole }) })
 }
 
-/// On the work's own thread.
-fn work_on(work: u64) needs { std.sys.Fs } { std.hot.with_box_mut<store.PictureWork, ()>(work) { mut w => w.run() } }
-
-fn picture_done(handle: u64) needs { Live } {
-    let .Some(done) = end_work(handle) else { return }
+fn picture_done(handle: u64, move done: store.PictureWork) needs { Live } {
     if !done.worked() { return tell(handle, if done.unsaved { app.Event.PictureUnsaved } else { .PictureFailed }) }
     std.hot.with_box_mut<App, ()>(handle) { mut a =>
         for w in mut a.windows { if done.belongs_in(w.art) { w.hang(done) } }
     }
     tell(handle, .PictureReady)
-}
-
-/// Waits for the work under way, if there is any, and returns what came of it.
-fn end_work(handle: u64) -> Option<store.PictureWork> needs { Mac } {
-    let work = std.hot.with_box_mut<App, u64>(handle) { mut a => std.mem.replace(mut a.work, 0) }
-    if work == 0 { return .None }
-    Mac.finish_work()
-    .Some(std.hot.box_into_inner<store.PictureWork>(work))
 }
 
 /// Takes the picture out of every window. The small copy of it stays.

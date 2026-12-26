@@ -72,7 +72,7 @@ fn Browser.close_bar(mut b: Browser, s: u64) {
     b.screens[s].chrome.bar_gone = .Some(b.clock + skin.COMMAND_FADE_MS)
 }
 
-/// What `typed` finds in the window. Other windows' tabs are not offered, and the history stays where it is.
+/// What `typed` finds in the window. Other windows' tabs are not offered, and the history and the bookmarks stay where they are.
 priv fn Browser.find(b: Browser, window: WindowId, typed: str, no_completion: bool) -> Suggestions {
     let none = Suggestions { rows: [], completion: "" }
     let .Some(list) = b.model.shown_list(window) else { return none }
@@ -83,7 +83,7 @@ priv fn Browser.find(b: Browser, window: WindowId, typed: str, no_completion: bo
     order.sort_by() { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
     let tabs = [list.tabs[o.1].offered() for o in order]
     let current: Option<u64> = if list.selected is .Some(id) { .Some(id.n) } else { .None }
-    suggest(Asked { typed: typed.clone(), no_completion, current, now: b.clock, engine: b.settings.choice(SEARCH_ENGINE) }, tabs, p.history.pages)
+    suggest(Asked { typed: typed.clone(), no_completion, current, now: b.clock, engine: b.settings.choice(SEARCH_ENGINE) }, tabs, p.history.pages, p.bookmarks)
 }
 
 priv fn Tab.offered(t: Tab) -> OpenTab { OpenTab { id: t.id.n, title: t.title.clone(), url: t.address() } }

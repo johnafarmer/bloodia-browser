@@ -1,4 +1,4 @@
-/// `store`: keeps the session and history on disk, so that they survive a quit, a kill and a damaged file.
+/// `store`: keeps the session, history and bookmarks on disk, so that they survive a quit, a kill and a damaged file.
 Package {
     name: "store"
     caps: [.Env, .Fs]

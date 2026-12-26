@@ -53,8 +53,11 @@ priv fn dim(mut v: ui.View<Act>, win: WindowView, look: Look) {
         return
     }
     let page = page_box(win, look.w, look.h)
-    fill(mut v, "dim-top", ui.Rect.new(0.0, 0.0, look.w, page.y), scrim(false))
-    fill(mut v, "dim-side", ui.Rect.new(0.0, page.y, page.x, page.h), scrim(false))
+    // The page's own header, if it has one, is dimmed with the side panel. Above the page's question there is none.
+    let top = if win.panel_parts(look.w, look.h) is .Some(_) { page_area(win.frame, look.w, look.h, win.page_side()).y } else { page.y }
+    fill(mut v, "dim-top", ui.Rect.new(0.0, 0.0, look.w, top), scrim(false))
+    fill(mut v, "dim-side", ui.Rect.new(0.0, top, page.x, look.h - top), scrim(false))
+    if win.panel is .Some(p) { dim_panel(mut v, win, p, win.tints_page, look) }
     if win.body is .Pair(pair) { dim_panes(mut v, pair, page, win.tints_page) }
     else if win.tints_page { fill(mut v, "dim-page", page, scrim(true)) }
 }

@@ -1,0 +1,135 @@
+/// An extension's side panel: a page of its own at the window's right, by the rules of split view.
+///
+/// It belongs to the tab it was opened for, as a pair belongs to its two. With another tab there it is out of sight, and comes
+/// back as it was, with what was typed in it. A pair has one panel, right of both halves. It goes when the person closes it or
+/// presses its button again, with its tab, and when the page closes itself.
+///
+/// The page's place is known before the page is there, so its frame comes at once and nothing waits for a size.
+namespace app
+
+/// How wide the person left it, for every panel and the next start. No row of the settings page shows it.
+priv const PANEL_KEY: str = "side-panel"
+
+fn Browser.panel_width(b: Browser) -> f32 {
+    if b.ext.panel_drag is .Some(w) { return w }
+    let kept = b.settings.about(PANEL_KEY, ALL_PROFILES, "width")
+    let w = if kept.len() == 1 { std.num.parse_u64(kept[0]) ?? 0 } else { 0 }
+    if w < skin.PANEL_LEAST.to_u64() || w > skin.PANEL_MOST.to_u64() { skin.PANEL_W } else { w.to_f32() }
+}
+
+/// The panel that belongs beside this page: its own, or else the one of the other half of its pair.
+fn Browser.panel_of(b: Browser, page: PageId) -> Option<ExtensionView> {
+    if b.ext.views.is_empty() { return .None }
+    if b.ext.views.find({ v => v.kind == .Panel && v.page == page }) is .Some(own) { return .Some(own) }
+    let half = b.model.tab(b.model.tab_of_page(page)?)?.split?
+    let other = b.model.tab(half.other)?.page?
+    b.ext.views.find { v => v.kind == .Panel && v.page == other }
+}
+
+/// The panel of what window `s` shows, whether or not it has room.
+fn Browser.panel_in(b: Browser, s: u64) -> Option<ExtensionView> { b.panel_of(b.screens[s].shown?) }
+
+/// How the window's room is parted while this page shows. `None` without a panel, and while there is no room for it.
+fn Browser.panel_shape(b: Browser, s: u64, page: PageId) -> Option<skin.PanelShape> {
+    if b.panel_of(page).is_none() || b.screens[s].is_filled() { return .None }
+    let pair = b.model.tab(b.model.tab_of_page(page)?)?.split.is_some()
+    skin.panel_shape(b.page_room(s), b.panel_width(), pair)
+}
+
+/// The room for a pair that this page is half of.
+fn Browser.pair_room(b: Browser, s: u64, page: Option<PageId>) -> ui.Rect {
+    if page is .Some(p) && b.panel_shape(s, p) is .Some(at) { at.rest } else { b.page_room(s) }
+}
+
+/// Whether window `s` has room for a panel beside what it shows. Says so if not.
+fn Browser.has_panel_room(mut b: Browser, s: u64, page: PageId, extension: str) -> bool {
+    let pair = if b.model.tab_of_page(page) is .Some(id) && b.model.tab(id) is .Some(t) { t.split.is_some() } else { false }
+    if skin.panel_shape(b.page_room(s), b.panel_width(), pair).is_some() { return true }
+    let window = b.screens[s].id
+    b.say(window, "Make the window wider to open ${b.extension_called(window, extension)}")
+    false
+}
+
+fn Browser.panel_view(b: Browser, s: u64) -> Option<skin.PanelView> {
+    let page = b.screens[s].shown?
+    let _ = b.panel_shape(s, page)?
+    let v = b.panel_of(page)?
+    let tab = b.model.tab_of_page(page)?
+    .Some(skin.PanelView {
+        name: b.extension_title(v), icon: b.screens[s].face(b.button_face(s, v.extension)), w: b.panel_width(), on: b.typed_panel(b.screens[s].id).is_some()
+        here: v.size.is_some(), page: b.pane_view(tab, b.screens[s])?
+    })
+}
+
+/// The window's panel, if the person is in it.
+fn Browser.typed_panel(b: Browser, window: WindowId) -> Option<ViewId> {
+    let s = b.screen(window)?
+    let v = b.panel_in(s)?
+    if v.typing && !b.holds_keyboard(s) && b.panel_shape(s, b.screens[s].shown?).is_some() { .Some(v.id) } else { .None }
+}
+
+/// The person goes to a page of the window. False when they were not in the panel.
+fn Browser.leave_panel(mut b: Browser, window: WindowId) -> bool {
+    let left = false
+    for v in mut b.ext.views { if v.window == window && v.kind == .Panel && v.typing { v.typing = false; left = true } }
+    left
+}
+
+fn Browser.enter_panel(mut b: Browser, s: u64) {
+    if b.panel_in(s) is .Some(p) { for v in mut b.ext.views { if v.id == p.id { v.typing = true } } }
+}
+
+fn Browser.close_panel(mut b: Browser, s: u64) { if b.panel_in(s) is .Some(v) { b.close_view(v.id) } }
+
+/// The pointer holds the gap beside the panel at `x`.
+fn Browser.drag_panel(mut b: Browser, s: u64, x: f32) { b.ext.panel_drag = .Some(skin.panel_width_at(b.page_room(s), x)) }
+
+/// The gap was let go, so the width is kept.
+fn Browser.keep_panel_width(mut b: Browser) {
+    let .Some(w) = std.mem.take(mut b.ext.panel_drag) else { return }
+    if b.panel_width() == w { return }
+    b.settings.put_about(PANEL_KEY, ALL_PROFILES, "width", ["${w.to_u64()}"])
+    b.settings_unsaved = true
+    b.save_settings()
+}
+
+fn Browser.even_panel(mut b: Browser) {
+    b.ext.panel_drag = .Some(skin.PANEL_W)
+    b.keep_panel_width()
+}
+
+/// An extension opens or closes its panel by itself, after a press in a page of its own. Where the engine draws that panel, it says
+/// nothing and this never comes.
+fn Browser.panel_asked(mut b: Browser, page: PageId, extension: str, open: bool) {
+    let .Some(s) = b.screens.find_index { s => s.shown == .Some(page) || s.beside == .Some(page) } else { return }
+    let .Some(at) = b.model.spot_of_page(page) else { return }
+    let there = if b.panel_of(page) is .Some(v) { v.extension == extension } else { false }
+    if !open { if there { b.close_panel(s) }; return }
+    if there || !b.extensions(b.model.windows[at.w].lists[at.l].profile).any({ e => e.id == extension && e.on }) { return }
+    if b.has_panel_room(s, page, extension) { b.find_panel(page, extension) }
+}
+
+/// Puts each panel where it belongs, and out of sight when its tab is, or when there is no room. Without room its keyboard goes
+/// to the page, before it is out of sight, and comes back with it unless something else had the keyboard in between.
+fn Browser.place_panels(mut b: Browser, s: u64, win: skin.WindowView) {
+    let window = b.screens[s].id
+    if !b.ext.views.any({ v => v.window == window && v.kind == .Panel }) { return }
+    let here: Option<ViewId> = .None
+    let frame: Option<PageFrame> = .None
+    if win.panel_parts(b.screens[s].width, b.screens[s].height) is .Some(at) {
+        if b.panel_in(s) is .Some(v) { here = .Some(v.id); frame = .Some(boxed(at.page)) }
+    }
+    let typed = if b.panel_in(s) is .Some(v) { v.typing && v.placed.is_some() != here.is_some() } else { false }
+    if here.is_none() {
+        if typed { b.give_keyboard(window) }
+        if b.holds_keyboard(s) && b.panel_in(s).is_some() { let _ = b.leave_panel(window) }
+    }
+    for v in mut b.ext.views {
+        if v.window != window || v.kind != .Panel { continue }
+        let to: Option<PageFrame> = if here == .Some(v.id) { frame } else { .None }
+        if v.placed == to { continue }
+        v.placed = to
+        b.out.push(.Extension { op: if to is .Some(f) { .PlaceView { view: v.id, frame: f } } else { .HideView { view: v.id } } })
+    }
+    if typed && here.is_some() { b.give_keyboard(window) }
+}

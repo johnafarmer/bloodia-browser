@@ -1,0 +1,376 @@
+namespace app
+
+const NOON: u64 = 1000 * DAY_MS
+
+fn all_kinds() -> Vec<ClearKind> { CLEAR_KINDS.to_vec() }
+
+fn states(b: Browser) -> str {
+    let .Some(c) = b.clearing else { return "none" }
+    std.text.join(["${p.kind.word()} ${match p.state { .Going => "going", .Cleared => "cleared", .Failed => "failed" }}" for p in c.parts], ", ")
+}
+
+/// Plays the platform: writes, and has the engine say `ok` to all but the kind called `refuses`. Returns what was noted last.
+fn answer(mut b: Browser, move ops: Vec<EngineOp>, refuses: str) -> str {
+    let noted = "nothing"
+    let waiting = move ops
+    while !waiting.is_empty() {
+        let .Some(op) = waiting.try_remove(0) else { break }
+        let more: Vec<EngineOp> = match op {
+            .KeepClearing { n, body } => { noted = body.clone(); b.on(.ClearingKept { n, ok: true }) }
+            .SaveWithoutTrace { profile, what } => b.on(.SavedWithoutTrace { profile, what, ok: true })
+            .CallClear { profile, call } => {
+                let ok = !(call is .Kind { kind, .. } && kind.word() == refuses)
+                b.on(.ClearReplied { profile, call: call.clone(), reply: "{\"ok\":$ok}" })
+            }
+            _ => []
+        }
+        waiting.append_move(move more)
+    }
+    noted
+}
+
+/// The last note among these, with its number.
+fn note_in(ops: Vec<EngineOp>) -> (u64, str) {
+    let last: (u64, str) = (0, "nothing")
+    for op in ops { if op is .KeepClearing { n, body } { last = (n, body.clone()) } }
+    last
+}
+
+/// The note is on disk. Returns what is asked then.
+fn begun(mut b: Browser) -> Vec<EngineOp> {
+    let ops = b.take_ops()
+    b.on(.ClearingKept { n: note_in(ops).0, ok: true })
+}
+
+fn heard(mut b: Browser, kind: ClearKind, since: u64) -> (u64, str) {
+    note_in(b.on(.ClearReplied { profile: DEFAULT_PROFILE, call: .Kind { kind, since }, reply: "{\"ok\":true}" }))
+}
+
+/// A window at `NOON` whose history has a page of last week that was seen again a minute ago, and one seen only now.
+fn at_noon() -> Browser {
+    let b = Browser.new(Model.new())
+    let _ = b.start("")
+    let _ = b.on(.WindowReady { window: b.model.windows[0].id, width: 1100.0, height: 760.0 })
+    b.set_clock(NOON)
+    b.model.profiles[0].history.visit("https://often.test/", NOON - 7 * DAY_MS)
+    b.model.profiles[0].history.visit("https://often.test/", NOON - 60000)
+    b.model.profiles[0].history.visit("https://new.test/", NOON - 50000)
+    let _ = b.take_ops()
+    b
+}
+
+test "clearing the last hour takes its visits, and a page seen last week stays as of then" {
+    let b = at_noon()
+    assert b.clear(b.model.windows[0].id, .Hour, [.History])
+    let _ = begun(mut b)
+    let kept = b.model.profiles[0].history.pages.clone()
+    assert kept == [Visited { address: "https://often.test/", title: "", last: NOON - 7 * DAY_MS, count: 1 }]
+}
+
+test "visits whose time an older file did not keep go with the one that is known" {
+    let v = Visited { address: "https://a.test/", title: "", last: 100, count: 7 }
+    v.visit(500)
+    let late = v.clone()
+    assert late.clear(400, 600) && late.last == 100 && late.count == 7 && late.earlier.is_empty()
+    assert !v.clear(50, 600)
+}
+
+test "whatever was visited, nothing of the cleared time is left and all the rest is" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let h = History.new()
+    let all: Vec<(u64, u64)> = []
+    let now: u64 = 1
+    for _ in 0..150 {
+        now += t.pick(5) * 1000
+        let page = t.pick(6)
+        h.visit("https://$page.test/", now)
+        all.push((page, now))
+    }
+    let from = t.pick(now)
+    let to = from + t.pick(now)
+    h.clear(from, to)
+    let last: u64 = 0
+    for v in h.pages {
+        assert v.last >= last
+        last = v.last
+        let page = std.num.parse_u64(v.address.replace("https://", "").replace(".test/", "")) catch { std.Malformed { .. } | std.Overflow => 99 }
+        let left = [a.1 for a in all if a.0 == page && (a.1 < from || a.1 > to)]
+        assert v.count == left.len()
+        for at in times(v) { assert left.contains(at) }
+    }
+    for page in 0..6 {
+        let left = all.any({ a => a.0 == page && (a.1 < from || a.1 > to) })
+        assert left == h.find("https://$page.test/").is_some()
+    }
+}
+
+test "closed tabs go when they were closed in that time, and open ones stay" {
+    let b = browsed(["https://a.test/", "https://b.test/", "https://open.test/"])
+    b.carry(b.model.close(id_of(b.model, "https://a.test/"), b.tick()))
+    b.set_clock(b.clock + 3 * 3600000)
+    b.carry(b.model.close(id_of(b.model, "https://b.test/"), b.tick()))
+    assert b.clear(b.model.windows[0].id, .Hour, [.History])
+    let _ = begun(mut b)
+    assert shut_tabs(b) == ["https://a.test/"]
+    assert id_of(b.model, "https://open.test/") != TabId { n: 0 }
+}
+
+test "each kind is asked for by itself, noted first and struck off once it is done" {
+    let b = at_noon()
+    assert b.clear(b.model.windows[0].id, .Day, [.Cache, .History, .SiteData, .Downloads])
+    let since = NOON - DAY_MS
+    let first = b.take_ops()
+    // Nothing goes before the note is safe.
+    assert brief(first) == "keep-clearing" && b.model.profiles[0].history.pages.len() == 2
+    let ops = b.on(.ClearingKept { n: note_in(first).0, ok: true })
+    let said = brief(ops)
+    for kind in ["history", "siteData", "cache", "downloads"] { assert said.contains("clear 0 ac_browsing_data_clear {\"types\":[\"$kind\"],\"sinceMs\":$since}") }
+    assert !said.contains("save-bookmarks")
+    assert states(b) == "history going, siteData going, cache going, downloads going"
+    assert answer(mut b, move ops, "") == ""
+    assert states(b) == "history cleared, siteData cleared, cache cleared, downloads cleared"
+    b.end_clearing()
+    assert states(b) == "none"
+}
+
+test "a kind that failed says so, the others are cleared, and it can be tried again over the same time" {
+    let b = at_noon()
+    let window = b.model.windows[0].id
+    assert b.clear(window, .Hour, [.SiteData, .Cache])
+    assert answer(mut b, b.take_ops(), "cache") == ""
+    assert states(b) == "siteData cleared, cache failed"
+    b.set_clock(NOON + 90000)
+    assert b.clear_again()
+    let ops = begun(mut b)
+    assert brief(ops).contains("[\"cache\"],\"sinceMs\":${NOON - 3600000}") && !brief(ops).contains("siteData")
+    let _ = answer(mut b, move ops, "")
+    assert states(b) == "cache cleared" && !b.clear_again()
+}
+
+test "history is cleared only when both Bloodia and the engine let it go" {
+    for (saved, reply, state) in [(true, "{\"ok\":true}", "cleared"), (false, "{\"ok\":true}", "failed"), (true, "", "failed"), (true, "{\"error\":\"no\"}", "failed")] {
+        let b = at_noon()
+        assert b.clear(b.model.windows[0].id, .All, [.History])
+        let _ = begun(mut b)
+        let _ = b.on(.SavedWithoutTrace { profile: DEFAULT_PROFILE, what: .History, ok: saved })
+        let (n, body) = note_in(b.on(.ClearReplied { profile: DEFAULT_PROFILE, call: .Kind { kind: .History, since: 0 }, reply: reply.clone() }))
+        assert states(b) == "history going" && body.is_empty()
+        let _ = b.on(.ClearingKept { n, ok: true })
+        assert states(b) == "history $state"
+    }
+}
+
+test "the list of downloads is cleared once the engine has written it down" {
+    for (reply, state) in [("{\"ok\":true}", "cleared"), ("{\"error\":\"no history\"}", "failed")] {
+        let b = at_noon()
+        assert b.clear(b.model.windows[0].id, .All, [.Downloads])
+        let _ = begun(mut b)
+        let ops = b.on(.ClearReplied { profile: DEFAULT_PROFILE, call: .Kind { kind: .Downloads, since: 0 }, reply: "{\"ok\":true}" })
+        assert brief(ops) == "clear 0 ac_history_delete_urls {\"urls\":[]}" && states(b) == "downloads going"
+        let (n, _) = note_in(b.on(.ClearReplied { profile: DEFAULT_PROFILE, call: .Settle, reply: reply.clone() }))
+        let _ = b.on(.ClearingKept { n, ok: true })
+        assert states(b) == "downloads $state"
+    }
+}
+
+test "when the note can not be written every kind has failed, and nothing was touched" {
+    let b = at_noon()
+    let _ = b.model.profiles[0].bookmarks.save("https://kept.test/", "Kept", .Into { folder: BOOKMARKS_BAR }, 5)
+    let before = b.model.profiles[0].history.pages.clone()
+    assert b.clear(b.model.windows[0].id, .All, all_kinds())
+    let (n, _) = note_in(b.take_ops())
+    let ops = b.on(.ClearingKept { n, ok: false })
+    // Half a note could still be there.
+    assert brief(ops) == "forget-clearing"
+    assert states(b) == "history failed, siteData failed, cache failed, downloads failed, bookmarks failed"
+    assert b.model.profiles[0].history.pages == before && b.model.profiles[0].bookmarks.count() == 1
+    assert b.clear_again()
+    assert answer(mut b, b.take_ops(), "") == "" && b.model.profiles[0].history.pages.is_empty()
+}
+
+test "a kind that can not be struck off is not called cleared, and the others are not mixed up with it" {
+    let b = at_noon()
+    assert b.clear(b.model.windows[0].id, .All, [.SiteData, .Cache])
+    let _ = begun(mut b)
+    let (one, _) = heard(mut b, .SiteData, 0)
+    let (two, _) = heard(mut b, .Cache, 0)
+    assert states(b) == "siteData going, cache going"
+    let _ = b.on(.ClearingKept { n: one, ok: false })
+    assert states(b) == "siteData failed, cache going"
+    let _ = b.on(.ClearingKept { n: two, ok: true })
+    assert states(b) == "siteData failed, cache cleared"
+}
+
+test "bookmarks wait for the note of the other kinds, and then only their own save decides" {
+    for (saved, state) in [(true, "cleared"), (false, "failed")] {
+        let b = at_noon()
+        let _ = b.model.profiles[0].bookmarks.save("https://gone.test/", "Gone", .Into { folder: BOOKMARKS_BAR }, 5)
+        assert b.clear(b.model.windows[0].id, .All, [.Cache, .Bookmarks])
+        let ops = b.take_ops()
+        assert brief(ops) == "keep-clearing" && !note_in(ops).1.contains("bookmarks") && b.model.profiles[0].bookmarks.count() == 1
+        let _ = b.on(.ClearingKept { n: note_in(ops).0, ok: true })
+        assert b.model.profiles[0].bookmarks.count() == 0
+        let after = b.on(.SavedWithoutTrace { profile: DEFAULT_PROFILE, what: .Bookmarks, ok: saved })
+        assert states(b) == "cache going, bookmarks $state" && !brief(after).contains("clearing")
+    }
+}
+
+test "bookmarks made after a clearing are there at the next start, though its note could not be taken away" {
+    let b = at_noon()
+    let place = BookmarkPlace.Into { folder: BOOKMARKS_BAR }
+    let _ = b.model.profiles[0].bookmarks.save("https://gone.test/", "Gone", place, 5)
+    assert b.clear(b.model.windows[0].id, .All, [.Cache, .Bookmarks])
+    let (first, noted) = note_in(b.take_ops())
+    let _ = b.on(.ClearingKept { n: first, ok: true })
+    let _ = b.on(.SavedWithoutTrace { profile: DEFAULT_PROFILE, what: .Bookmarks, ok: true })
+    let (n, _) = heard(mut b, .Cache, 0)
+    let _ = b.on(.ClearingKept { n, ok: false })
+    let _ = b.model.profiles[0].bookmarks.save("https://new.test/", "New", place, 6)
+    let next = next_run(noted, NOON + 5000, [])
+    next.model.restore_bookmarks(DEFAULT_PROFILE, b.model.profiles[0].bookmarks.to_saved(), NOON + 5000)
+    let _ = next.start("")
+    assert states(next) == "cache going" && next.model.profiles[0].bookmarks.count() == 1
+}
+
+test "a note that names bookmarks does nothing to them" {
+    for (kinds, said) in [("\"bookmarks\"", "none"), ("\"cache\",\"bookmarks\"", "cache going")] {
+        let next = next_run("{\"profile\":\"0000000000000000\",\"since\":0,\"until\":9,\"kinds\":[$kinds]}", NOON, [])
+        let _ = next.model.profiles[0].bookmarks.save("https://kept.test/", "Kept", .Into { folder: BOOKMARKS_BAR }, 5)
+        assert !brief(next.start("")).contains("save-bookmarks")
+        assert states(next) == said && next.model.profiles[0].bookmarks.count() == 1
+    }
+}
+
+test "one clearing at a time, and none of nothing" {
+    let b = at_noon()
+    let window = b.model.windows[0].id
+    assert !b.clear(window, .All, []) && b.take_ops().is_empty()
+    assert b.clear(window, .All, [.Cache]) && !b.clear(window, .All, [.History])
+    // It is not over yet, so it stays in sight.
+    b.end_clearing()
+    assert states(b) == "cache going"
+}
+
+test "bookmarks go only when they are picked, all of them and for good" {
+    let b = at_noon()
+    let window = b.model.windows[0].id
+    let place = BookmarkPlace.Into { folder: BOOKMARKS_BAR }
+    let _ = b.model.profiles[0].bookmarks.save("https://old.test/", "Old", place, 5)
+    let _ = b.model.profiles[0].bookmarks.save("https://gone.test/", "Gone", place, 6)
+    assert b.model.profiles[0].bookmarks.remove([b.model.profiles[0].bookmarks.saved("https://gone.test/") ?? OTHER_BOOKMARKS])
+    let revision = b.model.profiles[0].bookmarks.revision
+    assert b.clear(window, .All, [.History, .SiteData, .Cache, .Downloads])
+    let _ = answer(mut b, b.take_ops(), "")
+    assert b.model.profiles[0].bookmarks.count() == 1 && b.model.profiles[0].bookmarks.revision == revision
+    assert b.clear(window, .Hour, [.Bookmarks])
+    // There is nothing to note.
+    let ops = b.take_ops()
+    assert brief(ops) == "save-bookmarks 0"
+    let _ = answer(mut b, move ops, "")
+    assert states(b) == "bookmarks cleared" && b.model.profiles[0].bookmarks.count() == 0
+    assert !b.model.profiles[0].bookmarks.put_back() && b.model.profiles[0].bookmarks.revision > revision
+}
+
+test "only the profile in the window is cleared" {
+    let b = at_noon()
+    assert b.model.make_profile("Work", 7)
+    b.model.profiles[1].history.visit("https://work.test/", NOON - 5)
+    let _ = b.model.profiles[1].bookmarks.save("https://work.test/", "Work", .Into { folder: BOOKMARKS_BAR }, 5)
+    assert b.clear(b.model.windows[0].id, .All, all_kinds())
+    for op in begun(mut b) { assert !(op is .CallClear { profile, .. } && profile != DEFAULT_PROFILE) && !(op is .SaveWithoutTrace { profile, .. } && profile != DEFAULT_PROFILE) }
+    assert b.model.profiles[0].history.pages.is_empty()
+    assert b.model.profiles[1].history.pages.len() == 1 && b.model.profiles[1].bookmarks.count() == 1
+}
+
+/// A new run that finds this note, with these pages in its files.
+fn next_run(noted: str, now: u64, move pages: Vec<Visited>) -> Browser {
+    let next = Browser.new(Model.new())
+    next.model.restore_history(DEFAULT_PROFILE, move pages, now)
+    next.set_clock(now)
+    next.unfinished = noted.clone()
+    next
+}
+
+test "a clearing that was cut short before the files were written is finished at the next start" {
+    let b = at_noon()
+    let old = b.model.profiles[0].history.pages.clone()
+    assert b.clear(b.model.windows[0].id, .Hour, [.History, .Cache])
+    // The note is on disk. Then the run ends.
+    let (_, noted) = note_in(b.take_ops())
+    let next = next_run(noted, NOON + 120000, move old)
+    let ops = next.start("")
+    let said = brief(ops)
+    // It is noted already, and the first page has not opened yet.
+    assert ops[0] is .Page { op: .OpenWindow { .. } } && !said.contains("keep-clearing") && !said.contains("open ")
+    assert said.contains("[\"history\"],\"sinceMs\":${NOON - 3600000}") && said.contains("[\"cache\"]")
+    assert [v.last for v in next.model.profiles[0].history.pages] == [NOON - 7 * DAY_MS]
+    assert answer(mut next, move ops, "") == "" && states(next) == "history cleared, cache cleared"
+}
+
+test "what comes after Bloodia's own part was cleared stays at the next start, whatever the engine still owes" {
+    let b = at_noon()
+    // Under a clock that ran ahead there is a visit still to come, so even new ones are before it.
+    b.model.profiles[0].history.visit("https://ahead.test/", NOON + DAY_MS)
+    assert b.clear(b.model.windows[0].id, .Hour, [.History, .Cache])
+    let _ = begun(mut b)
+    let (_, noted) = note_in(b.on(.SavedWithoutTrace { profile: DEFAULT_PROFILE, what: .History, ok: true }))
+    let (_, after) = heard(mut b, .Cache, NOON - 3600000)
+    assert noted.contains("engineHistory") && noted.contains("cache") && !after.contains("cache")
+    b.model.profiles[0].history.visit("https://newer.test/", NOON + 5000)
+    let next = next_run(after, NOON + 60000, b.model.profiles[0].history.to_saved())
+    let ops = next.start("")
+    assert remembered(next) == ["https://often.test/", "https://newer.test/"]
+    assert brief(ops).contains("[\"history\"]") && !brief(ops).contains("save 0") && !brief(ops).contains("cache")
+    assert answer(mut next, move ops, "") == "" && states(next) == "history cleared"
+}
+
+test "a visit later than the clock is cleared at the next start too" {
+    let b = at_noon()
+    b.model.profiles[0].history.visit("https://ahead.test/", NOON + DAY_MS)
+    let old = b.model.profiles[0].history.pages.clone()
+    assert b.clear(b.model.windows[0].id, .Hour, [.History])
+    let (_, noted) = note_in(b.take_ops())
+    // On loading the visit is cut to the time it is then.
+    let next = next_run(noted, NOON + 60000, move old)
+    let _ = next.start("")
+    assert remembered(next) == ["https://often.test/"]
+}
+
+test "a page that stays keeps its title only if it had it before the cleared time" {
+    let b = at_noon()
+    let week = NOON - 7 * DAY_MS
+    let h = History.new()
+    for (address, titled, last) in [("https://before.test/", week, NOON - 5), ("https://in.test/", NOON - 5, NOON - 5), ("https://long-open.test/", NOON - 5, week)] {
+        h.pages.push(Visited { address: address.clone(), title: "Old", last: week, count: 1, titled: week })
+        let i = h.pages.len() - 1
+        if last > week { h.pages[i].visit(last) }
+        h.name(address, if titled > week { "New" } else { "Old" }, titled)
+    }
+    b.model.profiles[0].history = move h
+    assert b.clear(b.model.windows[0].id, .Hour, [.History])
+    let _ = begun(mut b)
+    assert [(v.address.clone(), v.title.clone()) for v in b.model.profiles[0].history.pages] == [("https://before.test/", "Old"), ("https://in.test/", ""), ("https://long-open.test/", "")]
+}
+
+test "pages of an older file keep their titles unless their last visit is cleared" {
+    let b = at_noon()
+    let week = NOON - 7 * DAY_MS
+    let pages: Vec<Visited> = [
+        std.json.decode<Visited>("{\"address\":\"https://old.test/\",\"title\":\"Old\",\"last\":$week,\"count\":3}")?
+        std.json.decode<Visited>("{\"address\":\"https://both.test/\",\"title\":\"Both\",\"last\":${NOON - 5},\"count\":2,\"earlier\":[{\"at\":$week,\"count\":1}]}")?
+    ]
+    b.model.restore_history(DEFAULT_PROFILE, move pages, NOON)
+    assert b.clear(b.model.windows[0].id, .Hour, [.History])
+    let _ = begun(mut b)
+    assert [(v.address.clone(), v.title.clone()) for v in b.model.profiles[0].history.pages] == [("https://old.test/", "Old"), ("https://both.test/", "")]
+}
+
+test "a note that can not be used is taken away and clears nothing" {
+    for body in ["?", "{}", "{\"profile\":\"00000000000000ff\",\"since\":0,\"until\":9,\"kinds\":[\"history\"]}", "{\"profile\":\"0000000000000000\",\"since\":0,\"until\":9,\"kinds\":[\"other\"]}"] {
+        let b = Browser.new(Model.new())
+        b.model.profiles[0].history.visit("https://a.test/", 5)
+        b.unfinished = body.clone()
+        let said = brief(b.start(""))
+        assert said.contains("forget-clearing") && !said.contains("ac_browsing") && remembered(b).len() == 1
+    }
+}

@@ -1,0 +1,133 @@
+namespace app
+
+fn into(folder: BookmarkId) -> BookmarkPlace { .Into { folder } }
+
+fn page_in(mut b: Bookmarks, name: str, folder: BookmarkId) -> BookmarkId {
+    b.save("https://$name.test/", name, into(folder), 1) ?? BookmarkId { n: 0 }
+}
+
+fn new_folder(mut b: Bookmarks, name: str, folder: BookmarkId) -> BookmarkId { b.make_folder(name, into(folder), 1) ?? BookmarkId { n: 0 } }
+
+/// What a folder holds, as "a (b c) d".
+fn drawn(b: Bookmarks, folder: BookmarkId) -> str {
+    let out: Vec<str> = []
+    if b.get(folder) is .Some(f) {
+        for id in f.inside.clone() {
+            let .Some(m) = b.get(id) else { continue }
+            out.push(if m.is_folder() { "${m.title}(${drawn(b, id)})" } else { m.title.clone() })
+        }
+    }
+    std.text.join(out, " ")
+}
+
+/// The bar, then the rest.
+fn both(b: Bookmarks) -> str { "${drawn(b, BOOKMARKS_BAR)} | ${drawn(b, OTHER_BOOKMARKS)}" }
+
+fn check_sound(b: Bookmarks) {
+    assert b.all[0].id == BOOKMARKS_BAR && b.all[1].id == OTHER_BOOKMARKS
+    let ids = b.under(BOOKMARKS_BAR)
+    ids.append_move(b.under(OTHER_BOOKMARKS))
+    // Each is in the tree once, and nothing is outside it.
+    assert ids.len() == b.all.len() && b.count() <= MAX_BOOKMARKS
+    let seen: Set<u64> = Set.new()
+    let text: u64 = 0
+    let listed: u64 = 0
+    for id in ids {
+        assert seen.insert(id.n)
+        let .Some(m) = b.get(id) else { assert false; return }
+        assert m.id == id
+        text += m.title.len() + m.address.len()
+        for inner in m.inside { assert b.get(inner) is .Some(c) && c.parent == id }
+        if m.is_folder() { assert b.depth(id) < MAX_BOOKMARK_DEPTH } else {
+            assert m.inside.is_empty() && b.saved(m.address).is_some()
+            listed += 1
+        }
+    }
+    assert text == b.text && text <= MAX_BOOKMARK_TEXT
+    let known: u64 = 0
+    for i in 0..b.pages.len() { known += b.pages.values_view()[i].len() }
+    assert known == listed
+}
+
+/// `a (b c) d` on the bar, and `e` in the rest.
+fn planted() -> (Bookmarks, Vec<BookmarkId>) {
+    let b = Bookmarks.new()
+    let a = page_in(mut b, "a", BOOKMARKS_BAR)
+    let f = new_folder(mut b, "f", BOOKMARKS_BAR)
+    let ids = [a, f, page_in(mut b, "b", f), page_in(mut b, "c", f), page_in(mut b, "d", BOOKMARKS_BAR), page_in(mut b, "e", OTHER_BOOKMARKS)].to_vec()
+    assert both(b) == "a f(b c) d | e"
+    (move b, ids)
+}
+
+test "a new tree has the bar and the rest, both empty and there to stay" {
+    let b = Bookmarks.new()
+    check_sound(b)
+    assert b.count() == 0 && b.revision == 0
+    assert !b.rename(BOOKMARKS_BAR, "x") && !b.point(OTHER_BOOKMARKS, "https://a.test/")
+    assert b.save("https://a.test/", "a", .After { id: BOOKMARKS_BAR }, 1).is_none()
+    assert b.revision == 0
+}
+
+test "pages and folders go into a folder, before and after another" {
+    let (b, ids) = planted()
+    assert b.save("https://x.test/", "x", .Before { id: ids[0] }, 5).is_some()
+    assert b.make_folder("g", .After { id: ids[2] }, 5).is_some()
+    assert both(b) == "x a f(b g() c) d | e"
+    assert b.save("https://y.test/", "y", into(ids[0]), 5).is_none() && b.make_folder("h", into(BookmarkId { n: 99 }), 5).is_none()
+    check_sound(b)
+}
+
+test "only web pages can be saved, written as the engine writes them" {
+    for bad in ["javascript:alert(1)", "data:x", "file:///etc/hosts", "chrome://settings", "bloodia:settings", "about:blank", "", "two words", "ftp://x.test/"] {
+        assert savable(bad) == .None
+    }
+    assert savable("Example.com") == .Some("https://example.com/") && savable("HTTP://A.test") == .Some("http://a.test/")
+    let long = "https://a.test/"
+    for _ in 0..MAX_SAVED_ADDRESS { long.push("a") }
+    assert savable(long) == .None
+    let (b, ids) = planted()
+    assert !b.point(ids[0], "javascript:alert(1)") && b.saved("https://a.test/") == .Some(ids[0])
+}
+
+test "a page is known as saved by its exact address, however many bookmarks it has" {
+    let (b, ids) = planted()
+    let again = b.save("https://a.test/", "again", into(ids[1]), 9) ?? BookmarkId { n: 0 }
+    assert b.saved("https://a.test/") == .Some(ids[0]) && b.saved("https://a.test/#part").is_none() && b.saved("").is_none()
+    assert b.rename(ids[0], "first") && b.saved("https://a.test/") == .Some(ids[0])
+    assert b.point(ids[0], "moved.test/x") && b.saved("https://a.test/") == .Some(again)
+    assert b.point(again, "https://b.test/") && b.point(ids[0], "https://new.test/")
+    assert b.saved("https://a.test/").is_none() && b.saved("https://b.test/") == .Some(ids[2]) && b.saved("https://new.test/") == .Some(ids[0])
+    check_sound(b)
+}
+
+test "a title is one safe line of bounded length, and changing nothing is no change" {
+    let (b, ids) = planted()
+    assert b.rename(ids[1], "  My\n\u{202e}folder ")
+    assert b.get(ids[1]) is .Some(f) && f.title == "My folder"
+    let was = b.revision
+    assert !b.rename(ids[1], "My folder") && !b.point(ids[1], "https://a.test/") && !b.point(ids[0], "https://a.test/") && b.revision == was
+    let long = ""
+    for _ in 0..MAX_TITLE { long.push("\u{fc}") }
+    assert b.rename(ids[0], long)
+    assert b.get(ids[0]) is .Some(m) && m.title.len() <= MAX_TITLE
+}
+
+test "search finds titles and addresses, whatever the case, in the order of the tree" {
+    let (b, ids) = planted()
+    let _ = b.rename(ids[1], "M\u{dc}NCHEN trip")
+    let _ = b.rename(ids[5], "Trip notes")
+    assert b.search("TRIP", 9) == [ids[1], ids[5]] && b.search("trip", 1) == [ids[1]]
+    assert b.search("m\u{fc}nchen", 9) == [ids[1]] && b.search("e.TEST notes", 9) == [ids[5]]
+    assert b.search("  ", 9).is_empty() && b.search("bookmarks bar", 9).is_empty() && b.search("trip nowhere", 9).is_empty()
+}
+
+test "the tree takes only so much" {
+    let b = Bookmarks.new()
+    b.text = MAX_BOOKMARK_TEXT - 20
+    assert b.save("https://a.test/", "123456", into(BOOKMARKS_BAR), 1).is_none()
+    let id = b.save("https://a.test/", "12345", into(BOOKMARKS_BAR), 1) ?? BookmarkId { n: 0 }
+    assert !b.rename(id, "123456") && b.rename(id, "1234") && b.rename(id, "54321")
+    let full = Bookmarks.new()
+    for _ in 0..MAX_BOOKMARKS { let _ = full.make_folder("", into(BOOKMARKS_BAR), 1) }
+    assert full.count() == MAX_BOOKMARKS && full.save("https://a.test/", "a", into(BOOKMARKS_BAR), 1).is_none()
+}

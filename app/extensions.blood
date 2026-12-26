@@ -23,55 +23,71 @@ pub struct ExtensionState {
     /// Whether a popup can be typed in as soon as it opens: true on macOS. On Linux the engine takes keys for it only after a
     /// press in it. The platform sets it before `start`.
     pub popup_takes_keys: bool = false
+    /// Whether the engine draws a side panel by itself when an extension opens one: true on Linux. The platform sets it before
+    /// `start`.
+    pub engine_panels: bool = false
+    priv look: Option<PanelLook> = .None
+    /// When to ask about this page.
+    priv look_at: Option<(PageId, u64)> = .None
+    /// The side panel's width while the person drags its edge.
+    priv panel_drag: Option<f32> = .None
     priv pending: Option<Pending> = .None
+    priv adding: Option<Adding> = .None
+    /// Counts the questions put to a person.
+    priv asked: u64 = 0
     priv turning_on: Option<TurningOn> = .None
     /// What the engine was last told of each window.
     priv reported: Vec<(WindowId, WindowReport)> = []
     priv promises: Vec<Promise> = []
+    priv faces: Vec<Face> = []
+    priv last_face: u64 = 0
+    /// The site the engine would not give last.
+    priv no_site: Option<NoSite> = .None
+    /// The windows and tabs they asked for.
+    priv burst: Burst = Burst {}
+    /// uBlock Origin's picture. While it is off the engine has none.
+    priv ublock_face: u64 = 0
 }
 
-/// What the engine last said of one profile's extensions.
-struct Shelf {
-    profile: ProfileId
-    items: Vec<Extension> = []
-    parts: Vec<ExtensionParts> = []
-    /// How many the engine has turned off because they want more.
-    waiting: u64 = 0
-    /// Asked, and not answered.
-    asking: bool = false
-    /// When to ask again.
-    due: Option<u64> = .None
-}
-
-/// The engine tells of one change several times. It is asked once for all that come within this time.
-const GATHER_MS: u64 = 50
+/// An extension gets only sites that it asks for.
+struct NoSite { profile: ProfileId, extension: str, site: str }
 
 fn Browser.shelf(b: Browser, profile: ProfileId) -> Option<u64> { b.ext.shelves.find_index { s => s.profile == profile } }
 
-/// The engine has opened the profile. Without this question it would report nothing.
-fn Browser.meet_extensions(mut b: Browser, profile: ProfileId) {
+/// The person wants to see the profile's extensions, perhaps before its first page. So the engine opens the profile now.
+fn Browser.look_at_extensions(mut b: Browser, profile: ProfileId) {
     if b.shelf(profile).is_some() { return }
-    b.ext.shelves.push(Shelf { profile })
-    b.list_extensions(b.ext.shelves.len() - 1)
-}
-
-priv fn Browser.list_extensions(mut b: Browser, i: u64) {
-    b.ext.shelves[i].asking = true
-    b.ext.shelves[i].due = .None
-    b.out.push(.Extension { op: .List { profile: b.ext.shelves[i].profile } })
+    // It opens the profile on every system.
+    b.out.push(.ListDownloads { profile })
+    b.extend(profile)
+    b.meet_extensions(profile)
+    if b.shelf(profile) is .Some(i) { b.show_ublock_as_it_is(i) }
 }
 
 /// The profile's extensions, as the engine orders them. Empty until it has answered.
 pub fn Browser.extensions(b: Browser, profile: ProfileId) -> Vec<Extension> { if b.shelf(profile) is .Some(i) { b.ext.shelves[i].items.clone() } else { [] } }
 
-fn Browser.extension(b: Browser, profile: ProfileId, id: str) -> Option<Extension> { b.extensions(profile).find { e => e.id == id } }
+fn Browser.extension(b: Browser, profile: ProfileId, id: str) -> Option<Extension> {
+    let (i, k) = b.extension_spot(profile, id)?
+    b.ext.shelves[i].items.get_cloned(k)
+}
 
-/// Whether the extension is off because its new version wants more than the person allowed. The engine only counts these, so
-/// one that the person turned off is not among them, though its new version may want more too: turning it on asks.
-pub fn Browser.wants_more(b: Browser, profile: ProfileId, id: str) -> bool {
-    let .Some(i) = b.shelf(profile) else { return false }
-    let .Some(e) = b.extension(profile, id) else { return false }
-    !e.on && e.may_change && b.ext.shelves[i].waiting > 0 && !b.turned_off(profile, id)
+/// Its place among the shelves and on its own. A list with its pictures is too large to copy for each look at it.
+fn Browser.extension_spot(b: Browser, profile: ProfileId, id: str) -> Option<(u64, u64)> {
+    let i = b.shelf(profile)?
+    .Some((i, b.ext.shelves[i].items.find_index({ e => e.id == id })?))
+}
+
+/// Whether the extension is off because its new version wants more than the person allowed.
+pub fn Browser.wants_more(b: Browser, profile: ProfileId, id: str) -> bool { b.wanting_more(profile).contains(id) }
+
+/// Everyone in the profile that wants more. The engine only counts these and names none, so it is said only when all that are
+/// off without the person come to its count. One that the person turned off is not among them, though its new version may want
+/// more too: turning it on asks.
+fn Browser.wanting_more(b: Browser, profile: ProfileId) -> Vec<str> {
+    let .Some(i) = b.shelf(profile) else { return [] }
+    let off = [e.id.clone() for e in b.ext.shelves[i].items if !e.on && e.may_change && !e.is_built_in() && !b.turned_off(profile, e.id)]
+    if off.len() == b.ext.shelves[i].waiting { off } else { [] }
 }
 
 /// The settings remember whom the person turned off, or after a restart nobody could tell why one is off.
@@ -87,32 +103,42 @@ priv fn Browser.remember_off(mut b: Browser, profile: ProfileId, id: str, off: b
 
 fn Browser.extension_told(mut b: Browser, news: ExtensionNews) {
     match news {
-        .Changed { profile } => if b.shelf(profile) is .Some(i) { b.gather_extensions(i) }
-        .Listed { profile, items } => {
+        .Changed { profile } => if b.shelf(profile) is .Some(i) { b.know_less(i) }
+        .Listed { profile, number, items } => {
             let .Some(i) = b.shelf(profile) else { return }
-            b.ext.shelves[i].asking = false
-            b.ext.shelves[i].items = items.clone()
+            if !b.take_list(i, number, items) { return }
             b.join_parts(i)
-            // An older answer can still show one as on that the person has just turned off.
-            if b.ext.shelves[i].due.is_none() { for e in items { if e.on { b.remember_off(profile, e.id, false) } } }
+            b.pin_ublock(i)
+            for e in b.ext.shelves[i].items.clone() { if e.on { b.remember_off(profile, e.id, false) } }
             b.save_settings()
+            b.look_for_added(profile)
             b.buttons_changed(profile)
         }
         .Parts { profile, parts } => {
             let .Some(i) = b.shelf(profile) else { return }
             b.ext.shelves[i].parts = parts.clone()
             b.join_parts(i)
+            b.pin_ublock(i)
             b.buttons_changed(profile)
         }
-        .Waiting { profile, count } => if b.shelf(profile) is .Some(i) { b.ext.shelves[i].waiting = count }
-        .NotListed { profile } => if b.shelf(profile) is .Some(i) { b.ext.shelves[i].asking = false }
+        .Waiting { profile, number, count } => if b.shelf(profile) is .Some(i) { b.ext.shelves[i].take_waiting(number, count) }
+        .ChangeDone { profile, extension, change } => b.change_over(profile, extension, change, true)
+        .NotChanged { profile, extension, change } => {
+            b.change_over(profile, extension, change, false)
+            if change is .Site { site, on: true } { b.ext.no_site = .Some(NoSite { profile, extension: extension.clone(), site: site.clone() }) }
+            // Not for one that was to be turned on: there the person may just have said no.
+            else if !(change is .Turn { on: true }) { b.say_unchanged() }
+        }
+        .NotListed { profile, number } => if b.shelf(profile) is .Some(i) { b.ext.shelves[i].list_failed(number) }
         .ButtonsChanged { profile } => b.buttons_changed(profile)
         .Buttons { page, buttons } => b.buttons_told(page, buttons)
-        .Pressed { page, extension, opens } => b.extension_pressed(page, extension, opens)
+        .Pressed { page, extension, opens, failed } => if failed { b.press_failed(page, extension) } else { b.extension_pressed(page, extension, opens) }
         .PanelFound { page, extension, address } => b.panel_found(page, extension, address)
         .ViewSized { view, width, height } => b.view_sized(view, width, height)
+        .EnginePanel { page, there } => b.engine_panel_told(page, there)
+        .PanelAsked { page, extension, open } => b.panel_asked(page, extension, open)
         .ViewPressed { view } => b.view_pressed(view)
-        .ViewClosed { view } => b.view_closed(view)
+        .ViewClosed { view, failed } => b.view_closed(view, failed)
         .Asked { request, page, question } => b.extension_asked(request, page, question)
         .Withdrawn { request } => b.question_withdrawn(request)
         .WindowWanted(asked) => b.window_wanted(asked)
@@ -129,19 +155,36 @@ priv fn Browser.join_parts(mut b: Browser, i: u64) {
             e.button_icon = p.icon.clone()
         }
     }
+    b.show_ublock_as_it_is(i)
+    for k in 0..b.ext.shelves[i].items.len() {
+        b.ext.shelves[i].items[k].face = b.face(b.ext.shelves[i].items[k].icon)
+        b.ext.shelves[i].items[k].button_face = b.face(b.ext.shelves[i].items[k].button_icon)
+        // What stands in for it while it is off has nothing of its own.
+        if b.ext.shelves[i].items[k].is_built_in() && !b.ext.shelves[i].items[k].options.is_empty() && b.ext.shelves[i].items[k].face != 0 { b.ext.ublock_face = b.ext.shelves[i].items[k].face }
+    }
+    b.drop_faces()
 }
 
-priv fn Browser.gather_extensions(mut b: Browser, i: u64) { if b.ext.shelves[i].due.is_none() { b.ext.shelves[i].due = .Some(b.clock + GATHER_MS) } }
-
-/// When `ask_late_extensions` next has something to do.
-fn Browser.extensions_due(b: Browser) -> Option<u64> {
-    let next: Option<u64> = .None
-    for s in b.ext.shelves { if !s.asking && s.due is .Some(at) { next = .Some(std.num.min(at, next ?? at)) } }
-    next
+/// The pins stand as the person has just put them, before the engine has said so.
+fn Browser.pin_at_once(mut b: Browser, i: u64, id: str, change: ExtensionChange) {
+    let ids = b.pinned_ids(i)
+    match change {
+        .Pin { on: false } => ids.retain { x => x != id }
+        .Pin { .. } => ids = moved_to(ids, id, ids.len())
+        .Place { at } => ids = moved_to(ids, id, at)
+        _ => return
+    }
+    for e in mut b.ext.shelves[i].items {
+        if ids.find_index({ x => x == e.id }) is .Some(at) { e.pinned = .Some(at) } else { e.pinned = .None }
+    }
 }
 
-fn Browser.ask_late_extensions(mut b: Browser) {
-    for i in 0..b.ext.shelves.len() { if !b.ext.shelves[i].asking && b.ext.shelves[i].due is .Some(at) { if b.clock >= at { b.list_extensions(i) } } }
+/// The pinned ones, in their order.
+fn Browser.pinned_ids(b: Browser, i: u64) -> Vec<str> {
+    let places: Vec<(u64, u64)> = []
+    for k in 0..b.ext.shelves[i].items.len() { if b.ext.shelves[i].items[k].pinned is .Some(place) { places.push((place, k)) } }
+    places.sort()
+    [b.ext.shelves[i].items[p.1].id.clone() for p in places]
 }
 
 /// The person did this in `window` with an extension of `profile`. One that is gone, or that the act does not fit, stays as it
@@ -159,27 +202,38 @@ fn Browser.use_extension(mut b: Browser, window: WindowId, profile: ProfileId, a
     }
 }
 
-priv fn Browser.change_extension(mut b: Browser, profile: ProfileId, id: str, change: ExtensionChange) {
+fn Browser.change_extension(mut b: Browser, profile: ProfileId, id: str, change: ExtensionChange) {
     let (.Some(i), .Some(e)) = (b.shelf(profile), b.extension(profile, id)) else { return }
-    if !e.takes(change) { return }
+    if !e.takes(change, b.ext.shelves[i].is_known()) { return }
+    b.ext.no_site = .None
+    // One that wants more stays off until the person has said yes to the engine's question.
+    let waits = change is .Turn { on: true } && b.wants_more(profile, id)
     if change is .Turn { on } { b.remember_off(profile, id, !on) }
     if change is .Remove { b.remember_off(profile, id, false) }
+    if change is .Pin { on } && e.is_built_in() { b.remember_ublock_pin(profile, on) }
     b.out.push(.Extension { op: .Change { profile, extension: id.clone(), change: change.clone() } })
-    // The engine does not report every change by itself.
-    b.gather_extensions(i)
+    b.ext.shelves[i].choices.push(MadeChange { extension: id.clone(), change: change.clone(), shown: !waits, until: b.clock + ANSWER_MS })
+    b.show_choices(i)
     b.save_settings()
 }
 
-/// Whether this can be done to it now.
-fn Extension.takes(e: Extension, change: ExtensionChange) -> bool {
+/// The site, as a pattern, that this extension was to get and does not ask for. It holds until the next change.
+pub fn Browser.refused_site(b: Browser, profile: ProfileId, id: str) -> Option<str> {
+    if b.ext.no_site is .Some(x) { if x.profile == profile && x.extension == id { return .Some(x.site.clone()) } }
+    .None
+}
+
+/// Whether this can be done to it now, with what the person chose last counted as done. While it is not `known` how it is, a choice
+/// that looks made already may still be one.
+fn Extension.takes(e: Extension, change: ExtensionChange, known: bool) -> bool {
     match change {
         .Pin { on } => e.has_button && on != e.pinned.is_some()
         .Place { .. } => e.pinned.is_some()
         _ if !e.may_change || e.is_built_in() => false
-        .Turn { on } => on != e.on
+        .Turn { on } => !known || on != e.on
         .Remove => true
-        .Reach { sites } => sites.word().is_some() && e.sites != .Nowhere && sites != e.sites
+        .Reach { sites } => sites.word().is_some() && e.sites != .Nowhere && (!known || sites != e.sites)
         .Site { on, site } => e.sites != .Nowhere && (on || e.chosen.contains(site))
-        .InPrivate { on } => on != e.in_private
+        .InPrivate { on } => !known || on != e.in_private
     }
 }

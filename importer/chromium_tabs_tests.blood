@@ -1,0 +1,107 @@
+namespace importer
+
+fn session_start() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("SNSS")
+    b.push_u32_le(3)
+    b
+}
+
+fn command(mut b: std.bytes.Bytes, kind: u8, fields: Vec<u32>) {
+    b.push_u16_le((fields.len() * 4 + 1).to_u16())
+    b.push_byte(kind)
+    for field in fields { b.push_u32_le(field) }
+}
+
+// Each test address has four bytes. Title is a surrogate pair.
+fn page(mut b: std.bytes.Bytes, tab: u32, index: u32, address: str) {
+    b.push_u16_le(29)
+    b.push_byte(6)
+    b.push_u32_le(24)
+    b.push_u32_le(tab)
+    b.push_u32_le(index)
+    b.push_u32_le(4)
+    b.push_str(address)
+    b.push_u32_le(2)
+    b.push_u16_le(0xd83c)
+    b.push_u16_le(0xdf19)
+}
+
+fn session() -> std.bytes.Bytes {
+    let b = session_start()
+    command(mut b, 9, [8, 0])
+    command(mut b, 9, [9, 0])
+    command(mut b, 9, [10, 1])
+    command(mut b, 0, [8, 1])
+    command(mut b, 2, [1, 1])
+    command(mut b, 7, [1, 2])
+    page(mut b, 1, 1, "past")
+    page(mut b, 1, 2, "here")
+    page(mut b, 1, 3, "next")
+    command(mut b, 12, [1, 1])
+    command(mut b, 25, [1, 0, 1, 0, 2, 0, 1])
+    command(mut b, 27, [28, 1, 0, 2, 0, 1, 65, 0])
+    command(mut b, 0, [8, 2])
+    command(mut b, 2, [2, 0])
+    page(mut b, 2, 0, "left")
+    command(mut b, 0, [9, 3])
+    page(mut b, 3, 0, "more")
+    command(mut b, 0, [10, 4])
+    page(mut b, 4, 0, "hide")
+    command(mut b, 255, [])
+    b
+}
+
+test "visual order, selected page, pins, groups and closed windows" {
+    let b = session()
+    let out = chromium_session(b)?
+    assert out.tabs.len() == 3 && out.groups.len() == 1
+    assert out.tabs[0].address == "left" && out.tabs[1].address == "here"
+    assert out.tabs[1].pinned && out.tabs[1].title == "🌙"
+    assert out.groups[0].title == "A" && out.tabs[1].group == out.groups[0].id
+    assert out.tabs[1].window == 0 && out.tabs[2].window == 1
+    command(mut b, 16, [2])
+    command(mut b, 17, [9])
+    command(mut b, 24, [1, 0, 1])
+    command(mut b, 11, [1, 1])
+    let left = chromium_session(b)?
+    assert left.tabs.len() == 1 && left.tabs[0].address == "here"
+    command(mut b, 5, [1, 0])
+    assert chromium_session(b)?.tabs.is_empty()
+}
+
+test "a cut append keeps whole commands and a cut snapshot is not a session" {
+    let b = session()
+    let size = b.len()
+    for i in 0..size { assert (try chromium_session(b.view_range(0, i))).is_err() }
+    command(mut b, 16, [1])
+    for i in size..b.len() { assert chromium_session(b.view_range(0, i))?.tabs.len() == 3 }
+    b.set(0, 255)
+    assert (try chromium_session(b)).is_err()
+    let bad = session()
+    command(mut bad, 6, [16, 1, 2, 0xffffffff, 0])
+    let partial = chromium_session(bad)?
+    assert partial.tabs.len() == 2 && partial.skipped == 1
+    command(mut bad, 6, [4, 2])
+    command(mut bad, 7, [3, 5])
+    let missing = chromium_session(bad)?
+    assert missing.tabs.is_empty() && missing.skipped == 3
+}
+
+test "newest complete session by number, skipping encrypted and unfinished files" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("tabs")?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$root/Sessions_Encrypted")?
+        std.sys.write_text("$root/Sessions_Encrypted/Session_12", "")?
+        assert (try chromium_tabs(root)).err() == .Some(.Locked)
+        std.sys.Fs.make_dir_all("$root/Sessions")?
+        let empty = session_start()
+        command(mut empty, 255, [])
+        std.sys.Fs.write("$root/Sessions/Session_9", std.bytes.Bytes.into_vec(move empty))?
+        std.sys.Fs.write("$root/Sessions/Session_10", std.bytes.Bytes.into_vec(session()))?
+        std.sys.Fs.write("$root/Sessions/Session_11", std.bytes.Bytes.into_vec(session_start()))?
+        assert chromium_tabs(root)?.tabs.len() == 3
+    } }
+}

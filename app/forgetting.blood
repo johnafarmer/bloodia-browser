@@ -1,0 +1,127 @@
+/// Taking out of history what the person no longer wants there: in Bloodia, on disk and in the engine, which keeps a history
+/// of its own.
+namespace app
+
+/// What the engine is asked to take out of what it keeps for a profile.
+@derive(Eq, Show)
+pub enum ClearCall {
+    /// These pages, and all visits to them.
+    Pages { addresses: Vec<str> }
+    /// All of a kind since this time, in milliseconds. 0 is from the beginning.
+    Kind { kind: ClearKind, since: u64 }
+    /// Writes down now what was taken out. The engine waits some seconds with the list of downloads, and a crash would bring it
+    /// back. It does not wait when pages are removed, even none.
+    Settle
+}
+
+/// What `Store.save_without_trace` writes down: the session and the history, for pages that were removed or a time that was
+/// cleared, or the bookmarks.
+@derive(Copy, Eq, Show)
+pub enum Trace { Pages, History, Bookmarks }
+
+/// Which closed tabs go.
+enum Gone { Pages { addresses: Set<str> }, Since { from: u64 } }
+
+fn Gone.has(g: Gone, t: Tab) -> bool {
+    match g {
+        .Pages { addresses } => addresses.contains(t.address())
+        // Whatever the person saw in it since, it was closed later.
+        .Since { from } => t.shut >= from
+    }
+}
+
+/// The engine's service for this call, and its arguments as JSON.
+pub fn ClearCall.service(c: ClearCall) -> (str, str) {
+    match c {
+        .Pages { addresses } => ("ac_history_delete_urls", "{\"urls\":${std.json.encode<Vec<str>>(addresses)}}")
+        .Settle => ("ac_history_delete_urls", "{\"urls\":[]}")
+        .Kind { kind, since } => ("ac_browsing_data_clear", "{\"types\":[\"${kind.word()}\"],\"sinceMs\":$since}")
+    }
+}
+
+/// Whether the engine did it. A reply that does not read as one never passes for a yes.
+fn clear_worked(reply: str) -> bool {
+    let at = std.json.Cursor.new(reply)
+    try { at.opt_field("error")?.is_none() && at.bool_or("ok", false)? } catch { std.json.Bad { .. } => false }
+}
+
+/// Removes these pages from the history of the profile `window` shows, with all their visits: they go from its page, the new
+/// tab page and the suggestions, and so do closed tabs that would open them again. Open tabs stay. Bloodia's files let go of them
+/// once the engine has, so that a crash in between never leaves a page there that nobody can see.
+pub fn Browser.forget_pages(mut b: Browser, window: WindowId, addresses: Vec<str>) {
+    let .Some(w) = b.model.window(window) else { return }
+    let profile = w.shows
+    let .Some(p) = b.model.profile_index(profile) else { return }
+    if addresses.is_empty() { return }
+    let gone = set_of_pages(addresses)
+    b.model.profiles[p].history.forget(gone)
+    b.model.forget_closed(profile, .Pages { addresses: move gone })
+    b.show_history_again(profile)
+    b.out.push(.CallClear { profile, call: .Pages { addresses: addresses.clone() } })
+}
+
+/// Lists again wherever a window of this profile lists pages, and lets go of icons that only tabs now gone had.
+fn Browser.show_history_again(mut b: Browser, profile: ProfileId) {
+    for s in 0..b.screens.len() {
+        if !(b.model.window(b.screens[s].id) is .Some(w) && w.shows == profile) { continue }
+        b.find_again(s)
+        if b.screens[s].chrome.home.typed.is_empty() && b.screens[s].chrome.home.tab.is_some() { b.type_home(s, "") }
+    }
+    b.drop_unused_icons()
+}
+
+fn set_of_pages(addresses: Vec<str>) -> Set<str> {
+    let all: Set<str> = Set.new()
+    for a in addresses { let _ = all.insert(a.clone()) }
+    all
+}
+
+fn Browser.clear_replied(mut b: Browser, profile: ProfileId, call: ClearCall, reply: str) {
+    let gone = clear_worked(reply)
+    match call {
+        .Pages { addresses } => {
+            let .Some(p) = b.model.profile_index(profile) else { return }
+            b.model.profiles[p].history.settle(set_of_pages(addresses), gone)
+            if gone { b.out.push(.SaveWithoutTrace { profile, what: .Pages }) } else {
+                b.show_history_again(profile)
+                b.not_forgotten()
+            }
+        }
+        .Kind { kind: .Downloads, .. } if gone => b.out.push(.CallClear { profile, call: .Settle })
+        .Kind { kind, .. } => b.clearing_heard(profile, kind, gone)
+        .Settle => b.clearing_heard(profile, .Downloads, gone)
+    }
+}
+
+fn Browser.saved_without_trace(mut b: Browser, profile: ProfileId, what: Trace, ok: bool) {
+    match what {
+        .Pages => if !ok { b.not_forgotten() }
+        .History => b.own_history_saved(profile, ok)
+        .Bookmarks => b.clearing_heard(profile, .Bookmarks, ok)
+    }
+}
+
+/// A page the person removed is listed again, or still in a file, so they must know.
+priv fn Browser.not_forgotten(mut b: Browser) { if b.focus is .Some(window) { b.say(window, "Could not remove it everywhere. Try again") } }
+
+/// Takes the closed tabs of this profile that `gone` has out of what can be reopened, and groups and windows left empty.
+fn Model.forget_closed(mut m: Model, profile: ProfileId, gone: Gone) {
+    let kept: Vec<Closed> = []
+    for entry in move std.mem.take(mut m.closed) {
+        match move entry {
+            .Tab { tab, group, window, profile: of, at } => if of != profile || !gone.has(tab) { kept.push(.Tab { tab: move tab, group, window, profile: of, at }) }
+            .Group { group, tabs, all, window, profile: of, at } => {
+                if of == profile { tabs.retain { t => !gone.has(t) } }
+                if !tabs.is_empty() { kept.push(.Group { group, tabs: move tabs, all: move all, window, profile: of, at }) }
+            }
+            .Window { window } => {
+                for l in mut window.lists { if l.profile == profile { l.tabs.retain { t => !gone.has(t) }; l.tidy() } }
+                window.lists.retain { l => !l.tabs.is_empty() }
+                if window.lists.is_empty() { continue }
+                if window.list_index(window.shows).is_none() { window.shows = window.lists[0].profile }
+                kept.push(.Window { window: move window })
+            }
+        }
+    }
+    m.closed = move kept
+}

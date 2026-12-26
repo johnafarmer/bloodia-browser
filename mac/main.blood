@@ -75,6 +75,15 @@ extern service Mac {
     fn ask_extension(number: u64, page: u64, what: u32, args: [u8]) = "bloodia_ask_extension"
     /// Whether extensions take this for the window the person is in.
     fn window_active(window: u64, active: bool) = "bloodia_window_active"
+    /// Opens a page of an extension in the window, out of sight until `place_view`: a popup above all else there, or a side panel
+    /// among the web pages. `page` is the one it is for. Notices tell how large it wants to be, that it was pressed, and that it
+    /// closed itself or did not open.
+    fn open_view(view: u64, window: u64, page: u64, address: [u8], panel: bool) = "bloodia_open_view"
+    fn place_view(view: u64, x: f32, y: f32, width: f32, height: f32) = "bloodia_place_view"
+    /// Takes a side panel out of sight, until `place_view`.
+    fn hide_view(view: u64) = "bloodia_hide_view"
+    fn focus_view(view: u64) = "bloodia_focus_view"
+    fn close_view(view: u64) = "bloodia_close_view"
     fn answer_extension(request: [u8], yes: bool) = "bloodia_answer_extension"
     /// The answer is a notice with the same `number`.
     fn stored_icon(number: u64, profile: [u8], url: [u8]) = "bloodia_stored_icon"
@@ -149,7 +158,7 @@ priv fn on_prepare() {
 /// `stopping` the end.
 @c_fn("bloodia_step")
 priv fn on_step(handle: u64, stopping: bool) -> u64 {
-    provide { Mac, ui.WindowHost, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.Random.Live } {
+    provide { Mac, Extensions, ui.WindowHost, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.Random.Live } {
         if handle == 0 { return start() }
         if stopping { stop(handle); return 0 }
         turn(handle)
@@ -190,4 +199,4 @@ priv fn on_write(writes: u64) -> u64 {
 }
 
 @c_fn("bloodia_on_work")
-priv fn on_work(work: u64) { provide { std.sys.SystemFs } { work_on(work) } }
+priv fn on_work(work: u64) { provide { std.Unsafe } { provide { importer.Source, importer.SQLite, std.sys.SystemEnv, std.sys.SystemFs } { work_on(work) } } }

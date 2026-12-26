@@ -1,0 +1,40 @@
+What is inside uBlock Origin 1.78.2, as Bloodia ships it in Resources/Extensions/ublock. Paths are from there.
+
+uBlock Origin itself is copyright (C) 2014-present Raymond Hill and contributors, licensed under the GNU General Public License,
+version 3 or later. The text is in LICENSE.txt there and in LICENSE in Bloodia's repository. Its source is
+https://github.com/gorhill/uBlock at the tag 1.78.2.
+
+FILTER LISTS, in assets/. Data that uBlock Origin reads. It fetches newer ones by itself.
+
+  uBlock filters (assets/ublock)             the uBlock Origin contributors, https://github.com/uBlockOrigin/uAssets, GPL-3.0
+  EasyList, EasyPrivacy                      The EasyList authors, https://easylist.to, GPL-3.0 or later, or CC BY-SA 3.0 or later
+    (assets/thirdparties/easylist)           at your choice, https://easylist.to/pages/licence.html
+  Online Malicious URL Blocklist             curben, https://gitlab.com/malware-filter/urlhaus-filter, CC0 1.0. Made from
+                                             https://urlhaus.abuse.ch, whose data service may cost money for commercial use
+    (assets/thirdparties/urlhaus-filter)
+  Peter Lowe's Ad and tracking server list   Peter Lowe, https://pgl.yoyo.org/adservers/. NOT FOR COMMERCIAL USE. His terms are in
+    (assets/thirdparties/pgl.yoyo.org)       README.md beside it
+  Public Suffix List                         https://publicsuffix.org, MPL-2.0 (docs/licenses/MPL-2.0.txt)
+    (assets/thirdparties/publicsuffix.org)
+
+LIBRARIES
+
+  CodeMirror (lib/codemirror)                Marijn Haverbeke and others, MIT, lib/codemirror/LICENSE
+  CSSTree (lib/csstree)                      Roman Dvornov, MIT, lib/csstree/LICENSE
+  HSLuv (lib/hsluv)                          Alexei Boronine, Florian Dormont, MIT, lib/hsluv/LICENSE
+  js-beautify (lib/js-beautify)              Einar Lielmanis, Liam Newman and contributors, MIT, lib/js-beautify/LICENSE
+  diff (lib/diff)                            Swatinem, https://github.com/Swatinem/diff, LGPL-3.0
+  RegexAnalyzer (lib/regexanalyzer)          Nikos M. (foo123), https://github.com/foo123/RegexAnalyzer, free to use and change, see
+                                             its README.md there
+  lz4-wasm (lib/lz4)                         Raymond Hill, BSD-2-Clause, in each file
+  publicsuffixlist.js (lib/publicsuffixlist) Raymond Hill, GPL-3.0 or Apache-2.0
+  Punycode.js (lib/punycode.js)              Mathias Bynens, MIT
+  Stand-ins for Google's video ads           google-ima.js: Mozilla, MPL-2.0. google-ima-dai.js: AdGuard, GPL-3.0. Both in the file
+    (web_accessible_resources)
+
+FONTS AND PICTURES
+
+  Inter (css/fonts/Inter)                    The Inter Project Authors, SIL Open Font License 1.1, LICENSE.txt there
+  Metropolis (css/fonts/Metropolis)          public domain, UNLICENSE there
+  Font Awesome 4.7.0 (img/fontawesome)       Dave Gandy, SIL Open Font License 1.1, LICENSE.txt there
+  Flags (img/flags-of-the-world)             https://flagpedia.net, public domain

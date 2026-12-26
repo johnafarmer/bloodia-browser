@@ -1,0 +1,48 @@
+namespace app
+
+fn saved_page(depth: u64, name: str) -> SavedBookmark { SavedBookmark { depth, title: name.clone(), address: "https://$name.test/", added: 1 } }
+
+fn saved_folder(depth: u64, name: str) -> SavedBookmark { SavedBookmark { depth, title: name.clone(), address: "", added: 1 } }
+
+test "bookmarks come back in their folders and order, with their names, addresses and dates" {
+    let (b, ids) = planted()
+    let _ = b.make_folder("empty", .Before { id: ids[2] }, 7)
+    let saved = b.to_saved()
+    assert [s.depth for s in saved.bar] == [0, 0, 1, 1, 1, 0] && saved.other.len() == 1
+    let back = Bookmarks.from_saved(saved, 9)
+    check_sound(back)
+    assert both(back) == "a f(empty() b c) d | e" && back.to_saved() == saved
+    // Nothing is new since the file, and a removal of the last run is over.
+    assert back.revision == 0 && !back.can_put_back()
+}
+
+test "a list that breaks the rules gives a sound tree, less what can not be" {
+    let script = SavedBookmark { address: "javascript:alert(1)", ..saved_page(1, "script") }
+    let late = SavedBookmark { added: 99, ..saved_page(7, "late") }
+    let bar: Vec<SavedBookmark> = [saved_page(5, "a"), saved_page(1, "b"), saved_folder(0, "f"), move script, move late, saved_folder(9, "g"), saved_page(2, "c"), saved_page(1, "d")]
+    let b = Bookmarks.from_saved(SavedBookmarks { bar, other: [] }, 5)
+    check_sound(b)
+    assert both(b) == "a b f(late g(c) d) | "
+    let .Some(late) = b.saved("https://late.test/") else { assert false; return }
+    assert b.get(late) is .Some(m) && m.added == 5
+}
+
+test "folders beyond the bound are left out, and what they held stays" {
+    let bar = [saved_folder(i, "n") for i in 0..MAX_BOOKMARK_DEPTH + 40]
+    bar.push(saved_page(bar.len(), "deep"))
+    bar.push(saved_page(0, "top"))
+    let b = Bookmarks.from_saved(SavedBookmarks { bar, other: [] }, 5)
+    check_sound(b)
+    assert b.count() == MAX_BOOKMARK_DEPTH + 1 && b.saved("https://deep.test/").is_some()
+    let many = [saved_folder(0, "") for _ in 0..MAX_BOOKMARKS + 5]
+    assert Bookmarks.from_saved(SavedBookmarks { bar: many, other: [saved_page(0, "a")] }, 5).count() == MAX_BOOKMARKS
+}
+
+test "whatever a title and an address hold, they take at most twice their room in the file" {
+    let odd = ""
+    for _ in 0..90 { odd.push("\"\\\t\u{7f}\u{2028}\u{fc}") }
+    let b = Bookmarks.new()
+    let _ = b.save("https://a.test/?$odd".replace("\t", "").replace("\u{7f}", "").replace("\u{2028}", ""), odd, into(BOOKMARKS_BAR), std.u64.MAX)
+    assert b.count() == 1
+    assert std.json.encode<SavedBookmarks>(b.to_saved()).len() <= 2 * b.text + 120
+}

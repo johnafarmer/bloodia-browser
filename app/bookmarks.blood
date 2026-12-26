@@ -1,0 +1,261 @@
+/// A profile's bookmarks: pages and folders, in the two places that are always there. The rules are those of Ardia 0.2.53,
+/// except that only web pages can be saved.
+///
+/// Every change goes through a function here, which refuses what would break a rule and then changes nothing.
+namespace app
+
+pub const MAX_BOOKMARKS: u64 = 50000
+/// A folder has fewer folders above it than this, the fixed one among them.
+pub const MAX_BOOKMARK_DEPTH: u64 = 64
+/// All titles and addresses together, in bytes. What is written down can be twice as long and still fits its file.
+pub const MAX_BOOKMARK_TEXT: u64 = 24 * 1024 * 1024
+
+/// Good for this run. A bookmark gets another one at the next start.
+@derive(Copy, Eq, Show)
+pub struct BookmarkId { pub n: u64 }
+
+/// What the bookmarks bar shows.
+pub const BOOKMARKS_BAR: BookmarkId = BookmarkId { n: 1 }
+/// All the rest.
+pub const OTHER_BOOKMARKS: BookmarkId = BookmarkId { n: 2 }
+
+@derive(Eq, Show)
+pub struct Bookmark {
+    pub id: BookmarkId
+    /// The folder it is in. A fixed place is in itself.
+    pub parent: BookmarkId
+    /// May be empty. Text to show, never to trust: pages choose their titles.
+    pub title: str
+    /// Empty for a folder.
+    pub address: str = ""
+    /// When it was made, in milliseconds.
+    pub added: u64 = 0
+    /// What a folder holds, in order.
+    pub inside: Vec<BookmarkId> = []
+}
+
+/// Where something goes. Beside a bookmark means in its folder.
+@derive(Copy, Eq, Show)
+pub enum BookmarkPlace {
+    /// At the end of the folder.
+    Into { folder: BookmarkId }
+    Before { id: BookmarkId }
+    After { id: BookmarkId }
+}
+
+pub struct Bookmarks {
+    /// The two fixed places, then all else in no order.
+    pub all: Vec<Bookmark>
+    /// Goes up with every change.
+    pub revision: u64
+    /// Where in `all` each one is.
+    spots: Map<u64, u64>
+    /// The bookmarks of each page, by `page_key`.
+    pages: Map<str, Vec<BookmarkId>>
+    /// How many bytes the titles and addresses have.
+    text: u64
+    next: u64
+    /// What was removed last, in the order it went.
+    removed: Vec<Cut>
+}
+
+pub fn Bookmarks.new() -> Bookmarks {
+    let b = Bookmarks { all: [], revision: 0, spots: Map.new(), pages: Map.new(), text: 0, next: 3, removed: [] }
+    b.keep(Bookmark { id: BOOKMARKS_BAR, parent: BOOKMARKS_BAR, title: "Bookmarks bar" })
+    b.keep(Bookmark { id: OTHER_BOOKMARKS, parent: OTHER_BOOKMARKS, title: "Other bookmarks" })
+    b
+}
+
+/// Removes them all, for good: `put_back` finds nothing.
+fn Bookmarks.clear(mut b: Bookmarks) {
+    let revision = b.revision + 1
+    b = Bookmarks.new()
+    b.revision = revision
+}
+
+pub fn Bookmark.is_folder(b: Bookmark) -> bool { b.address.is_empty() }
+
+fn Bookmark.size(b: Bookmark) -> u64 { b.title.len() + b.address.len() }
+
+fn BookmarkId.is_fixed(id: BookmarkId) -> bool { id == BOOKMARKS_BAR || id == OTHER_BOOKMARKS }
+
+/// The address to keep for what a page has or a person typed, or `None` when it cannot be saved: only web pages can, since a
+/// script, a file or data would run or open with a click.
+pub fn savable(typed: str) -> Option<str> {
+    let .Some(.Address { url }) = destination(typed) else { return .None }
+    let address = normal(url)
+    if is_web(address) && address.len() <= MAX_SAVED_ADDRESS { .Some(address) } else { .None }
+}
+
+fn bookmark_title(text: str) -> str { skin.one_line(clip(text, MAX_TITLE)) }
+
+pub fn Bookmarks.get(b: Bookmarks, id: BookmarkId) -> Option<view Bookmark> {
+    let .Some(i) = b.spots.get_view(id.n) else { return .None }
+    b.all.get_view(i)
+}
+
+pub fn Bookmarks.count(b: Bookmarks) -> u64 { b.all.len() - 2 }
+
+/// The bookmark with exactly this address, the one made first if there are more. Quick enough for every change of page.
+pub fn Bookmarks.saved(b: Bookmarks, address: str) -> Option<BookmarkId> {
+    let .Some(ids) = b.pages.get_view_str(page_key(address)) else { return .None }
+    let first: Option<BookmarkId> = .None
+    for i in 0..ids.len() {
+        let id = ids[i]
+        let .Some(m) = b.get(id) else { continue }
+        if m.address == address && id.n < (first ?? BookmarkId { n: std.u64.MAX }).n { first = .Some(id) }
+    }
+    first
+}
+
+/// The bookmarks and folders whose title or address holds every word of `text`, whatever the case, in the order of the tree. An
+/// empty text finds nothing.
+pub fn Bookmarks.search(b: Bookmarks, text: str, limit: u64) -> Vec<BookmarkId> {
+    let words = std.text.lower(text).split_whitespace()
+    let found: Vec<BookmarkId> = []
+    if words.is_empty() { return found }
+    // `holds` ignores the case of ASCII letters alone.
+    let ascii = text.skip_bytes(0, { c => c < 0x80 }) == text.len()
+    for place in [BOOKMARKS_BAR, OTHER_BOOKMARKS] {
+        for id in b.under(place) {
+            if found.len() >= limit { return found }
+            if id == place { continue }
+            let .Some(m) = b.get(id) else { continue }
+            let title = if ascii { m.title.clone() } else { std.text.lower(m.title) }
+            if words.find_index({ w => !holds(title, w) && !holds(m.address, w) }) == .None { found.push(id) }
+        }
+    }
+    found
+}
+
+/// The bookmark and all it holds, each folder before what is in it.
+fn Bookmarks.under(b: Bookmarks, top: BookmarkId) -> Vec<BookmarkId> {
+    let out: Vec<BookmarkId> = []
+    let waiting: Vec<BookmarkId> = [top]
+    while !waiting.is_empty() {
+        let id = waiting.pop() ?? top
+        let .Some(m) = b.get(id) else { continue }
+        out.push(id)
+        let i = m.inside.len()
+        while i > 0 {
+            i -= 1
+            waiting.push(m.inside[i])
+        }
+    }
+    out
+}
+
+/// How many folders are above it. 0 for a fixed place.
+fn Bookmarks.depth(b: Bookmarks, id: BookmarkId) -> u64 {
+    let (at, depth): (BookmarkId, u64) = (id, 0)
+    while !at.is_fixed() {
+        let .Some(m) = b.get(at) else { return depth }
+        at = m.parent
+        depth += 1
+    }
+    depth
+}
+
+/// The folder and the place in it, or `None` when there is no such place.
+fn Bookmarks.spot(b: Bookmarks, place: BookmarkPlace) -> Option<(BookmarkId, u64)> {
+    match place {
+        .Into { folder } => {
+            let .Some(f) = b.get(folder) else { return .None }
+            if f.is_folder() { .Some((folder, f.inside.len())) } else { .None }
+        }
+        .Before { id } => b.spot_of(id)
+        .After { id } => {
+            let (parent, at) = b.spot_of(id)?
+            .Some((parent, at + 1))
+        }
+    }
+}
+
+fn Bookmarks.spot_of(b: Bookmarks, id: BookmarkId) -> Option<(BookmarkId, u64)> {
+    if id.is_fixed() { return .None }
+    let .Some(m) = b.get(id) else { return .None }
+    let .Some(folder) = b.get(m.parent) else { return .None }
+    let at = folder.inside.find_index({ c => c == id })?
+    .Some((m.parent, at))
+}
+
+fn Bookmarks.has_room(b: Bookmarks, count: u64, text: u64) -> bool { b.count() + count <= MAX_BOOKMARKS && b.text + text <= MAX_BOOKMARK_TEXT }
+
+/// Saves a page. The same page may be saved twice; ask `saved` first where that is not wanted.
+pub fn Bookmarks.save(mut b: Bookmarks, address: str, title: str, place: BookmarkPlace, now: u64) -> Option<BookmarkId> {
+    let clean = savable(address)?
+    b.add(clean, title, place, now)
+}
+
+pub fn Bookmarks.make_folder(mut b: Bookmarks, title: str, place: BookmarkPlace, now: u64) -> Option<BookmarkId> {
+    let (parent, _) = b.spot(place)?
+    if b.depth(parent) + 1 >= MAX_BOOKMARK_DEPTH { return .None }
+    b.add("", title, place, now)
+}
+
+fn Bookmarks.add(mut b: Bookmarks, address: str, title: str, place: BookmarkPlace, now: u64) -> Option<BookmarkId> {
+    let (parent, at) = b.spot(place)?
+    let made = Bookmark { id: BookmarkId { n: b.next }, parent, title: bookmark_title(title), address: address.clone(), added: now }
+    if !b.has_room(1, made.size()) { return .None }
+    let id = made.id
+    b.next += 1
+    b.keep(move made)
+    b.attach(id, parent, at)
+    b.revision += 1
+    .Some(id)
+}
+
+/// Returns whether anything changed, like the ones below. The two fixed places keep their names.
+pub fn Bookmarks.rename(mut b: Bookmarks, id: BookmarkId, title: str) -> bool {
+    let .Some(m) = b.get(id) else { return false }
+    b.change(id, bookmark_title(title), m.address.clone())
+}
+
+/// Gives a page another address. A folder has none.
+pub fn Bookmarks.point(mut b: Bookmarks, id: BookmarkId, address: str) -> bool {
+    let .Some(m) = b.get(id) else { return false }
+    let .Some(clean) = savable(address) else { return false }
+    if m.is_folder() { return false }
+    b.change(id, m.title.clone(), clean)
+}
+
+priv fn Bookmarks.change(mut b: Bookmarks, id: BookmarkId, title: str, address: str) -> bool {
+    let .Some(i) = b.spots.get_cloned(id.n) else { return false }
+    let had = b.all[i].size()
+    if id.is_fixed() || (b.all[i].title == title && b.all[i].address == address) { return false }
+    if !b.has_room(0, title.len() + address.len() - std.num.min(had, title.len() + address.len())) { return false }
+    let m = b.drop(id) ?? return false
+    m.title = title.clone()
+    m.address = address.clone()
+    b.keep(move m)
+    b.revision += 1
+    true
+}
+
+/// Takes it into the records. No folder holds it yet.
+fn Bookmarks.keep(mut b: Bookmarks, move m: Bookmark) {
+    b.spots.insert(m.id.n, b.all.len())
+    if !m.is_folder() { b.pages.push_entry(page_key(m.address).to_owned(), m.id) }
+    b.text += m.size()
+    b.all.push(move m)
+}
+
+/// Takes it out of the records. Its folder still names it.
+fn Bookmarks.drop(mut b: Bookmarks, id: BookmarkId) -> Option<Bookmark> {
+    let i = b.spots.remove(id.n)?
+    let .Some(m) = (try b.all.swap_remove(i)).ok() else { return .None }
+    if i < b.all.len() { b.spots.insert(b.all[i].id.n, i) }
+    b.text -= m.size()
+    let key = page_key(m.address).to_owned()
+    if b.pages.remove(key) is .Some(ids) {
+        ids.retain { other => other != id }
+        if !ids.is_empty() { b.pages.insert(move key, move ids) }
+    }
+    .Some(move m)
+}
+
+fn Bookmarks.attach(mut b: Bookmarks, id: BookmarkId, parent: BookmarkId, at: u64) {
+    let (.Some(i), .Some(p)) = (b.spots.get_cloned(id.n), b.spots.get_cloned(parent.n)) else { return }
+    b.all[i].parent = parent
+    b.all[p].inside.insert(std.num.min(at, b.all[p].inside.len()), id) ?? ()
+}

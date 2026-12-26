@@ -352,20 +352,93 @@ asked of the system by then does nothing. Going to another app only hides a pass
 - **Never saved:** sites the person said never for, in rows 42 high. The bin has Bloodia offer there again. They show without
   unlocking only while nothing is saved.
 
+## Extensions
+
+**The buttons** the person has pinned stand in the address line, before site controls: 26 by 26 without a gap, each with a 16 px icon.
+There is room for `max(1, floor((sidebar - 192) / 26))`: one at 200, three at 280, eight at 400. Bloodia's own pages have none.
+
+- A button is filled with the pressed color while its popup, side panel or menu is open. One that has no use for the page has a gray icon
+  at 50%, and a press opens its menu. Without a picture it has the puzzle sign.
+- **A badge** is 11 high and at least 11 wide, 10 px bold in the window color on the text color, with 1 of the ground around it. It stands
+  out 1 to the right of the button and 4 below. It never takes the color its extension asks for: many use red. It has four signs at
+  most: 1,234 is "1k".
+- Dragging a button changes the order of the pins. The others move aside at once.
+- uBlock Origin has its button from the start, and stays out only when a person has taken it out.
+- A right click opens a framed menu, 236 wide, 4 below the badge: Options, "Take out of the sidebar", "NAME in settings", Remove. The
+  last leads to the extension's page in the settings, which asks first. What comes with Bloodia has no Remove.
+
+**The puzzle button** stands in the profile row, 32 before downloads. A solid amber diamond says that an extension waits for the person
+to decide. It opens **the list**, a framed panel 400 wide, 40 below the top of the profile row.
+
+- A head of 48 with "Extensions" at 18 px, then the diamond trim, 20 in from each side.
+- Rows are 44 high: a 20 px icon, the name at 15 px in bright text, the badge's words at 14 px in secondary text, then a pin and a gear, 30
+  px each. What comes with Bloodia is first, then the pins in their order, then the others by name.
+- The pin is filled and bright when the button is in the sidebar. The gear leads to the extension's page in the settings.
+- One that is off has "Off" below its name, a gray icon at 50% and no pin. One whose new version wants more says so in amber and has
+  "Decide" in the pin's place, which turns it on: the question comes before that.
+- A press on a row is one on its button. The list stays until that opens a popup or a side panel, which then takes its place. With nothing to
+  press, the row leads to the extension's page. A right click opens the button's menu.
+- The foot has "Find more in the Chrome Web Store", in a new tab, and "All extension settings", 32 high each.
+- Up and Down walk the rows. Enter counts only when pressed anew. A list too tall for the window scrolls between its head and foot.
+
 ## Extension popups
 
 A press on an extension's button hangs a framed panel from the address line, like site controls. The page in it is the
 extension's own and lies over the window, so the panel leaves it exactly its room and puts no color over it.
 
 - The panel is the page's width and 16, at least 284. The head is 39 high: the button's icon, 16, or else a puzzle piece, the
-  extension's name, 15, and a gear at the right that opens the settings.
+  extension's name, 15, and a gear at the right that opens its page in the settings.
 - The page is 25 by 25 to 800 by 600, as it asks, in the middle. Around it 7 to 15 stay free, as much below as beside. A
   see-through page shows white in light windows and the panel's color in dark ones.
 - The panel comes with the page's first size, or after 200 ms without one, and follows each new size at once, without motion.
-- A page larger than the room scrolls by itself. In a window too small for any of it the panel closes, and a line says so.
+- A page that wants more height than there is below the address line has the panel move up as far as it needs, over the sidebar's
+  head: to 15 from the window's top, and to 4 below the window's buttons on macOS and where it would reach them on Linux. A row that
+  its top would cut through is covered whole.
+- A page still larger than the room scrolls by itself. The engine on macOS can not have it do so, and there it is cut off. In a window too small for any of it the panel closes, and a line says so.
 - Escape, a press outside, another tab, another panel, a second press on the button and the page itself close it. A hidden
   sidebar slides out for as long as it is open.
+- A press on another extension's button closes it and opens that one's, in one press. From an extension's menu it is the same.
 - On Linux the page gets the keys after a press in it, on macOS at once.
+
+### The question about an extension
+
+A framed panel, 420 wide, that hangs from the puzzle button. An extension belongs to the profile and reaches every page, so its question
+does not look like a page's strip, and it crosses the sidebar's edge, where no page can paint. A hidden sidebar comes out for it.
+
+- **Head:** the icon at 36, "Add NAME?" at 21 px, and "From the Chrome Web Store" when that is so. A long name is cut, our words never.
+- **Every website** comes first, in a box with a frame line on the pressed color and an amber triangle: "Read and change everything on every
+  website", "That includes what you type, passwords too."
+- **The rest** follows "It may" in rows with a 16 px sign, at 15.5 px, 9 apart, in plain words. A sentence of the engine's without plain
+  words stands as the engine wrote it. None is left out or cut. With more than six the panel scrolls, and the next one is cut in half to
+  say so. Nothing asked for: "It asks for nothing special."
+- **Cancel and Add** look the same. The keyboard starts on Cancel. Escape, a press outside, another tab and another panel are Cancel.
+- Nothing counts in the first half second, nor a press that began in it. The wait starts again when the window comes back.
+- **A new version that wants more:** "NAME wants more", then "Version 3.0 is off until you decide. This is everything it may do." The
+  engine does not say what is new, so the panel does not either. "Keep it off" and "Allow and turn on"; "Remove" at the left, bare, leads to
+  the extension's page in the settings.
+- **An extension that asks for more in use:** "NAME wants more", "It would like to", "Don't allow" and "Allow".
+- After Add, "Adding NAME" stands in place of the buttons until the extension is there. After 30 seconds: "NAME was not added", "It took too
+  long. Try again on its store page.", "Close".
+- A window too small for the question is a no, and a line at the foot says so.
+
+## Side panel
+
+A press on the button of an extension with a side panel opens it at the window's right, by the rules of split view: the page gets
+a header of 40, then a gap of 7 with the handle, then the panel, up to the window's edge.
+
+- 360 wide at first, 320 to 600, dragged at the gap. A double click there makes it 360 again. The width is kept.
+- Its header has the extension's icon, 16, its name, 14.5, a gear that opens its page in the settings, and an X. There is no split button. With
+  the person in the panel its header has the crimson line and the lighter color, and no page's has.
+- The page keeps at least 220, and two pages 447. The panel gives way first. In a window too narrow for that it does not
+  open, and a line says so. One that is open waits out of sight until there is room.
+- A pair has one panel, right of both halves, never between them.
+- It belongs to its tab. With another tab it is out of sight, and comes back as it was.
+- Its button, the X and the end of its tab close it. Escape and a press outside do not.
+- Until its page is there, its place has the page's color.
+- Menus, the command bar and other panels of Bloodia's go over it, as over a page.
+- **On Linux** the engine draws a panel of its own, white and inside the page, when an extension opens one by its own code. Two are
+  never open: Bloodia's goes then, and does not open while the engine's is there. A line says so.
+- In a dark window nothing bright shows while it opens: its place keeps the page's color until the extension's page is drawn.
 
 ## Split view, settings and Linux
 
@@ -400,6 +473,22 @@ extension's own and lies over the window, so the panel leaves it exactly its roo
   name in site controls can only be taken back. A site without a safe connection says "(not
   secure)" behind its host. A word the engine never used before reads "Not known". In a box narrower than 380 "Take back
   all" has a line of its own, so that the host always has room. Without any: "No sites yet", and "Most answers you give a site are listed here.". On Linux and macOS alike.
+- **Extensions in settings**, unseen until all of extensions works: which profile it is for, when there are several, with a choice
+  130 wide whose menu is 232 wide and hangs 5 below it; then "Built in", which is uBlock Origin; then "Added by you", by name, with
+  the way to the Chrome Web Store at the title's right. Rows of 66: the extension's icon at 24 with corners of 2, its name at 16, a
+  note at 14, its switch, and an arrow of 15: the switch switches, and the rest of the row opens the extension's page. The note says which pages it may read, never less than is true. One that is off has its name in
+  secondary text and its icon in gray at half strength. "Off. The new version wants more" is amber, with the button "Decide"
+  in place of the switch, and shows only when it is certain. What a rule on the computer holds has no switch. An extension
+  without an icon has the puzzle sign on the pressed color, and uBlock Origin the shield. In a box narrower than 380 the notes take
+  the lines they need, and the buttons have lines of their own. Without any: "Nothing added yet", with the way to the store in the box.
+- **One extension's page:** "Extensions" at 16 in secondary text with an arrow leads back, 28 below it the extension's icon at 32 and its
+  name at 34. Then a box for on or off with its own short description on two lines at most, and under titles: what it may do, in rows of
+  46 with an icon, a longer sentence on as many lines as it needs; the sites it may read and change, as three rows of 46 with a check;
+  where it shows; and more. A part with nothing to say is not there. "Chosen sites" opens beside a bracket like a tab group's: a
+  line of 36 for each site with an X, and a field with a frame line at its foot. Why a site was not added stands under the field in
+  amber. A site is named as exactly what is allowed: `a.test`, `https://a.test`, or "a.test and every site under it". Removing asks in its
+  row, with Keep and Remove looking the same and the keyboard on Keep. uBlock Origin has no choice of sites and no Remove, and a
+  line says why. Tab passes the list of what it may do, which can be higher than the window.
 - **Controls in settings:** rows 66 high in one box like the choices, name and note at the left, the control at the right.
   An amount has a slider like the blood's, with a mark only where the pointer catches. A button has an edge line and
   14.5 px text. A folder has the button "Change…", and its path is the note.
@@ -497,8 +586,6 @@ For people who ask for less motion, every change is instant, all blood stands st
 ## Not drawn yet
 
 - Private windows. Settings lists a section once it works.
-- Extensions, whose places are chosen: up to three buttons the person picks stand in the address line, before site controls, and
-  the rest are in a list behind a puzzle button in the profile row, before downloads.
 
 ## Files
 

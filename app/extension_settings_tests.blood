@@ -1,0 +1,248 @@
+/// The extensions on the settings page. What it shows is what the engine said, and a press goes to the extension and the profile
+/// the person saw.
+namespace app
+
+priv const MOTH: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+priv const LAMP: str = "ccccccccccccccccdddddddddddddddd"
+priv const FEATHER_ID: str = "eeeeeeeeeeeeeeeeffffffffffffffff"
+
+fn named_extension(id: str, name: str) -> Extension { Extension { name: name.clone(), ..plain_extension(id) } }
+
+/// The settings page at Extensions, with two profiles if `two`, before the engine has said anything.
+priv fn at_extensions(two: bool = false) -> Desk {
+    let d = linux_desk(1)
+    d.browser.ext.shown = true
+    if two { let _ = d.browser.model.make_profile("Work", SEVENTH.n) }
+    let _ = d.event(.WindowFocused { window: d.at })
+    let _ = d.press(.Char { ch: ',' }, COMMAND)
+    let _ = d.browser.act_on(.PickSection { section: .Extensions })
+    d.draw()
+    d
+}
+
+fn Desk.has(mut d: Desk, items: Vec<Extension>, waiting: u64 = 0, profile: ProfileId = DEFAULT_PROFILE) {
+    d.browser.has_extensions(profile, items, waiting)
+    d.draw()
+}
+
+priv fn three() -> Vec<Extension> { [named_extension(MOTH, "word moth"), Extension { on: false, ..named_extension(LAMP, "Lantern") }, Extension { sites: .OnPress, ..named_extension(FEATHER_ID, "Quill") }] }
+
+/// Every row of the page as `name: note`, with `!` for one that warns and what stands at its end when that is no switch.
+priv fn Desk.rows(d: Desk) -> Vec<str> {
+    let out: Vec<str> = []
+    if d.page() is .Some(v) { for g in v.groups { if g.body is .Extensions { of, .. } { for r in of { out.push("${r.name}: ${r.note}${if r.warns { "!" } else { "" }}${match r.end { .Switch => "", .Decide => " Decide", .None => " None" }}") } } } }
+    out
+}
+
+priv fn Desk.titles(d: Desk) -> Vec<str> { if d.page() is .Some(v) { [g.title.clone() for g in v.groups] } else { [] } }
+
+priv fn Desk.blank_list(d: Desk) -> skin.NoExtensions {
+    if d.page() is .Some(v) { for g in v.groups { if g.body is .Extensions { key, blank, .. } { if key == "added" { return blank } } } }
+    .Unreadable
+}
+
+test "while extensions are unseen the section is as it was, and the engine is asked for nothing" {
+    let d = linux_desk(1)
+    let _ = d.press(.Char { ch: ',' }, COMMAND)
+    d.browser.ext.shelves.clear()
+    assert d.browser.act_on(.PickSection { section: .Extensions }) == ""
+    let .Some(v) = d.page() else { assert false; return }
+    assert v.groups.len() == 1 && v.groups[0].body is .Options { of } && of.len() == 1 && of[0].id == "ublock"
+    assert d.browser.missing_faces(d.at).is_empty()
+    let _ = d.browser.act(d.at, .Did { act: .TurnExtension { of: 0, id: BUILT_IN_ID, on: false } })
+    assert !brief(d.browser.take_ops()).contains("keep") && d.browser.count() == 2
+}
+
+test "each row says what the extension may read, the built-in one stands once and first, and the others by name" {
+    let d = at_extensions()
+    let base = plain_extension(MOTH)
+    for (e, note) in [
+        (Extension { sites: .All, ..base.clone() }, "On every site it asks for"), (Extension { sites: .Nowhere, ..base.clone() }, "Does not read pages")
+        (Extension { sites: .OnPress, ..base.clone() }, "Only when you click it"), (Extension { sites: .Chosen, chosen: ["https://a.test/*"], ..base.clone() }, "On 1 site")
+        (Extension { sites: .Chosen, chosen: ["https://a.test/*", "*://*.b.test/*"], ..base.clone() }, "On 2 sites")
+        // Never less than it may do.
+        (Extension { sites: .Chosen, chosen: ["https://a.test/*", "https://*/*"], ..base.clone() }, "On every website"), (Extension { sites: .Chosen, chosen: ["<all_urls>"], ..base.clone() }, "On every website")
+        (Extension { on: false, ..base.clone() }, "Off"), (Extension { may_change: false, on: false, ..base.clone() }, "Blocked by a rule on this computer! None")
+        (Extension { may_change: false, ..base.clone() }, "Set by a rule on this computer None")
+    ] {
+        d.has([plain_extension(BUILT_IN_ID), e.clone()])
+        assert d.rows() == ["uBlock Origin: Blocks ads and trackers, on every site", "It: $note"]
+    }
+    d.has(three())
+    assert [r.split(":")[0].clone() for r in d.rows()] == ["uBlock Origin", "Lantern", "Quill", "word moth"]
+    assert d.titles() == ["Built in", "Added by you"]
+}
+
+test "nothing is said to be missing before the engine has answered, and one that did not is asked again on the next look" {
+    let d = linux_desk(1)
+    d.browser.ext.shown = true
+    d.browser.ext.shelves.clear()
+    let _ = d.press(.Char { ch: ',' }, COMMAND)
+    assert d.browser.act_on(.PickSection { section: .Extensions }) == "list-downloads, list-extensions 0" && d.blank_list() == .Waiting
+    assert d.event(.Tick) == ""
+    let _ = d.event(extensions_listed(DEFAULT_PROFILE, d.browser.ext.shelves[0].asked, "{\"error\":\"no\"}"))
+    assert d.blank_list() == .Unreadable
+    let _ = d.browser.act_on(.PickSection { section: .General })
+    assert d.browser.act_on(.PickSection { section: .Extensions }) == "list-extensions 0" && d.blank_list() == .Unreadable
+    d.has([])
+    assert d.blank_list() == .None && d.rows().len() == 1
+    // Each look asks anew.
+    let _ = d.browser.act_on(.PickSection { section: .General })
+    assert d.browser.act_on(.PickSection { section: .Extensions }) == "list-extensions 0"
+}
+
+test "a switch turns off the extension it stands beside, by pointer and by key, and shows it at once" {
+    let d = at_extensions()
+    d.has(three())
+    let .Some(v) = d.page() else { assert false; return }
+    let .Some(row) = d.browser.settings_shape(0).spot(v, FEATHER_ID) else { assert false; return }
+    let (x, y) = d.spot(ui.Rect.new(row.right() - 87.0, row.y, 44.0, 60.0))
+    assert d.click(x, y) == "set_enabled 0 {enabled:false}, keep extension-off=person"
+    assert d.rows()[2] == "Quill: Off"
+    let after = three()
+    after[2].on = false
+    d.has(after)
+    assert d.rows()[2] == "Quill: Off"
+    for _stop in 0..30 { if v.control(LAMP) == .Some(d.scene.focused()) { break }; let _ = d.press(.Tab, NONE) }
+    // The row opens the page, and its switch comes next.
+    let _ = d.press(.Tab, NONE)
+    assert d.press(.Space, NONE).starts_with("set_enabled 0 {enabled:true}")
+}
+
+test "one that wants more has a button in place of its switch, which only has the engine ask" {
+    let d = at_extensions()
+    d.has(three(), 1)
+    assert d.rows()[1] == "Lantern: Off. The new version wants more! Decide"
+    assert d.browser.act_on(.TurnExtension { of: 0, id: LAMP, on: true }) == "set_enabled 0 {enabled:true}"
+    // Not certain any more: another one is off, and the engine still counts one.
+    let after = three()
+    after[0].on = false
+    after[2].on = false
+    d.has(after, 1)
+    assert d.rows()[1] == "Lantern: Off"
+}
+
+test "uBlock Origin's switch is its setting, whatever the engine lists, and nothing here removes it" {
+    let d = at_extensions()
+    d.has([plain_extension(BUILT_IN_ID)])
+    assert d.browser.act_on(.TurnExtension { of: 0, id: BUILT_IN_ID, on: false }).contains("ublock=off")
+    assert d.rows()[0] == "uBlock Origin: Off. Ads and trackers load"
+    d.has([Extension { on: true, ..plain_extension(BUILT_IN_ID) }])
+    assert d.rows()[0] == "uBlock Origin: Off. Ads and trackers load"
+    assert d.browser.act_on(.TurnExtension { of: 0, id: BUILT_IN_ID, on: true }).contains("ublock=on")
+}
+
+test "with several profiles the page can show the extensions of another one, and a press changes that one alone" {
+    let d = at_extensions(true)
+    d.has(three())
+    assert d.titles() == ["Profile", "Built in", "Added by you"]
+    let _ = d.browser.act_on(.PressSetting { id: EXTENSIONS_OF })
+    assert [if i is .Entry { label, checked, .. } { "$label $checked" } else { "" } for i in d.browser.menu().items] == ["Personal true", "Work false"]
+    // It may have had no page yet, and so the engine opens it first.
+    assert d.browser.act_on(.PickMenu { id: 1 }) == "list-downloads, list-extensions 7, focus-window"
+    assert d.blank_list() == .Waiting && d.rows().len() == 1
+    d.has([named_extension(MOTH, "At work")], 0, SEVENTH)
+    assert d.rows()[1] == "At work: On every site it asks for"
+    assert d.browser.act_on(.TurnExtension { of: 7, id: MOTH, on: false }).starts_with("set_enabled 7 ")
+    assert d.browser.act_on(.TurnExtension { of: 7, id: LAMP, on: true }) == ""
+    assert d.browser.act_on(.TurnExtension { of: 7, id: BUILT_IN_ID, on: false }).contains("ublock=off")
+    assert d.browser.settings.on(UBLOCK_ON, DEFAULT_PROFILE) && !d.browser.settings.on(UBLOCK_ON, SEVENTH)
+    // The keyboard is back on the choice.
+    d.draw()
+    if d.page() is .Some(v) { assert v.control(EXTENSIONS_OF) == .Some(d.scene.focused()) }
+    // The next look starts with the window's own again.
+    let _ = d.browser.act_on(.PickSection { section: .Extensions })
+    assert d.rows().len() == 4
+}
+
+test "the way to the store opens it in the profile the person was looking at" {
+    let d = at_extensions(true)
+    d.has([])
+    let _ = d.browser.act_on(.FindExtensionsFor { of: 0 })
+    assert d.browser.model.selected(d.at) is .Some(t) && d.browser.model.tab(t) is .Some(x) && x.address() == STORE
+    let e = at_extensions(true)
+    let _ = e.browser.act_on(.PressSetting { id: EXTENSIONS_OF })
+    let _ = e.browser.act_on(.PickMenu { id: 1 })
+    let _ = e.browser.act_on(.FindExtensionsFor { of: 7 })
+    assert e.browser.profile_in(e.at) == .Some(SEVENTH)
+    assert e.browser.model.selected(e.at) is .Some(t) && e.browser.model.tab(t) is .Some(x) && x.address() == STORE
+}
+
+test "typing finds an extension by its name, as it comes and goes, and its switch works there" {
+    let d = at_extensions(true)
+    d.has(three())
+    let _ = d.browser.act_on(.PressSetting { id: EXTENSIONS_OF })
+    let _ = d.browser.act_on(.PickMenu { id: 1 })
+    let _ = d.press(.Char { ch: 'f' }, COMMAND)
+    d.kind("mot")
+    assert d.rows() == ["word moth: On every site it asks for"]
+    let .Some(v) = d.page() else { assert false; return }
+    assert v.search.results is .Some(r) && r.title == "Found 1 extension" && r.sections.len() == 1
+    // It is the window's own, like every setting that is found.
+    assert d.browser.act_on(.TurnExtension { of: 0, id: MOTH, on: false }).starts_with("set_enabled 0 ")
+    d.has([])
+    assert d.rows().is_empty() && d.page() is .Some(p) && p.search.results is .Some(r) && r.title == "No match"
+    d.has([named_extension(LAMP, "Motor")])
+    assert d.rows() == ["Motor: On every site it asks for"]
+    let _ = d.browser.act_on(.OpenFound { section: .Extensions })
+    d.draw()
+    assert d.rows().len() == 2 && d.page() is .Some(p) && p.control(LAMP) == .Some(d.scene.focused())
+    let _ = d.press(.Char { ch: 'f' }, COMMAND)
+    d.kind("ublock")
+    assert d.rows() == ["uBlock Origin: Blocks ads and trackers, on every site"]
+}
+
+test "the window is given the pictures of the rows in sight, gray for one that is off, and each once" {
+    let d = at_extensions()
+    let some = [Extension { icon: [i.to_u8()], on: i != 1, ..named_extension("${"abcdefghijklmnop"[i % 16..i % 16 + 1]}${"abcdefghijklmnop"[i / 16..i / 16 + 1]}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Name ${100 + i}") } for i in 0..50]
+    d.has(some)
+    let first = d.browser.missing_faces(d.at)
+    assert first.len() > 3 && first.len() < 15 && first[0].1 == [0u8] && !first[0].0.gray && first[1].1 == [1u8] && first[1].0.gray && first[0].0.px == 64
+    let .Some(slot) = ui.ExternalSlot.new(3) else { assert false; return }
+    for x in first { d.browser.set_face(d.at, x.0, ui.ImageId.external(slot)) }
+    assert d.browser.missing_faces(d.at).is_empty()
+    if d.page() is .Some(v) { for g in v.groups { if g.body is .Extensions { key, of, .. } { if key == "added" { assert of[0].icon == ui.ImageId.external(slot) && of[49].icon.is_none() } } } }
+    let _ = d.press(.End, NONE)
+    let last = d.browser.missing_faces(d.at)
+    assert !last.is_empty() && last[last.len() - 1].1 == [49u8]
+}
+
+test "in a small window every switch is reached by keyboard, in sight" {
+    let d = at_extensions(true)
+    d.has(three(), 1)
+    let _ = d.event(.WindowResized { window: d.at, width: 560.0, height: 460.0 })
+    d.scene = ui.Scene.open<skin.Act>(2048, 560.0, 460.0)
+    d.draw()
+    for id in [EXTENSIONS_OF, BUILT_IN_ID, LAMP, FEATHER_ID, MOTH] {
+        let .Some(v) = d.page() else { assert false; return }
+        for _stop in 0..40 { if v.control(id) == .Some(d.scene.focused()) { break }; let _ = d.press(.Tab, NONE) }
+        assert v.control(id) == .Some(d.scene.focused())
+        let .Some(at) = d.browser.settings_shape(0).spot(v, id) else { assert false; return }
+        assert at.y >= d.scrolled() && at.bottom() - d.scrolled() <= d.browser.settings_shape(0).area.h
+    }
+}
+
+test "a press that began on one profile's row does nothing once the page shows another's" {
+    let d = at_extensions(true)
+    d.has(three())
+    for act in [skin.Act.TurnExtension { of: 7, id: MOTH, on: false }, .TurnExtension { of: 7, id: BUILT_IN_ID, on: false }, .FindExtensionsFor { of: 7 }] { assert d.browser.act_on(act) == "" }
+    for id in [MOTH, BUILT_IN_ID] {
+        d.browser.screens[0].chrome.extension_settings.of = .Some(DEFAULT_PROFILE)
+        d.browser.need_extensions(SEVENTH)
+        d.has(three(), 0, SEVENTH)
+        let (.Some(v), at) = (d.page(), d.browser.settings_shape(0)) else { assert false; return }
+        let .Some(row) = at.spot(v, id) else { assert false; return }
+        let (x, y) = (at.area.x + row.right() - skin.ARROW_ROOM - 38.0, at.area.y + row.y + row.h / 2.0 - v.scroll)
+        // The same press does turn it off while the page stays.
+        assert d.click(x, y).contains(if id == MOTH { "set_enabled 0" } else { "ublock=off" })
+        d.browser.change(UBLOCK_ON.plain(), "on", DEFAULT_PROFILE)
+        d.has(three())
+        let _ = d.input(.Down { x, y })
+        d.browser.screens[0].chrome.extension_settings.of = .Some(SEVENTH)
+        d.draw()
+        let after = d.browser.settings_shape(0)
+        assert d.page() is .Some(w) && after.spot(w, id) == .Some(row)
+        let done = d.input(.Up { x, y })
+        assert !done.contains("set_enabled") && !done.contains("ublock") && d.browser.settings.on(UBLOCK_ON, SEVENTH)
+    }
+}

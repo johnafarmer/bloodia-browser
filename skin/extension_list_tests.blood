@@ -1,0 +1,76 @@
+namespace skin
+
+priv fn listed_rows() -> Vec<ExtensionRow> {
+    [
+        ExtensionRow { id: "a", name: "One", badge: "12", pinned: .Some(true) }, ExtensionRow { id: "b", name: "Two", pinned: .Some(false) }
+        ExtensionRow { id: "c", name: "Three", state: .Waits, pinned: .Some(false) }, ExtensionRow { id: "d", name: "Four", state: .Off, pinned: .Some(false) }
+    ]
+}
+
+test "the list of extensions is as tall as its rows, and scrolls when the window is not" {
+    let l = ExtensionsView { rows: listed_rows() }
+    let at = extensions_box(.Mac, 1440.0, 960.0, 280.0, l)
+    assert at == ui.Rect.new(12.0, 92.0, 400.0, 2.0 + 48.0 + TRIM_H + 12.0 + 4.0 * 44.0 + 79.0)
+    assert extensions_box(.Linux, 1440.0, 960.0, 280.0, l).y == 120.0
+    assert extensions_scroll_room(.Mac, 1440.0, 960.0, 280.0, l) == 0.0
+    let room = extensions_scroll_room(.Mac, 700.0, 330.0, 280.0, l)
+    assert room == at.h - (330.0 - 92.0 - 15.0)
+    assert scroll_to_extension(.Mac, 700.0, 330.0, 280.0, l, 0) == 0.0 && scroll_to_extension(.Mac, 700.0, 330.0, 280.0, l, 3) == room
+}
+
+test "each part of a row does its own thing, and a press outside closes the list" {
+    let d = desk(.Mac, .Page)
+    d.win.extensions = .Some(ExtensionsView { rows: listed_rows() })
+    let w = open(d)
+    let at = extensions_box(.Mac, 1000.0, 700.0, 280.0, ExtensionsView { rows: listed_rows() })
+    let y = at.y + 1.0 + 48.0 + TRIM_H + 6.0 + 22.0
+    for i in 0..4 {
+        let mid = y + i.to_f32() * 44.0
+        click(mut w, mut d, 80.0, mid)
+        click(mut w, mut d, at.right() - 59.0, mid)
+        click(mut w, mut d, at.right() - 29.0, mid)
+    }
+    assert d.did == [
+        Act.PickExtension { id: "a" }, Act.PinExtension { id: "a", on: false }, Act.OpenExtension { id: "a" }
+        Act.PickExtension { id: "b" }, Act.PinExtension { id: "b", on: true }, Act.OpenExtension { id: "b" }
+        Act.PickExtension { id: "c" }, Act.DecideExtension { id: "c" }, Act.OpenExtension { id: "c" }
+        // One that is off has no pin, so there the press is on the row.
+        Act.PickExtension { id: "d" }, Act.PickExtension { id: "d" }, Act.OpenExtension { id: "d" }
+    ]
+    d.did.clear()
+    click(mut w, mut d, 100.0, at.bottom() - 57.0)
+    click(mut w, mut d, 100.0, at.bottom() - 25.0)
+    click(mut w, mut d, 700.0, 600.0)
+    w.input_with(mut d, .Key { key: .Escape }, paint_desk, on_desk)
+    assert d.did == [Act.FindExtensions, Act.OpenAllExtensions, Act.CloseExtensions, Act.CloseExtensions]
+    assert covers(d.win, 1000.0, 700.0) == [at]
+}
+
+test "a row can be given the keyboard, and Enter picks it" {
+    let d = desk(.Mac, .Page)
+    d.win.extensions = .Some(ExtensionsView { rows: listed_rows(), active: .Some(1) })
+    let w = open(d)
+    w.input_with(mut d, .Focus { id: extension_row("b") }, paint_desk, on_desk)
+    step(mut w, d)
+    w.input_with(mut d, .Key { key: .Enter }, paint_desk, on_desk)
+    assert d.did == [Act.PickExtension { id: "b" }]
+}
+
+test "the wheel scrolls the list over every part of a row" {
+    let d = desk(.Mac, .Page)
+    let rows: Vec<ExtensionRow> = []
+    for n in 0..6 { for r in listed_rows() { rows.push(ExtensionRow { id: "$n${r.id}", ..r.clone() }) } }
+    let l = ExtensionsView { rows }
+    d.win.extensions = .Some(l.clone())
+    let w = open(d)
+    let at = extensions_box(.Mac, 1000.0, 700.0, 280.0, l)
+    assert extensions_scroll_room(.Mac, 1000.0, 700.0, 280.0, l) > 0.0
+    for i in 0..4 {
+        // The name, the pin or "Decide", the gear, and the air at the side.
+        for x in [at.x + 80.0, at.right() - 59.0, at.right() - 29.0, at.x + 4.0] {
+            d.did.clear()
+            w.input_with(mut d, .Wheel { x, y: at.y + 1.0 + 48.0 + TRIM_H + 6.0 + 22.0 + i.to_f32() * 44.0, dy: 30.0 }, paint_desk, on_desk)
+            assert "$i $x ${d.did == [Act.ScrollExtensions { by: 30.0 }]}" == "$i $x true"
+        }
+    }
+}

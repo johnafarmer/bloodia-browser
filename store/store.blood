@@ -1,8 +1,8 @@
 /// When to save what. Changes gather for a moment and are then written once, so nothing is written per keystroke.
 ///
 /// A kill or a power cut loses at most the changes of the last `SESSION_DELAY_MS` to windows, tabs, groups, pins and
-/// profiles, and of the last `HISTORY_DELAY_MS` to history, plus the time one write takes. A quit that calls `save_all`
-/// loses nothing.
+/// profiles, of the last `BOOKMARKS_DELAY_MS` to bookmarks, and of the last `HISTORY_DELAY_MS` to history, plus the time one
+/// write takes. A quit that calls `save_all` loses nothing.
 namespace store
 
 pub const SESSION_DELAY_MS: u64 = 2000
@@ -50,7 +50,7 @@ pub fn restore(root: str, now: u64) -> Restored needs { std.sys.Fs } fails { std
     let refused: Vec<str> = []
     let session = s.slot(.None)
     let loaded = session.load<app.SavedSession>({ body => decode_session(body) })
-    note(session.path, loaded.damaged, loaded.writable, mut damaged, mut refused)
+    note(session.path, loaded, mut damaged, mut refused)
     let model = if loaded.value is .Some(saved) { app.Model.from_saved(saved, now) } else { app.Model.new() }
     let known: Option<u64> = if loaded.value.is_some() { .Some(model.revision) } else { .None }
     s.kept.push(Kept { profile: .None, slot: move session, writable: loaded.writable, saved: known })
@@ -58,16 +58,17 @@ pub fn restore(root: str, now: u64) -> Restored needs { std.sys.Fs } fails { std
     for id in profiles {
         let slot = s.slot(.Some(id))
         let history = slot.load<SavedHistory>({ body => decode_history(body) })
-        note(slot.path, history.damaged, history.writable, mut damaged, mut refused)
+        note(slot.path, history, mut damaged, mut refused)
         if history.value is .Some(saved) { model.restore_history(id, saved.pages.clone(), now) }
         s.kept.push(Kept { profile: .Some(id), slot: move slot, writable: history.writable, saved: .Some(0) })
+        s.restore_bookmarks(mut model, id, now, mut damaged, mut refused)
     }
     Restored { store: move s, model: move model, damaged, refused }
 }
 
-priv fn note(path: str, is_damaged: bool, writable: bool, mut damaged: Vec<str>, mut refused: Vec<str>) {
-    if is_damaged { damaged.push(path.clone()) }
-    if !writable { refused.push(path.clone()) }
+fn note<T>(path: str, loaded: Loaded<T>, mut damaged: Vec<str>, mut refused: Vec<str>) {
+    if loaded.damaged { damaged.push(path.clone()) }
+    if !loaded.writable { refused.push(path.clone()) }
 }
 
 priv fn decode_session(body: str) -> Option<app.SavedSession> {
@@ -83,7 +84,7 @@ fn Store.slot(s: Store, profile: Option<app.ProfileId>) -> Slot {
 }
 
 /// A state ready to be written. It holds all it needs, so it can run on another thread, one at a time and in order.
-pub struct Write { slot: Slot, body: str, profile: Option<app.ProfileId> }
+pub struct Write { slot: Slot, body: str }
 
 pub fn Write.run(w: Write) needs { std.sys.Fs } fails { std.sys.IoError } { w.slot.save(w.body)? }
 
@@ -92,9 +93,9 @@ pub fn Store.take_due(mut s: Store, m: app.Model, now: u64) -> Vec<Write> {
     s.add_profiles(m)
     let out: Vec<Write> = []
     for k in mut s.kept {
-        let .Some(revision) = revision_of(m, k.profile) else { continue }
+        let .Some(revision) = k.revision_in(m) else { continue }
         if !k.writable || k.saved == .Some(revision) { continue }
-        let latest = now + if k.profile == .None { SESSION_DELAY_MS } else { HISTORY_DELAY_MS }
+        let latest = now + if k.profile == .None { SESSION_DELAY_MS } else if k.is_bookmarks() { BOOKMARKS_DELAY_MS } else { HISTORY_DELAY_MS }
         // The clock may have been set back since.
         let due = std.num.min(k.due ?? latest, latest)
         k.due = .Some(due)
@@ -108,7 +109,7 @@ pub fn Store.take_all(mut s: Store, m: app.Model) -> Vec<Write> {
     s.add_profiles(m)
     let out: Vec<Write> = []
     for k in mut s.kept {
-        let .Some(revision) = revision_of(m, k.profile) else { continue }
+        let .Some(revision) = k.revision_in(m) else { continue }
         if k.writable && k.saved != .Some(revision) { out.push(k.take(m, revision)) }
     }
     out
@@ -127,7 +128,7 @@ pub fn Store.next_due(s: Store) -> Option<u64> {
 
 /// The write did not work. Its state is due again after the usual delay.
 pub fn Store.failed(mut s: Store, write: Write) {
-    for k in mut s.kept { if k.profile == write.profile { k.saved = .None } }
+    for k in mut s.kept { if k.slot.path == write.slot.path { k.saved = .None } }
 }
 
 /// Writes everything unsaved now. A file that fails does not stop the others. Returns whether all of it worked.
@@ -142,22 +143,41 @@ pub fn Store.save_all(mut s: Store, m: app.Model) -> bool needs { std.sys.Fs } {
     all
 }
 
+/// Writes what `what` names of `profile` down now and leaves no earlier copy of it, for what the person has cleared. Call it once
+/// no other write is under way. False when a file still holds what was there before.
+pub fn Store.save_without_trace(mut s: Store, m: app.Model, profile: app.ProfileId, what: app.Trace) -> bool needs { std.sys.Fs } {
+    s.add_profiles(m)
+    let all = true
+    for k in mut s.kept {
+        if k.is_bookmarks() != (what == .Bookmarks) || (k.profile.is_some() && k.profile != .Some(profile)) { continue }
+        let .Some(revision) = k.revision_in(m) else { continue }
+        if !k.writable { all = false; continue }
+        let w = k.take(m, revision)
+        try { w.slot.save_only(w.body)? } catch { std.sys.IoError { .. } => {
+            k.saved = .None
+            all = false
+        } }
+    }
+    all
+}
+
 fn Kept.take(mut k: Kept, m: app.Model, revision: u64) -> Write {
     k.saved = .Some(revision)
     k.due = .None
-    let body = if k.profile is .Some(id) { encode_history(m, id) } else { std.json.encode<app.SavedSession>(m.to_saved()) }
-    Write { slot: Slot { path: k.slot.path.clone(), kind: k.slot.kind.clone() }, body, profile: k.profile }
+    let body = if k.profile is .Some(id) { if k.is_bookmarks() { encode_bookmarks(m, id) } else { encode_history(m, id) } } else { std.json.encode<app.SavedSession>(m.to_saved()) }
+    Write { slot: Slot { path: k.slot.path.clone(), kind: k.slot.kind.clone() }, body }
 }
 
 priv fn encode_history(m: app.Model, id: app.ProfileId) -> str {
     let .Some(p) = m.profile(id) else { return "{\"pages\":[]}" }
-    std.json.encode<SavedHistory>(SavedHistory { pages: p.history.pages.clone() })
+    std.json.encode<SavedHistory>(SavedHistory { pages: p.history.to_saved() })
 }
 
-priv fn revision_of(m: app.Model, profile: Option<app.ProfileId>) -> Option<u64> {
-    let .Some(id) = profile else { return .Some(m.revision) }
+/// `None` when the profile is gone. Its files then stay as they are.
+priv fn Kept.revision_in(k: Kept, m: app.Model) -> Option<u64> {
+    let .Some(id) = k.profile else { return .Some(m.revision) }
     let .Some(p) = m.profile(id) else { return .None }
-    .Some(p.history.revision)
+    .Some(if k.is_bookmarks() { p.bookmarks.revision } else { p.history.revision })
 }
 
 /// A profile made in this run has no files yet.
@@ -166,5 +186,6 @@ priv fn Store.add_profiles(mut s: Store, m: app.Model) {
         if (s.kept.find_index { k => k.profile == .Some(p.id) }).is_some() { continue }
         let slot = s.slot(.Some(p.id))
         s.kept.push(Kept { profile: .Some(p.id), slot, writable: true, saved: .Some(0) })
+        s.kept.push(Kept { profile: .Some(p.id), slot: s.bookmarks_slot(p.id), writable: true, saved: .Some(0) })
     }
 }

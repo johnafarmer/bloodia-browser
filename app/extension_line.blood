@@ -1,0 +1,181 @@
+/// The extensions' buttons in the address line, as many as have room, in the order of the pins. Dragging one gives the pins
+/// another order, and a right click opens its menu.
+namespace app
+
+/// A button being dragged, and where the pointer is.
+struct ButtonDrag { id: str, x: f32 }
+
+/// The pinned extensions of the profile that have a button, in their order.
+fn Browser.pinned_extensions(b: Browser, profile: ProfileId) -> Vec<str> {
+    let .Some(i) = b.shelf(profile) else { return [] }
+    [id.clone() for id in b.pinned_ids(i) if b.ext.shelves[i].items.any({ e => e.id == id && e.on && e.has_button })]
+}
+
+/// Those whose buttons the window shows. Bloodia's own pages have none: there is no page an extension could work on.
+fn Browser.buttons_in_line(b: Browser, s: u64) -> Vec<str> {
+    let window = b.screens[s].id
+    if !b.ext.shown || b.ext.shelves.is_empty() || b.screens[s].is_filled() || b.shown_page(window).is_none() { return [] }
+    if !b.screens[s].chrome.side_shown && !b.screens[s].chrome.peek { return [] }
+    let ids = b.pinned_extensions(b.profile_in(window) ?? return [])
+    ids.truncate(skin.extension_room(SIDEBAR))
+    ids
+}
+
+/// The list with `id` at place `at` in it, whether it was there before or not.
+fn moved_to(ids: Vec<str>, id: str, at: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in ids {
+        if x == id { continue }
+        if out.len() == at { out.push(id.clone()) }
+        out.push(x.clone())
+    }
+    if !out.contains(id) { out.push(id.clone()) }
+    out
+}
+
+/// What the page's button says, if the engine has told.
+fn Browser.told_button(b: Browser, s: u64, id: str) -> Option<(u64, u64)> {
+    let page = b.shown_page(b.screens[s].id)?
+    let r = b.ext.rows.find_index({ r => r.page == page })?
+    let i = b.ext.rows[r].buttons.find_index({ x => x.id == id })?
+    .Some((r, i))
+}
+
+/// The picture of the button: the page's own, or else the one the extension came with.
+fn Browser.button_face(b: Browser, s: u64, id: str) -> FaceAt {
+    let on = true
+    if b.told_button(s, id) is .Some((r, i)) {
+        let x: view ExtensionButton = b.ext.rows[r].buttons[i]
+        if x.face != 0 { return FaceAt.button(x.face, x.on) }
+        on = x.on
+    }
+    if b.extension_spot(b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE, id) is .Some((i, k)) {
+        let e: view Extension = b.ext.shelves[i].items[k]
+        return FaceAt.button(if e.button_face != 0 { e.button_face } else { e.face }, on)
+    }
+    FaceAt.button(0, on)
+}
+
+/// What the sidebar shows of extensions. `None` while nothing of them is to be seen.
+fn Browser.extensions_bar(b: Browser, s: u64) -> Option<skin.ExtensionsBar> {
+    if !b.ext.shown { return .None }
+    let c: view Chrome = b.screens[s].chrome
+    let window = b.screens[s].id
+    let profile = b.profile_in(window)?
+    let bar = skin.ExtensionsBar { buttons: [], open: c.extensions.is_some() || c.asking.is_some(), waits: !b.wanting_more(profile).is_empty() }
+    let menu_of = if c.menu is .Some(m) && m.topic == .Extension { c.extension_at ?? "" } else { "" }
+    let ids = b.buttons_in_line(s)
+    if c.button_drag is .Some(d) && ids.contains(d.id) { ids = moved_to(ids, d.id, skin.extension_at(SIDEBAR, ids.len(), d.x)) }
+    for id in ids {
+        let .Some((i, k)) = b.extension_spot(profile, id) else { continue }
+        let x = skin.ExtensionButton { id: id.clone(), name: b.ext.shelves[i].items[k].name.clone(), icon: b.screens[s].face(b.button_face(s, id)) }
+        if b.told_button(s, id) is .Some((r, n)) {
+            let told: view ExtensionButton = b.ext.rows[r].buttons[n]
+            if !told.title.is_empty() { x.name = told.title.clone() }
+            x.badge = short_badge(told.badge)
+            x.on = told.on
+        }
+        x.open = id == menu_of || b.ext.views.any({ v => v.window == window && v.extension == id })
+        bar.buttons.push(move x)
+    }
+    .Some(bar)
+}
+
+/// A badge has room for four signs. A larger number is told in thousands.
+fn short_badge(text: str) -> str {
+    let end: u64 = 0
+    for _ in 0..4 { if end < text.len() { end += std.text.decode_char(text, end).len } }
+    if end == text.len() { return text.clone() }
+    if (try std.num.parse_u64(text.replace(",", ""))).ok() is .Some(n) {
+        for (unit, sign) in [(1000000000u64, "b"), (1000000, "m"), (1000, "k")] { if n >= unit && n / unit < 1000 { return "${n / unit}$sign" } }
+        return "999+"
+    }
+    text[0..end].clone()
+}
+
+fn Browser.take_button(mut b: Browser, s: u64) {
+    b.screens[s].chrome.button_drag = .None
+    // The keyboard waits for the button to go up, as with a tab.
+    b.screens[s].chrome.pressed = true
+}
+
+/// The button was let go: where it was dragged to, or, if it was not dragged, as a press.
+fn Browser.drop_button(mut b: Browser, s: u64, id: str, kept: bool) {
+    let held = std.mem.take(mut b.screens[s].chrome.button_drag)
+    b.screens[s].chrome.pressed = false
+    let .Some(d) = held else { return }
+    let ids = b.buttons_in_line(s)
+    let .Some(from) = ids.find_index { x => x == id } else { return }
+    let to = skin.extension_at(SIDEBAR, ids.len(), d.x)
+    let profile = b.profile_in(b.screens[s].id) ?? return
+    if kept && d.id == id && to != from { b.use_extension(b.screens[s].id, profile, .Change { id: id.clone(), change: .Place { at: to } }) }
+}
+
+/// The person pressed the button. One that has no use for the page opens its menu instead.
+fn Browser.press_button(mut b: Browser, s: u64, id: str) {
+    let window = b.screens[s].id
+    let profile = b.profile_in(window) ?? return
+    if b.told_button(s, id) is .Some((r, i)) { if !b.ext.rows[r].buttons[i].on { return b.open_button_menu(s, id) } }
+    b.use_extension(window, profile, .Press { id: id.clone() })
+}
+
+/// The person pressed the button beside an open popup or an extension's menu. That closes, and what `id` has opens, unless it
+/// was `id`'s own.
+fn Browser.switch_extension(mut b: Browser, s: u64, id: str) {
+    // One that has come since is not what the press was meant for.
+    if b.extension_question(b.screens[s].id).is_some() { return }
+    let c: view Chrome = b.screens[s].chrome
+    let was: Option<str> = if b.popup(s) is .Some(v) { .Some(v.extension) } else if c.menu is .Some(m) && m.topic == .Extension { c.extension_at.clone() } else { .None }
+    // A sidebar that came out for the first stays out for the next.
+    let peeks = std.mem.replace(mut b.screens[s].chrome.peek_over, false)
+    b.close_panels(s)
+    b.screens[s].chrome.peek_over = peeks
+    if was == .Some(id.clone()) { b.end_peek(s) } else { b.press_button(s, id) }
+}
+
+fn Browser.open_button_menu(mut b: Browser, s: u64, id: str) {
+    let ids = b.buttons_in_line(s)
+    let .Some(i) = ids.find_index { x => x == id } else { return }
+    b.close_popup(b.screens[s].id)
+    let (x, y) = skin.extension_menu_spot(b.frame_of(s), SIDEBAR, ids.len(), i)
+    b.open_menu(s, .Extension, x, y)
+    b.screens[s].chrome.extension_at = .Some(id.clone())
+}
+
+/// What the entries of an extension's menu do. Its number in the menu is its place here.
+@derive(Copy, Eq)
+priv enum ButtonChoice { Options, Pin, Unpin, Settings, Remove }
+
+priv const BUTTON_CHOICES: [ButtonChoice; 5] = [.Options, .Pin, .Unpin, .Settings, .Remove]
+
+priv fn button_entry(choice: ButtonChoice, label: str) -> skin.MenuItem {
+    .Entry { id: BUTTON_CHOICES.find_index({ c => c == choice }) ?? 0, label: label.clone(), keys: "", enabled: true, checked: false }
+}
+
+/// `None` when the extension is gone.
+fn Browser.button_items(b: Browser, window: WindowId) -> Option<Vec<skin.MenuItem>> {
+    let id = b.screens[b.screen(window)?].chrome.extension_at?
+    let e = b.extension(b.profile_in(window)?, id)?
+    let items: Vec<skin.MenuItem> = []
+    if e.on && !e.options.is_empty() { items.push(button_entry(.Options, "Options")) }
+    if e.on && e.has_button { items.push(if e.pinned.is_some() { button_entry(.Unpin, "Take out of the sidebar") } else { button_entry(.Pin, "Show in the sidebar") }) }
+    items.push(button_entry(.Settings, "${e.name} in settings"))
+    if e.can_remove() { items.push(.Line); items.push(button_entry(.Remove, "Remove")) }
+    .Some(items)
+}
+
+fn Browser.pick_button_choice(mut b: Browser, s: u64, choice: u64) {
+    let window = b.screens[s].id
+    let .Some(id) = b.screens[s].chrome.extension_at.clone() else { return }
+    let profile = b.profile_in(window) ?? return
+    let .Some(e) = b.extension(profile, id) else { return }
+    if choice >= BUTTON_CHOICES.len { return }
+    match BUTTON_CHOICES[choice] {
+        .Options => if !e.options.is_empty() { b.carry(b.model.open(window, NewTab { url: e.options }, b.tick())) }
+        .Pin => b.use_extension(window, profile, .Change { id, change: .Pin { on: true } })
+        .Unpin => b.use_extension(window, profile, .Change { id, change: .Pin { on: false } })
+        .Settings => b.open_extension_settings(s, .Some(ExtensionPage { id }))
+        // Its page asks first.
+        .Remove => if e.can_remove() { b.open_extension_settings(s, .Some(ExtensionPage { id, removing: true })) }
+    }
+}

@@ -1,0 +1,59 @@
+/// Bookmarks as they are written down, and back. Like a session, what comes back is not trusted: the tree is built anew from it,
+/// one bookmark at a time and by the rules of `Bookmarks`.
+namespace app
+
+/// Each fixed place's bookmarks in the order of the tree, a folder before what it holds.
+@derive(Eq, Show, std.Json)
+pub struct SavedBookmarks { pub bar: Vec<SavedBookmark>, pub other: Vec<SavedBookmark> }
+
+/// It lies in the last folder above it whose `depth` is one less. At 0 it lies in the fixed place itself. So no list can
+/// describe a loop, or a bookmark that is nowhere.
+@derive(Eq, Show, std.Json)
+pub struct SavedBookmark {
+    pub depth: u64
+    pub title: str
+    /// Empty for a folder.
+    pub address: str
+    pub added: u64
+}
+
+pub fn Bookmarks.to_saved(b: Bookmarks) -> SavedBookmarks {
+    SavedBookmarks { bar: b.saved_under(BOOKMARKS_BAR), other: b.saved_under(OTHER_BOOKMARKS) }
+}
+
+priv fn Bookmarks.saved_under(b: Bookmarks, place: BookmarkId) -> Vec<SavedBookmark> {
+    let out: Vec<SavedBookmark> = []
+    for id in b.under(place) {
+        if id == place { continue }
+        let .Some(m) = b.get(id) else { continue }
+        out.push(SavedBookmark { depth: b.depth(id) - 1, title: m.title.clone(), address: m.address.clone(), added: m.added })
+    }
+    out
+}
+
+pub fn Bookmarks.from_saved(saved: SavedBookmarks, now: u64) -> Bookmarks {
+    let b = Bookmarks.new()
+    b.restore_under(BOOKMARKS_BAR, saved.bar, now)
+    b.restore_under(OTHER_BOOKMARKS, saved.other, now)
+    b.revision = 0
+    b
+}
+
+priv fn Bookmarks.restore_under(mut b: Bookmarks, place: BookmarkId, saved: Vec<SavedBookmark>, now: u64) {
+    // The folders the next bookmark can lie in, each in the one before it.
+    let above: Vec<BookmarkId> = [place]
+    for s in saved {
+        above.truncate(std.num.min(s.depth, above.len() - 1) + 1)
+        let folder = s.address.is_empty()
+        // What a folder beyond the bound holds goes into the last one that may be there.
+        if folder && above.len() >= MAX_BOOKMARK_DEPTH { continue }
+        let address = if folder { "" } else { savable(s.address) ?? continue }
+        let made = b.add(address, s.title, .Into { folder: above[above.len() - 1] }, std.num.min(s.added, now))
+        if folder && made is .Some(id) { above.push(id) }
+    }
+}
+
+/// Gives a profile the bookmarks that were saved for it, less anything that is not allowed.
+pub fn Model.restore_bookmarks(mut m: Model, profile: ProfileId, saved: SavedBookmarks, now: u64) {
+    if m.profile_index(profile) is .Some(p) { m.profiles[p].bookmarks = Bookmarks.from_saved(saved, now) }
+}

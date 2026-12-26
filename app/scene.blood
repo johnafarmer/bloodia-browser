@@ -31,6 +31,8 @@ fn Browser.hold(b: Browser, s: u64) -> Hold {
     if c.bar.open { return .Bar { n: c.bars } }
     if c.menu is .Some(m) { return .Menu { active: m.active } }
     if c.controls is .Some(x) { return .Controls { clearing: x.clearing } }
+    if c.asking is .Some(n) { return .Question { n, ready: !b.question_is_new(b.screens[s].id), failed: b.ext.adding is .Some(a) && a.due.is_none() } }
+    if c.extensions.is_some() { return .Extensions { row: if b.extensions_view(s) is .Some(l) { l.active } else { .None } } }
     if c.has_panel() { return .Menu { active: .None } }
     if c.finding { return .Find }
     if c.strip.keys { return .Strip { n: c.strip.n, ready: c.strip.due.is_none(), at: c.strip.at ?? .Refuse } }
@@ -40,13 +42,18 @@ fn Browser.hold(b: Browser, s: u64) -> Hold {
     .Nowhere
 }
 
-/// The settings page has more than one place for the keyboard. Any other goes by `hold` alone.
-priv fn Browser.control(b: Browser, s: u64, hold: Hold) -> ui.Id { if hold is .Settings { .. } { b.setting_spot(s) } else { hold.control() } }
+/// The settings page has more than one place for the keyboard, and a row of the list goes by its extension.
+priv fn Browser.control(b: Browser, s: u64, hold: Hold) -> ui.Id {
+    if hold is .Settings { .. } { return b.setting_spot(s) }
+    if hold is .Extensions { row: .Some(i) } && b.extensions_view(s) is .Some(l) { return skin.extension_row(l.rows[i].id) }
+    if hold is .Question { .. } && b.question_view(s) is .Some(q) { return skin.question_no(q) }
+    hold.control()
+}
 
 priv fn Hold.control(s: Hold) -> ui.Id {
     match s {
         .Bar { .. } => skin.command_field(), .Find => skin.find_field(), .Home { .. } => skin.address_field(), .Settings { section, .. } => skin.settings_section(section)
-        .Controls { clearing: true } => skin.keep_button(), .Strip { ready: true, at, .. } => skin.strip_button(at), .Menu { active: .Some(id) } => skin.menu_entry(id), .KeepLogin { n } => skin.keep_login(n), .Menu { .. } | .Nowhere | .Strip { .. } | .Controls { .. } => ui.Id.none()
+        .Controls { clearing: true } => skin.keep_button(), .Strip { ready: true, at, .. } => skin.strip_button(at), .Menu { active: .Some(id) } => skin.menu_entry(id), .KeepLogin { n } => skin.keep_login(n), .Menu { .. } | .Extensions { .. } | .Question { .. } | .Nowhere | .Strip { .. } | .Controls { .. } => ui.Id.none()
     }
 }
 
@@ -84,6 +91,7 @@ pub fn Browser.measure(mut b: Browser, window: WindowId, sh: ui.Window) needs { 
     if b.screens[s].chrome.bar.open { skin.measure_typed(mut b.screens[s].chrome.bar.field, sh) }
     if b.screens[s].chrome.finding { if b.searched(window) is .Some(p) { skin.measure_find(mut b.pages[p].find.field, sh) } }
     b.measure_setting_search(s, sh)
+    b.measure_extension_page(s, sh)
     if std.mem.take(mut b.screens[s].chrome.logins) is .Some(l) {
         skin.measure_search(mut l.field, sh)
         b.screens[s].chrome.logins = .Some(move l)

@@ -18,11 +18,13 @@ struct Screen {
     /// The page to show in the other pane as soon as it is open.
     next_beside: Option<PageId> = .None
     pictures: Vec<Picture> = []
+    /// Its images of the extensions' pictures.
+    faces: Vec<FaceImage> = []
 }
 
 @derive(Copy, Eq)
 enum Stage {
-    /// Its window is not ready.
+    /// Its window is not ready, or its profile still waits for its extension.
     Held
     Asked
     Open
@@ -61,8 +63,9 @@ fn Browser.carry(mut b: Browser, move ops: Vec<PageOp>) {
                 b.out.push(.Page { op: op.clone() })
             }
             .CloseWindow { window } => gone.push(window)
-            .Open { page, window, .. } => {
+            .Open { page, window, profile, .. } => {
                 b.pages.push(Live { page, window, waits: [op.clone()] })
+                b.extend(profile)
                 if b.screen(window) is .Some(s) { if b.screens[s].ready { b.ask_for(window) } }
             }
             .Load { page, .. } | .Mute { page, .. } => {
@@ -182,8 +185,11 @@ fn Browser.settle(mut b: Browser, window: WindowId) {
 /// Where a page of the window goes that does not have the whole place to itself.
 priv fn Browser.own_place(b: Browser, s: u64, page: PageId) -> Option<PageFrame> {
     if b.screens[s].is_filled() { return .None }
-    let half = b.model.tab(b.model.tab_of_page(page)?)?.split?
-    let panes = skin.split_shape(b.page_room(s), half.share.to_f32() / WHOLE.to_f32())
+    let .Some(half) = b.model.tab(b.model.tab_of_page(page)?)?.split else {
+        // A side panel has the page keep a header, as a pane does.
+        return .Some(boxed(b.below_strip(s, page, skin.beside_panel(b.panel_shape(s, page)?.rest))))
+    }
+    let panes = skin.split_shape(b.pair_room(s, .Some(page)), half.share.to_f32() / WHOLE.to_f32())
     .Some(boxed(b.below_strip(s, page, if half.right { panes.right } else { panes.left })))
 }
 
@@ -219,7 +225,9 @@ pub fn Browser.page_under(b: Browser, window: WindowId, x: f32, y: f32) -> Optio
 fn Browser.give_keyboard(mut b: Browser, window: WindowId) {
     let .Some(s) = b.screen(window) else { return }
     if b.focus != .Some(window) || !b.screens[s].ready || b.screens[s].chrome.pressed { return }
-    let op = if b.typed_popup(window) is .Some(view) { EngineOp.Extension { op: .FocusView { view } } }
+    let typed = b.typed_popup(window)
+    if typed.is_none() { typed = b.typed_panel(window) }
+    let op = if typed is .Some(view) { EngineOp.Extension { op: .FocusView { view } } }
         else if b.screens[s].shown is .Some(page) && !b.holds_keyboard(s) { EngineOp.FocusPage { window, page } } else { EngineOp.FocusWindow { window } }
     // Asking twice in one turn would only make the keyboard jump.
     let i = b.out.len()
@@ -236,13 +244,20 @@ fn Browser.keep_keyboard(mut b: Browser, window: WindowId) {
     if b.screen(window) is .Some(s) { if b.screens[s].shown == .None { b.give_keyboard(window) } }
 }
 
-/// Asks the engine for the pages that waited for this window.
+/// Asks the engine for the pages that waited for this window, but for those that still have to wait for an extension.
 fn Browser.ask_for(mut b: Browser, window: WindowId) {
+    let held = [p.page for p in b.pages if b.is_held_back(p)]
     for p in mut b.pages {
-        if p.window != window || p.stage != .Held { continue }
+        if p.window != window || p.stage != .Held || held.contains(p.page) { continue }
         p.stage = .Asked
         if p.waits.try_remove(0) is .Some(open) { b.out.push(.Page { op: open }) }
     }
+}
+
+/// A page that another one opened is there already, so it never waits.
+priv fn Browser.is_held_back(b: Browser, p: Live) -> bool {
+    if p.stage != .Held || p.waits.is_empty() { return false }
+    match p.waits[0] { .Open { profile, adopt, .. } => adopt.is_empty() && b.waits_for_extension(profile), _ => false }
 }
 
 fn Browser.page_opened(mut b: Browser, page: PageId) {
@@ -290,5 +305,5 @@ pub fn Browser.keyboard_pending(b: Browser, window: WindowId, on_screen: Vec<Pag
 /// Where a page key belongs once a press or a page switch is complete.
 pub fn Browser.keyboard_page(b: Browser, window: WindowId) -> Option<PageId> {
     let .Some(s) = b.screen(window) else { return .None }
-    if b.holds_keyboard(s) { .None } else { b.screens[s].next }
+    if b.holds_keyboard(s) || b.typed_panel(window).is_some() { .None } else { b.screens[s].next }
 }

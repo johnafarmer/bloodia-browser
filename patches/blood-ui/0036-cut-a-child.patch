@@ -1,0 +1,57 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index ff036f4..667aea9 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -580,6 +580,9 @@ pub extern service NativeWindowHost {
+     /// Puts a window of another connection into this one, above everything, or moves it there. What it has not drawn yet shows
+     /// `ground`, as 0xRRGGBB. In pixels.
+     fn place_child(host: u64, window: u64, x: i32, y: i32, w: u32, h: u32, ground: u32) = "blood_ui_place_child"
++    /// Cuts these boxes out of a window that `place_child` put here, each x, y, width, height in pixels from its corner. What is
++    /// below shows there and gets the pointer. Boxes of an earlier call are whole again.
++    fn cut_child(host: u64, window: u64, w: u32, h: u32, boxes: [i32]) = "blood_ui_cut_child"
+     /// Gives a window that `place_child` put here the keyboard.
+     fn focus_child(host: u64, window: u64) = "blood_ui_focus_child"
+     /// Sequence native child key presses through the owner's event loop. Call it after each new child is mapped.
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 87ffac2..64c1c96 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2501,6 +2501,28 @@ void blood_ui_place_child(uint64_t host, uint64_t window, int32_t x, int32_t y,
+     if (!here) xcb_map_window(s->xcb, child);
+     xcb_flush(s->xcb);
+ }
++// The two requests of X's SHAPE extension that `blood_ui_cut_child` needs, without a library for them.
++static xcb_extension_t x11_shape = { "SHAPE", 0 };
++static void x11_shape_boxes(xcb_connection_t *c, uint8_t op, xcb_window_t window, const xcb_rectangle_t *boxes, uint32_t n) {
++    struct { uint8_t major, minor; uint16_t length; uint8_t op, kind, order, pad; uint32_t window; int16_t x, y; } ask = { .minor = 1, .op = op, .window = window };
++    struct iovec parts[4] = { [2] = { &ask, sizeof ask }, [3] = { (void *)(uintptr_t)boxes, n * sizeof *boxes } };
++    const xcb_protocol_request_t what = { .count = 2, .ext = &x11_shape, .opcode = 1, .isvoid = 1 };
++    xcb_send_request(c, 0, parts + 2, &what);
++}
++void blood_ui_cut_child(uint64_t host, uint64_t window, uint32_t w, uint32_t h, const int32_t *boxes, uint64_t count) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->kind != UI_SURFACE_XCB || !window || count % 4 || (count && !boxes)) return;
++    const xcb_query_extension_reply_t *has = xcb_get_extension_data(s->xcb, &x11_shape);
++    if (!has || !has->present) return;
++    enum { SET = 0, SUBTRACT = 3, MOST = 64 };
++    xcb_rectangle_t all = { 0, 0, (uint16_t)w, (uint16_t)h }, cut[MOST];
++    uint32_t n = 0;
++    for (uint64_t i = 0; i < count && n < MOST; i += 4)
++        if (boxes[i+2] > 0 && boxes[i+3] > 0) cut[n++] = (xcb_rectangle_t){ (int16_t)boxes[i], (int16_t)boxes[i+1], (uint16_t)boxes[i+2], (uint16_t)boxes[i+3] };
++    x11_shape_boxes(s->xcb, SET, (xcb_window_t)window, &all, 1);
++    if (n) x11_shape_boxes(s->xcb, SUBTRACT, (xcb_window_t)window, cut, n);
++    xcb_flush(s->xcb);
++}
+ void blood_ui_focus_child(uint64_t host, uint64_t window) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || s->kind != UI_SURFACE_XCB || !window) return;
+@@ -2929,6 +2951,9 @@ void blood_ui_place_child(uint64_t host, uint64_t window, int32_t x, int32_t y,
+     (void)ground; (void)host; (void)window; (void)x; (void)y; (void)w; (void)h;
+ }
+ void blood_ui_focus_child(uint64_t host, uint64_t window) { (void)host; (void)window; }
++void blood_ui_cut_child(uint64_t host, uint64_t window, uint32_t w, uint32_t h, const int32_t *boxes, uint64_t count) {
++    (void)host; (void)window; (void)w; (void)h; (void)boxes; (void)count;
++}
+ uint64_t blood_ui_holds_key(uint64_t host) { (void)host; return 0u; }
+ uint64_t blood_ui_held_key(uint64_t host, uint8_t *name, uint64_t cap) { (void)host; (void)name; (void)cap; return 0u; }
+ uint64_t blood_ui_replay_child_key(uint64_t host) { (void)host; return 0u; }

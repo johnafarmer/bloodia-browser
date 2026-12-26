@@ -1,0 +1,235 @@
+/// The buttons in the address line, without an engine.
+namespace app
+
+const GOLD: str = "eeeeeeeeeeeeeeeeffffffffffffffff"
+const PLUM: str = "gggggggggggggggghhhhhhhhhhhhhhhh"
+
+/// Four extensions with buttons, pinned in the order red, blue, gold, plum.
+fn lined() -> Browser {
+    let b = browsing(2)
+    b.ext.shown = true
+    b.has_four([RED.clone(), BLUE.clone(), GOLD.clone(), PLUM.clone()])
+    let _ = b.lets_gather()
+    let _ = b.lets_gather()
+    b
+}
+
+/// The engine lists all four, with those of `pins` pinned in this order.
+priv fn Browser.has_four(mut b: Browser, pins: Vec<str>) {
+    let items: Vec<Extension> = []
+    for id in [PLUM, GOLD, BLUE, RED] {
+        let e = Extension { name: "Name ${id[0..1]}", options: "chrome-extension://$id/o.html", icon: [id.byte(0)], ..plain_extension(id) }
+        if pins.find_index({ x => x == id }) is .Some(at) { e.pinned = .Some(at) }
+        items.push(move e)
+    }
+    b.has_extensions(DEFAULT_PROFILE, items)
+    let _ = b.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: x.clone(), has_button: true, has_panel: false } for x in [RED, BLUE, GOLD, PLUM]] } })
+}
+
+fn Browser.tells(mut b: Browser, buttons: Vec<ExtensionButton>) {
+    let page = b.shown_page(b.window(0)) ?? PageId { n: 0 }
+    let _ = b.on(.Extension { news: .Buttons { page, buttons: buttons.clone() } })
+}
+
+/// The first letters of the buttons in the line.
+priv fn Browser.line(b: Browser) -> str {
+    let .Some(bar) = b.sidebar(b.window(0)).extensions else { return "nothing" }
+    std.text.join([x.id[0..1].clone() for x in bar.buttons], "")
+}
+
+priv fn Browser.uses(mut b: Browser, move act: skin.Act) -> str { b.send(.Did { act: move act }) }
+
+test "nothing of extensions shows or is asked for while they are unseen" {
+    let b = lined()
+    assert b.line() == "ace"
+    b.ext.shown = false
+    assert b.line() == "nothing" && b.missing_faces(b.window(0)).is_empty()
+    assert !b.send(.SelectTab { tab: b.tab_at(0) }).contains("read-buttons")
+}
+
+test "as many pinned ones as have room stand in the line, and only these are asked about" {
+    let b = browsing(2)
+    b.ext.shown = true
+    b.has_four([GOLD.clone(), RED.clone(), PLUM.clone(), BLUE.clone()])
+    assert b.line() == "eag"
+    assert b.lets_gather() == "read-buttons ${b.page_at(1).n} 3"
+    b.tells([ExtensionButton { id: RED }])
+    // A page of Bloodia's own has none.
+    let _ = b.send(.Do { command: .OpenSettings })
+    assert b.line() == ""
+}
+
+test "a hidden sidebar asks for nothing, and asks once it is there again" {
+    let b = lined()
+    b.tells([])
+    let _ = b.send(.Do { command: .ToggleSidebar })
+    let _ = b.on(.Extension { news: .ButtonsChanged { profile: DEFAULT_PROFILE } })
+    assert b.wake_at().is_none()
+    assert b.send(.Do { command: .ToggleSidebar }).contains("read-buttons ${b.page_at(1).n} 3")
+}
+
+test "a button says what the page's own says, and until then what the extension does" {
+    let b = lined()
+    let first = b.sidebar(b.window(0)).extensions ?? skin.ExtensionsBar { buttons: [] }
+    assert first.buttons[0].name == "Name a" && first.buttons[0].badge == "" && first.buttons[0].on
+    b.tells([ExtensionButton { id: RED, title: "Blocked 1,234", badge: "1,234" }, ExtensionButton { id: BLUE, on: false }])
+    let then = b.sidebar(b.window(0)).extensions ?? skin.ExtensionsBar { buttons: [] }
+    assert then.buttons[0].name == "Blocked 1,234" && then.buttons[0].badge == "1k"
+    assert then.buttons[1].name == "Name c" && !then.buttons[1].on
+}
+
+test "a badge is four signs at most, and a large number is told in thousands" {
+    for (text, short) in [("", ""), ("12", "12"), ("1234", "1234"), ("1,234", "1k"), ("12345", "12k"), ("999999", "999k"), ("1500000", "1m"), ("9999999999999999", "999+"), ("99999999999999999999999", "9999"), ("LOADING", "LOAD"), ("日本語です", "日本語で")] {
+        assert short_badge(text) == short
+    }
+}
+
+test "a dragged button moves its neighbors, and tells the engine once it is let go" {
+    let b = lined()
+    b.tells([])
+    let _ = b.uses(.TakeExtension)
+    // The three stand from 161 on, 26 wide.
+    assert b.uses(.DragExtension { id: RED, x: 225.0 }) == "" && b.line() == "cea"
+    let ops = b.uses(.DropExtension { id: RED, kept: true })
+    assert ops.contains("configure 0 {options:{pinnedIndex:2}}")
+    // It stays there while the engine has not answered.
+    assert b.line() == "cea"
+    b.has_four([BLUE.clone(), GOLD.clone(), RED.clone(), PLUM.clone()])
+    assert b.line() == "cea"
+    let _ = b.uses(.TakeExtension)
+    let _ = b.uses(.DragExtension { id: BLUE, x: 400.0 })
+    assert b.line() == "eac"
+    assert !b.uses(.DropExtension { id: BLUE, kept: false }).contains("configure") && b.line() == "cea"
+    // Back where it was: nothing to tell.
+    let _ = b.uses(.TakeExtension)
+    let _ = b.uses(.DragExtension { id: BLUE, x: 0.0 })
+    assert !b.uses(.DropExtension { id: BLUE, kept: true }).contains("configure")
+}
+
+test "a press opens what the extension has, and the menu of one with no use for the page" {
+    let b = lined()
+    b.tells([ExtensionButton { id: RED }, ExtensionButton { id: BLUE, on: false }])
+    let w = b.window(0)
+    assert b.uses(.PressExtension { id: RED }).contains("press ${b.page_at(1).n} $RED") && b.view(w).menu.is_none()
+    assert !b.uses(.PressExtension { id: BLUE }).contains("press ")
+    assert b.view(w).menu.is_some()
+    let bar = b.sidebar(w).extensions ?? skin.ExtensionsBar { buttons: [] }
+    assert [x.open for x in bar.buttons] == [false, true, false]
+}
+
+/// What the open menu says, a line as "-".
+fn Browser.menu_says(b: Browser) -> str {
+    let .Some(m) = b.view(b.window(0)).menu else { return "" }
+    std.text.join([match x { .Entry { label, .. } => label.clone(), .Line => "-" } for x in m.items], ", ")
+}
+
+test "the menu offers what fits, and each entry does what it says" {
+    let b = lined()
+    b.tells([])
+    let _ = b.uses(.AskExtensionMenu { id: RED })
+    assert b.menu_says() == "Options, Take out of the sidebar, Name a in settings, -, Remove"
+    assert b.uses(.PickMenu { id: 2 }).contains("configure 0 {options:{pinned:false}}")
+    assert b.line() == "ceg" && b.menu_says() == ""
+    // One that is not in the line has no menu there.
+    let _ = b.uses(.AskExtensionMenu { id: RED })
+    assert b.menu_says() == ""
+    let _ = b.uses(.AskExtensionMenu { id: BLUE })
+    let _ = b.uses(.PickMenu { id: 0 })
+    assert b.model.tab(b.model.selected(b.window(0)) ?? b.tab_at(0)) is .Some(t) && t.address() == "chrome-extension://$BLUE/o.html"
+}
+
+test "settings and Remove lead to the extension's page, where Remove is still a question" {
+    for (entry, removing) in [(3u64, false), (4, true)] {
+        let b = lined()
+        let _ = b.uses(.AskExtensionMenu { id: BLUE })
+        assert !b.uses(.PickMenu { id: entry }).contains("uninstall")
+        assert b.screens[0].chrome.section == .Extensions && b.screens[0].chrome.extension_page == .Some(ExtensionPage { id: BLUE, removing })
+        assert b.on_settings(0).is_some()
+    }
+}
+
+test "uBlock Origin has no Remove, and the menu goes with its extension" {
+    let b = browsing(1)
+    b.ext.shown = true
+    b.has_extensions(DEFAULT_PROFILE, [Extension { pinned: .Some(0), ..plain_extension(BUILT_IN_ID) }])
+    let _ = b.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: BUILT_IN_ID, has_button: true, has_panel: false }] } })
+    let _ = b.uses(.AskExtensionMenu { id: BUILT_IN_ID })
+    assert b.menu_says() == "Take out of the sidebar, It in settings"
+    b.has_extensions(DEFAULT_PROFILE, [])
+    assert b.menu_says() == ""
+}
+
+priv fn an_image(n: u64) -> ui.ImageId { if ui.ExternalSlot.new(n.to_u32()) is .Some(slot) { ui.ImageId.external(slot) } else { ui.ImageId.none() } }
+
+test "each picture is made into an image once for a window, and freed when nothing has it any more" {
+    let b = lined()
+    let w = b.window(0)
+    let missing = b.missing_faces(w)
+    assert [m.1[0] for m in missing] == ['a', 'c', 'e']
+    for i in 0..missing.len() { b.set_face(w, missing[i].0, an_image(i + 5)) }
+    assert b.missing_faces(w).is_empty()
+    // The same list and the same buttons again are no new pictures, on another tab either.
+    b.has_four([RED.clone(), BLUE.clone(), GOLD.clone(), PLUM.clone()])
+    let _ = b.send(.SelectTab { tab: b.tab_at(0) })
+    assert b.missing_faces(w).is_empty() && b.take_unused_faces(w).is_empty()
+    // The button draws one of its own, which is gray where it has no use for the page.
+    b.tells([ExtensionButton { id: RED, icon: [9], on: false }])
+    let own = b.missing_faces(w)
+    assert own.len() == 1 && own[0].1 == [9] && own[0].0.gray
+    b.set_face(w, own[0].0, an_image(50))
+    b.tells([ExtensionButton { id: RED }])
+    assert b.take_unused_faces(w) == [an_image(50)] && b.take_unused_faces(w).is_empty()
+    // A file that is no picture is not tried again.
+    b.tells([ExtensionButton { id: RED, icon: [8] }])
+    b.set_face(w, b.missing_faces(w)[0].0, ui.ImageId.none())
+    assert b.missing_faces(w).is_empty()
+}
+
+/// RED's popup is open.
+priv fn popped() -> Browser {
+    let b = lined()
+    b.tells([ExtensionButton { id: x.clone(), popup: "chrome-extension://$x/p.html" } for x in [RED, BLUE, GOLD]])
+    let _ = b.uses(.PressExtension { id: RED })
+    let _ = b.pressed_opens(RED)
+    b
+}
+
+priv fn Browser.pressed_opens(mut b: Browser, id: str) -> str { brief(b.on(.Extension { news: .Pressed { page: b.page_at(1), extension: id.clone(), opens: .Some(.Popup) } })) }
+
+test "one press goes from one extension's popup to another's, and one on the same button only closes" {
+    let b = popped()
+    let page = b.page_at(1).n
+    let ops = b.uses(.SwitchExtension { id: BLUE })
+    assert ops.contains("close-view 1") && ops.contains("press $page $BLUE")
+    assert b.pressed_opens(BLUE).contains("open-view 2 Popup chrome-extension://$BLUE/p.html")
+    let same = b.uses(.SwitchExtension { id: BLUE })
+    assert same.contains("close-view 2") && !same.contains("press ")
+}
+
+test "from an extension's menu it is one press too, and back to a menu where there is no use for the page" {
+    let b = popped()
+    let page = b.page_at(1).n
+    let _ = b.uses(.AskExtensionMenu { id: RED })
+    assert !b.uses(.SwitchExtension { id: RED }).contains("press ") && b.menu_says() == ""
+    let _ = b.uses(.AskExtensionMenu { id: RED })
+    assert b.uses(.SwitchExtension { id: BLUE }).contains("press $page $BLUE") && b.menu_says() == ""
+    let _ = b.pressed_opens(BLUE)
+    b.tells([ExtensionButton { id: RED, on: false }, ExtensionButton { id: BLUE }])
+    let ops = b.uses(.SwitchExtension { id: RED })
+    assert ops.contains("close-view") && !ops.contains("press ") && b.menu_says().contains("Name a in settings")
+}
+
+test "a hidden sidebar stays out from one popup to the next, and goes with the last" {
+    let b = lined()
+    let _ = b.send(.Do { command: .ToggleSidebar })
+    b.tells([ExtensionButton { id: x.clone(), popup: "chrome-extension://$x/p.html" } for x in [RED, BLUE]])
+    let _ = b.uses(.PressExtension { id: RED })
+    let _ = b.pressed_opens(RED)
+    let w = b.window(0)
+    assert b.view(w).peek
+    let _ = b.uses(.SwitchExtension { id: BLUE })
+    assert b.view(w).peek
+    let _ = b.pressed_opens(BLUE)
+    let _ = b.uses(.SwitchExtension { id: BLUE })
+    assert !b.view(w).peek
+}

@@ -84,6 +84,15 @@ pub fn Slot.save(slot: Slot, body: str) needs { std.sys.Fs } fails { std.sys.IoE
     put_in_place(slot.path, bytes, .Some("${slot.path}.previous"))?
 }
 
+/// Makes `body` the only state there is: no earlier copy stays, damaged ones included. The latest one is replaced last, so a
+/// kill leaves it as it was or as it is to be.
+fn Slot.save_only(slot: Slot, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = seal(slot.kind, body)
+    if bytes.len() > MAX_FILE { fail std.sys.io(.Invalid, slot.path) }
+    for end in [".previous", ".damaged", ".previous.damaged"] { if std.sys.Fs.exists("${slot.path}$end")? { std.sys.Fs.remove("${slot.path}$end")? } }
+    put_in_place(slot.path, bytes, .None)?
+}
+
 /// Makes `bytes` the file at `path`, whole or not at all. The file that was there moves to `previous`, or is gone.
 fn put_in_place(path: str, bytes: Vec<u8>, previous: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fresh = "$path.new"

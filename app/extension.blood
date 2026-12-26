@@ -12,6 +12,9 @@ pub struct Extension {
     pub about: str = ""
     /// A PNG, or nothing.
     pub icon: Vec<u8> = []
+    /// The numbers `extension_faces.blood` gave to `icon` and `button_icon`.
+    pub face: u64 = 0
+    pub button_face: u64 = 0
     pub on: bool = false
     pub from: ExtensionSource = .Other
     /// What it may do beside reading sites, in the engine's own sentences.

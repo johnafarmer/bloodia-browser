@@ -124,8 +124,8 @@ test "switching faster than old pages are hidden lets the oldest go first, so th
             tell(handle, .Go { address: "https://$n.test/" })
         }
         let waiting = std.hot.with_box<App, Vec<str>>(handle) { a => [page_key(r.page) for r in a.windows[0].retiring] }
-        assert waiting == [key_at(handle, at) for at in 2u64..9]
-        assert [l.clone() for l in asked() if l.starts_with("tab.show off")] == ["tab.show off ${key_at(handle, at)}" for at in 0u64..2]
+        assert waiting == [key_at(handle, at) for at in 3u64..9]
+        assert [l.clone() for l in asked() if l.starts_with("tab.show off")] == ["tab.show off ${key_at(handle, at)}" for at in 0u64..3]
         close_app(handle)
     } }
 }

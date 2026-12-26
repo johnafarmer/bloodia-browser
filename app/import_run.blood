@@ -1,0 +1,301 @@
+/// An import from its first look to its result, one at a time. It belongs to no window, so it goes on when its page is left.
+///
+/// Looking reads everything once, only to count: it tries out what would come, and changes nothing. Starting reads each kind
+/// again, for the other browser may have gone on since, and puts it in as one change.
+///
+/// While something is being cleared an import waits: what it brought could be cleared with the rest. A clearing that failed can
+/// leave its note on disk, and the next start would then clear what came since. So nothing is brought in before the note is
+/// surely gone.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum ImportStage {
+    Idle
+    Finding
+    /// `browsers` says which there are.
+    Found
+    /// `rows` fill up, one after the other.
+    Looking
+    /// The person may choose and start.
+    Ready
+    Working
+    /// `rows` say how it went.
+    Done
+}
+
+/// One kind, in the order in which it is done.
+@derive(Copy, Eq, Show)
+pub struct ImportRow {
+    pub kind: ImportKind
+    pub state: ImportState = .Next
+    /// How many the other browser has.
+    pub total: u64 = 0
+    /// Bookmarks: how many folders they are in.
+    pub folders: u64 = 0
+    /// History: the last visit to the oldest page that can come. 0 without one.
+    pub oldest: u64 = 0
+    /// What would come if it began now, by the last look.
+    pub would: Brought = Brought {}
+    pub picked: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum ImportState {
+    Next
+    Reading
+    Counted
+    /// It is in. `skipped` could not be read, or was too much to read. `part` when a whole file of several could not.
+    Came { brought: Brought, skipped: u64, part: bool }
+    Failed { why: ImportTrouble }
+    /// The person stopped before it.
+    Stopped
+    /// The person did not pick it.
+    Left
+}
+
+/// What the person does.
+@derive(Eq, Show)
+pub enum ImportAct {
+    /// Look which browsers there are, also once more.
+    Find
+    /// Look what is in this profile of a browser. `folder` is one that `Find` found.
+    Choose { id: str, folder: str }
+    /// Look what is in a bookmarks file.
+    ChooseFile { path: str }
+    /// The profile of Bloodia that gets it. That of the window at first.
+    Into { profile: ProfileId }
+    Pick { kind: ImportKind, on: bool }
+    Start
+    /// Bring nothing more. What is in stays.
+    Stop
+    /// Back to the browsers. Does nothing while things come over.
+    Leave
+}
+
+pub struct ImportRun {
+    pub stage: ImportStage = .Idle
+    pub browsers: Vec<OtherBrowser> = []
+    pub from: Option<ImportSource> = .None
+    pub into: ProfileId = DEFAULT_PROFILE
+    pub rows: Vec<ImportRow> = []
+    /// As the other browser has them. `Browser.other_extensions` says which could be added.
+    extensions: Vec<OtherExtension> = []
+    /// Where it was asked for. Tabs go there.
+    window: WindowId = WindowId { n: 0 }
+    /// What the platform was asked for and has not answered.
+    doing: Option<ImportWork> = .None
+    /// The answer to that is not wanted any more.
+    stale: bool = false
+    wanted: Vec<ImportWork> = []
+    /// No note of a clearing is on disk: it was taken away, and none was written since.
+    no_note: bool = false
+    /// The number under which that was asked for, or 0.
+    note: u64 = 0
+}
+
+pub fn Browser.importing(b: Browser) -> view ImportRun { b.import }
+
+/// How far it is: kinds that are through, of those that were picked.
+pub fn ImportRun.progress(r: ImportRun) -> (u64, u64) {
+    let (done, all): (u64, u64) = (0, 0)
+    for row in r.rows {
+        if !row.picked { continue }
+        all += 1
+        if row.state != .Next && row.state != .Reading { done += 1 }
+    }
+    (done, all)
+}
+
+fn Browser.do_import(mut b: Browser, window: WindowId, act: ImportAct) {
+    if act is .Stop { b.import.stop(); return }
+    if b.import.stage == .Working { return }
+    match act {
+        .Find => {
+            if b.model.window(window) is .Some(w) { b.import.into = w.shows }
+            b.import.stage = .Finding
+            b.import.from = .None
+            b.import.rows = []
+            b.import.want([ImportWork.Find])
+        }
+        .Choose { id, folder } => {
+            for o in b.import.browsers {
+                if o.id != id { continue }
+                for p in o.profiles {
+                    if p.folder != folder { continue }
+                    b.import.look(ImportSource { name: o.name.clone(), family: o.family, path: folder.clone() }, p.kinds, p.has_extensions)
+                    return
+                }
+            }
+        }
+        .ChooseFile { path } => {
+            let parts = path.split("/")
+            let name = parts[parts.len() - 1].clone()
+            if !name.is_empty() { b.import.look(ImportSource { name, family: .File, path: path.clone() }, [ImportKind.Bookmarks], false) }
+        }
+        .Into { profile } => {
+            if b.model.profile(profile).is_none() || b.import.into == profile { return }
+            b.import.into = profile
+            // What is new there is another matter.
+            if b.import.from is .Some(from) { b.import.look(from.clone(), [r.kind for r in b.import.rows], false) }
+        }
+        .Pick { kind, on } => {
+            if b.import.stage != .Ready { return }
+            for r in mut b.import.rows { if r.kind == kind { r.picked = on && r.would.came > 0 } }
+        }
+        .Start => b.start_import(window)
+        .Leave => {
+            b.import.from = .None
+            b.import.rows = []
+            b.import.want([])
+            b.import.stage = if b.import.browsers.is_empty() { .Idle } else { .Found }
+        }
+        .Stop => {}
+    }
+}
+
+/// Has the platform do these next, and forgets what it was to do.
+priv fn ImportRun.want(mut r: ImportRun, move works: Vec<ImportWork>) {
+    r.stale = r.doing.is_some()
+    r.wanted = move works
+}
+
+priv fn ImportRun.look(mut r: ImportRun, from: ImportSource, kinds: Vec<ImportKind>, extensions: bool) {
+    if r.from != .Some(from.clone()) { r.extensions = [] }
+    r.rows = [ImportRow { kind } for kind in kinds]
+    let works = [ImportWork.Read { from: from.clone(), kind } for kind in kinds]
+    if extensions { works.push(.Extensions { from: from.clone() }) }
+    r.stage = if works.is_empty() { .Ready } else { .Looking }
+    r.want(move works)
+    r.from = .Some(from.clone())
+}
+
+priv fn Browser.start_import(mut b: Browser, window: WindowId) {
+    let .Some(from) = b.import.from.clone() else { return }
+    if b.import.stage != .Ready || !b.import.rows.any({ r => r.picked }) || b.model.profile(b.import.into).is_none() { return }
+    let works: Vec<ImportWork> = []
+    for r in mut b.import.rows {
+        r.state = if r.picked { .Next } else { .Left }
+        if r.picked { works.push(.Read { from: from.clone(), kind: r.kind }) }
+    }
+    b.import.window = window
+    b.import.stage = .Working
+    b.import.want(move works)
+}
+
+priv fn ImportRun.stop(mut r: ImportRun) {
+    if r.stage != .Working { return }
+    for row in mut r.rows { if row.state == .Next || row.state == .Reading { row.state = .Stopped } }
+    r.want([])
+    r.stage = .Done
+}
+
+fn Browser.is_clearing(b: Browser) -> bool { if b.clearing is .Some(c) { c.is_going() } else { false } }
+
+/// Asks for the next piece of work. The platform has one thread for long work, which the person's picture uses too.
+fn Browser.next_import(mut b: Browser) {
+    if b.import.doing.is_some() || b.is_clearing() || b.pictures.is_busy() || b.import.wanted.is_empty() { return }
+    if b.import.stage == .Working && !b.import.no_note {
+        if b.import.note == 0 { b.import.note = b.note_clearing("") }
+        return
+    }
+    let .Some(work) = b.import.wanted.try_remove(0) else { return }
+    if work is .Read { kind, .. } { b.import.row_is(kind, .Reading) }
+    b.import.doing = .Some(work.clone())
+    b.out.push(.Import { work: move work })
+}
+
+/// The answer to a note. The clearing's own have other numbers.
+fn Browser.import_note_kept(mut b: Browser, n: u64, ok: bool) {
+    if b.import.note != n { return }
+    b.import.note = 0
+    b.import.no_note = ok
+    if ok || b.import.stage != .Working { return }
+    for row in mut b.import.rows { if row.state == .Next { row.state = .Failed { why: .Unwritable } } }
+    b.import.want([])
+    b.import.stage = .Done
+}
+
+/// A note is on its way to the disk, so what was known is not so any more.
+fn ImportRun.is_noted(mut r: ImportRun) {
+    r.no_note = false
+    r.note = 0
+}
+
+priv fn ImportRun.row_is(mut r: ImportRun, kind: ImportKind, state: ImportState) { for row in mut r.rows { if row.kind == kind { row.state = state } } }
+
+fn Browser.import_told(mut b: Browser, news: ImportNews) {
+    let .Some(work) = std.mem.take(mut b.import.doing) else { return }
+    if std.mem.replace(mut b.import.stale, false) { return }
+    if work is .Read { kind, .. } && (b.is_clearing() || (b.import.stage == .Working && !b.import.no_note)) {
+        // The person cleared while it was read. It is read once more when that is over, and the note gone.
+        b.import.row_is(kind, .Next)
+        b.import.wanted.insert(0, move work) ?? ()
+        return
+    }
+    match work {
+        .Find => {
+            b.import.browsers = if news is .Found { browsers } { browsers.clone() } else { [] }
+            b.import.stage = .Found
+        }
+        .Read { from, kind } => {
+            if b.import.stage == .Looking { b.count_import(from, kind, news) } else { b.bring(from, kind, news) }
+            b.import.end_stage()
+        }
+        // Without the list the rest is as good.
+        .Extensions { .. } => {
+            if news is .Extensions { all } { b.import.extensions = all.clone() }
+            b.import.end_stage()
+        }
+    }
+}
+
+priv fn ImportRun.end_stage(mut r: ImportRun) { if r.wanted.is_empty() { r.stage = if r.stage == .Looking { .Ready } else { .Done } } }
+
+/// The other browser's extensions, and which of them could be added to the profile that things go into.
+pub fn Browser.other_extensions(b: Browser) -> Vec<OtherExtension> { b.compare_extensions(b.import.into, b.import.extensions) }
+
+/// Tries out on copies what would come.
+priv fn Browser.count_import(mut b: Browser, from: ImportSource, kind: ImportKind, news: ImportNews) {
+    let .Some(p) = b.model.profile_index(b.import.into) else { return }
+    let row = ImportRow { kind, state: .Counted }
+    match (kind, news) {
+        (.Bookmarks, .Bookmarks { tree, skipped, .. }) => {
+            let copy = Bookmarks.from_saved(b.model.profiles[p].bookmarks.to_saved(), b.clock)
+            row.would = copy.bring(tree, from.name, b.clock)
+            for list in [tree.bar.clone(), tree.other.clone()] { for s in list { if s.address.is_empty() { row.folders += 1 } else { row.total += 1 } } }
+            row.total += skipped
+        }
+        (.History, .History { pages, total }) => {
+            let copy = History { pages: b.model.profiles[p].history.pages.clone(), leaving: b.model.profiles[p].history.leaving.clone(), revision: 0 }
+            row.would = copy.bring(pages, b.clock)
+            row.total = total
+            for v in pages { if v.last > 0 && (row.oldest == 0 || v.last < row.oldest) { row.oldest = v.last } }
+        }
+        (.Tabs, .Tabs { tabs, skipped }) => {
+            let (would, _) = b.model.new_tabs(b.import.into, tabs)
+            row.would = would
+            row.total = tabs.len() + skipped
+        }
+        (_, .Failed { why }) => row.state = .Failed { why }
+        _ => row.state = .Failed { why: .Damaged }
+    }
+    row.picked = row.would.came > 0
+    for r in mut b.import.rows { if r.kind == kind { r = row } }
+}
+
+/// Puts one kind in, whole.
+priv fn Browser.bring(mut b: Browser, from: ImportSource, kind: ImportKind, news: ImportNews) {
+    let .Some(p) = b.model.profile_index(b.import.into) else { return }
+    let state = match (kind, news) {
+        (.Bookmarks, .Bookmarks { tree, skipped, part }) => ImportState.Came { brought: b.model.profiles[p].bookmarks.bring(tree, from.name, b.clock), skipped, part }
+        (.History, .History { pages, total }) => ImportState.Came { brought: b.model.profiles[p].history.bring(pages, b.clock), skipped: total - std.num.min(total, pages.len()), part: false }
+        (.Tabs, .Tabs { tabs, skipped }) => {
+            let (brought, ops) = b.model.bring_tabs(b.import.window, b.import.into, tabs, from.name)
+            b.carry(move ops)
+            ImportState.Came { brought, skipped, part: false }
+        }
+        (_, .Failed { why }) => ImportState.Failed { why }
+        _ => ImportState.Failed { why: .Damaged }
+    }
+    b.import.row_is(kind, state)
+}

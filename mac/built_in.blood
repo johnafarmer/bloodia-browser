@@ -1,0 +1,15 @@
+/// Extensions that come with Bloodia. `mac/built_in.m` does the work.
+namespace mac
+
+extern service Extensions {
+    fn has(name: [u8]) -> bool = "bloodia_has_extension"
+    fn extend(number: u64, profile: [u8], name: [u8], page: [u8], ready: [u8], on: bool) = "bloodia_extend"
+}
+
+fn has_built_in(it: app.BuiltIn) -> bool needs { Extensions } { Extensions.has(std.bytes.of_str(it.folder).view_of()) }
+
+/// `engine_name` is what `ready_name` says for the profile: this may be what has the engine open it. A notice answers an `on`.
+fn extend(profile: app.ProfileId, engine_name: str, it: app.BuiltIn, on: bool) needs { Extensions } {
+    let (name, folder, page, ready) = (std.bytes.of_str(engine_name), std.bytes.of_str(it.folder), std.bytes.of_str(it.page), std.bytes.of_str(it.ready))
+    Extensions.extend(profile.n, name.view_of(), folder.view_of(), page.view_of(), ready.view_of(), on)
+}

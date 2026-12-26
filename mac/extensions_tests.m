@@ -10,6 +10,7 @@ void bloodia_ask_extension(uint64_t, uint64_t, uint32_t, const uint8_t *, size_t
 - (void)engine:(id)sender extensionInstallPrompt:(NSDictionary *)prompt profile:(id)profile tab:(id)tab;
 - (BOOL)engine:(id)sender extensionActionPopup:(NSDictionary *)popup tab:(id)tab;
 - (BOOL)engine:(id)sender extensionActionShortcut:(NSDictionary *)shortcut tab:(id)tab;
+- (void)engine:(id)sender extensionSidePanel:(NSDictionary *)panel tab:(id)tab;
 @end
 
 @interface ArdiaCoreProfile ()
@@ -134,6 +135,10 @@ int main(void) {
         assert(last.window == 3 && [told.lastObject isEqual:@"42 Profile p01\nabc"]);
         assert([delegate engine:nil extensionActionPopup:@{@"extensionId" : @"abc"} tab:page.tab]);
         assert(last.page == 7 && [told.lastObject isEqual:@"43 abc"]);
+        for (NSNumber *open in @[ @YES, @NO ]) {
+            [delegate engine:nil extensionSidePanel:@{@"extensionId" : @"abc", @"open" : open} tab:page.tab];
+            assert(last.page == 7 && last.flags == open.boolValue && [told.lastObject isEqual:@"49 abc"]);
+        }
         NSUInteger count = told.count;
         assert(![delegate engine:nil extensionActionShortcut:@{@"extensionId" : @"abc"} tab:stranger]);
         assert(![delegate engine:nil extensionActionPopup:@{@"extensionId" : @"abc"} tab:stranger]);

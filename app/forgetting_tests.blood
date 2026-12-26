@@ -1,0 +1,153 @@
+namespace app
+
+/// A window with tabs that were visited, at `clock` 1000 and on.
+fn browsed(addresses: [str]) -> Browser {
+    let b = Browser.new(Model.new())
+    b.set_clock(1000)
+    let _ = b.start("")
+    let window = b.model.windows[0].id
+    let _ = b.on(.WindowReady { window, width: 1100.0, height: 760.0 })
+    for address in addresses {
+        b.set_clock(b.clock + 1000)
+        b.carry(b.model.open(window, NewTab { url: address.clone() }, b.tick()))
+        let page = page_of(b.model, address)
+        let _ = b.on(.PageOpened { page })
+        let _ = b.on(.PageChanged { page, change: .Committed { url: address.clone(), failed: false } })
+    }
+    b
+}
+
+fn remembered(b: Browser) -> Vec<str> { [v.address.clone() for v in b.model.profiles[0].history.pages] }
+
+fn saved_pages(b: Browser) -> Vec<str> { [v.address.clone() for v in b.model.profiles[0].history.to_saved()] }
+
+fn shut_tabs(b: Browser) -> Vec<str> {
+    let all: Vec<str> = []
+    for c in b.model.closed {
+        match c {
+            .Tab { tab, .. } => all.push(tab.address())
+            .Group { tabs, .. } => for t in tabs { all.push(t.address()) }
+            .Window { window } => for l in window.lists { for t in l.tabs { all.push(t.address()) } }
+        }
+    }
+    all
+}
+
+fn b_test() -> str { "https://b.test/" }
+
+test "a removed page is gone from history, suggestions, the new tab page and closed tabs, and the engine is told" {
+    let b = browsed(["https://a.test/", b_test(), "https://c.test/"])
+    let window = b.model.windows[0].id
+    b.carry(b.model.close(id_of(b.model, b_test()), b.tick()))
+    b.carry(b.model.close(id_of(b.model, "https://c.test/"), b.tick()))
+    let _ = b.on(.Message { window, msg: .Do { command: .NewTab } })
+    assert b.screens[0].chrome.home.rows.len() == 3
+    b.forget_pages(window, [b_test()])
+    let ops = brief(b.take_ops())
+    // The files wait for the engine.
+    assert ops.contains("clear 0 ac_history_delete_urls {\"urls\":[\"https://b.test/\"]}") && !ops.contains("save")
+    assert remembered(b) == ["https://a.test/", "https://c.test/"]
+    assert shut_tabs(b) == ["https://c.test/"]
+    assert b.screens[0].chrome.home.rows.len() == 2
+    b.type_home(0, "b.test")
+    assert (b.screens[0].chrome.home.rows.find_index { r => r is .Page { title, .. } && !title.is_empty() }).is_none()
+}
+
+test "an open tab stays when its page is removed, and other profiles keep theirs" {
+    let b = browsed([b_test()])
+    let window = b.model.windows[0].id
+    assert b.model.make_profile("Work", 7)
+    b.model.profiles[1].history.visit(b_test(), 5)
+    b.forget_pages(window, [b_test()])
+    assert remembered(b).is_empty() && b.model.profiles[1].history.pages.len() == 1
+    assert id_of(b.model, b_test()) != TabId { n: 0 }
+    // Nothing to remove asks for nothing.
+    let _ = b.take_ops()
+    b.forget_pages(window, [])
+    assert b.take_ops().is_empty()
+}
+
+test "closed groups and windows lose only the removed pages" {
+    let m = Model.new()
+    let _ = m.open_window(DEFAULT_PROFILE, "https://keep.test/", 1)
+    let _ = m.open_window(DEFAULT_PROFILE, "https://a.test/", 2)
+    let second = m.windows[1].id
+    let _ = m.open(second, NewTab { url: b_test() }, 3)
+    let _ = m.close_window(second)
+    let first = m.windows[0].id
+    let _ = m.open(first, NewTab { url: b_test() }, 4)
+    let (made, _) = m.make_group([id_of(m, b_test())], "Trip")
+    let _ = m.delete_group(made ?? GroupId { n: 0 }, 5)
+    assert m.closed.len() == 2
+    let addresses: Set<str> = Set.new()
+    let _ = addresses.insert(b_test())
+    let gone = Gone.Pages { addresses }
+    m.forget_closed(ProfileId { n: 9 }, gone)
+    assert m.closed.len() == 2
+    m.forget_closed(DEFAULT_PROFILE, gone)
+    assert m.closed.len() == 1
+    let _ = m.reopen(.None, 6)
+    assert m.windows.len() == 2 && picture(m, m.windows[1].id) == "a!"
+}
+
+test "a removed page stays written down until the engine has let go of it" {
+    let b = browsed(["https://a.test/", b_test()])
+    b.forget_pages(b.model.windows[0].id, [b_test()])
+    assert remembered(b) == ["https://a.test/"] && saved_pages(b) == ["https://a.test/", b_test()]
+    let _ = b.take_ops()
+    let ops = b.on(.ClearReplied { profile: DEFAULT_PROFILE, call: .Pages { addresses: [b_test()] }, reply: "{\"ok\":true}" })
+    assert brief(ops).contains("save 0")
+    assert remembered(b) == ["https://a.test/"] && saved_pages(b) == ["https://a.test/"]
+}
+
+test "a page the engine did not let go of is listed again, as it was" {
+    let b = browsed([b_test(), "https://a.test/"])
+    let before = b.model.profiles[0].history.pages.clone()
+    b.forget_pages(b.model.windows[0].id, [b_test()])
+    let ops = b.on(.ClearReplied { profile: DEFAULT_PROFILE, call: .Pages { addresses: [b_test()] }, reply: "" })
+    assert b.model.profiles[0].history.pages == before && !brief(ops).contains("save 0") && !b.screens[0].chrome.notice.is_empty()
+}
+
+test "a page visited again before the engine answers is there once, whatever it says" {
+    for reply in ["{\"ok\":true}", ""] {
+        let b = browsed([b_test()])
+        b.forget_pages(b.model.windows[0].id, [b_test()])
+        b.model.profiles[0].history.visit(b_test(), 99000)
+        assert saved_pages(b) == [b_test()]
+        let _ = b.on(.ClearReplied { profile: DEFAULT_PROFILE, call: .Pages { addresses: [b_test()] }, reply: reply.clone() })
+        assert saved_pages(b) == [b_test()] && remembered(b) == [b_test()]
+    }
+}
+
+test "a page removed twice before the engine answers is written once, and waits for both answers" {
+    // Whether the engine let go of it the first and the second time, and whether the page is listed in the end.
+    for (first, second, listed) in [(true, true, false), (false, true, false), (true, false, true), (false, false, true)] {
+        let b = browsed(["https://a.test/", b_test()])
+        let window = b.model.windows[0].id
+        let say = ClearCall.Pages { addresses: [b_test()] }
+        b.forget_pages(window, [b_test()])
+        b.model.profiles[0].history.visit(b_test(), 99000)
+        b.forget_pages(window, [b_test()])
+        let written = b.model.profiles[0].history.to_saved()
+        assert saved_pages(b) == ["https://a.test/", b_test()] && written[1].last == 99000
+        // The engine may still have the later visit, so the file keeps it.
+        let _ = b.on(.ClearReplied { profile: DEFAULT_PROFILE, call: say.clone(), reply: "{\"ok\":$first}" })
+        assert remembered(b) == ["https://a.test/"] && saved_pages(b).len() == 2
+        let _ = b.on(.ClearReplied { profile: DEFAULT_PROFILE, call: say.clone(), reply: "{\"ok\":$second}" })
+        assert remembered(b).contains(b_test()) == listed && saved_pages(b).contains(b_test()) == listed
+    }
+}
+
+test "the person hears when a page could not be removed everywhere" {
+    let call = ClearCall.Pages { addresses: [b_test()] }
+    for (reply, ok) in [("{\"ok\":true}", true), ("{\"ok\":false}", false), ("{\"error\":\"no history\"}", false), ("", false), ("{}", false)] {
+        let b = browsed([b_test()])
+        let _ = b.on(.ClearReplied { profile: DEFAULT_PROFILE, call: call.clone(), reply: reply.clone() })
+        assert b.screens[0].chrome.notice.is_empty() == ok
+    }
+    let b = browsed([b_test()])
+    let _ = b.on(.SavedWithoutTrace { profile: DEFAULT_PROFILE, what: .Pages, ok: true })
+    assert b.screens[0].chrome.notice.is_empty()
+    let _ = b.on(.SavedWithoutTrace { profile: DEFAULT_PROFILE, what: .Pages, ok: false })
+    assert !b.screens[0].chrome.notice.is_empty()
+}

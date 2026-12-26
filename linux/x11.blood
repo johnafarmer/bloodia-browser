@@ -122,7 +122,9 @@ fn X11.input(mut x: X11, host: u64, window: app.WindowId, e: ui.engine.HostEvent
         x.controls = false
         x.page = .None
         // Points come in sixteenths too.
-        seen.push(.PagePressed { window, page: b.page_under(window, e.a.to_f32() / 16.0, e.b.to_f32() / 16.0) })
+        let (px, py) = (e.a.to_f32() / 16.0, e.b.to_f32() / 16.0)
+        if b.extension_view_under(window, px, py) is .Some(view) { seen.push(.Extension { news: .ViewPressed { view } }) }
+        else { seen.push(.PagePressed { window, page: b.page_under(window, px, py) }) }
     }
 }
 

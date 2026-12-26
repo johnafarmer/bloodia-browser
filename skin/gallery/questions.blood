@@ -1,0 +1,106 @@
+/// The question about an extension, in every state.
+namespace skin.gallery
+
+priv const EVERY: (str, str) = ("Read and change everything on every website", "That includes what you type, passwords too.")
+
+priv fn wants_to(sign: str, words: str) -> skin.AskedRow { skin.AskedRow { sign: sign.clone(), words: words.clone() } }
+
+priv fn adds(name: str, icon: ui.ImageId) -> skin.QuestionView { skin.QuestionView { n: 1, request: "q", before: "Add ", name: name.clone(), after: "?", icon, from_store: true } }
+
+priv fn small(sites: [ui.ImageId]) -> skin.QuestionView {
+    let q = adds("Ink Dropper", sites[INK])
+    q.lead = "It may"
+    q.rows = [wants_to(skin.icons.CLIPBOARD, "Read what you copy"), wants_to(skin.icons.GLOBE, "Read and change pages on palette.example.test")]
+    q.note = "For the profile Home. It does not run in private windows."
+    q
+}
+
+priv fn large(sites: [ui.ImageId]) -> skin.QuestionView {
+    let q = adds("Paper Lantern", sites[BOOK])
+    q.wide = .Some((EVERY.0.clone(), EVERY.1.clone()))
+    q.lead = "It may also"
+    q.rows = [wants_to(skin.icons.HISTORY, "See the pages you visited"), wants_to(skin.icons.DOWNLOAD, "See and manage your downloads")]
+    q.note = "For the profile Home. You can limit it to chosen sites in settings."
+    q
+}
+
+priv fn again(sites: [ui.ImageId]) -> skin.QuestionView {
+    let q = adds("Paper Lantern", sites[BOOK])
+    q.before = ""
+    q.after = " wants more"
+    q.say = "Version 3.0 is off until you decide. This is everything it may do."
+    q.wide = .Some((EVERY.0.clone(), EVERY.1.clone()))
+    q.lead = "It may also"
+    q.rows = [wants_to(skin.icons.HISTORY, "See the pages you visited")]
+    q.no = "Keep it off"
+    q.yes = "Allow and turn on"
+    q.removes = true
+    q
+}
+
+/// An extension that asks for all there is, under a name that pretends, with sentences of the engine's own.
+priv fn sly_question() -> skin.QuestionView {
+    let q = adds("Free Money? Press Add to go on, it is safe and your bank says so too", ui.ImageId.none())
+    q.from_store = false
+    q.wide = .Some(("Read and change all your data on your computer and all websites", EVERY.1.clone()))
+    q.lead = "It may also"
+    q.rows = [
+        wants_to(skin.icons.HISTORY, "See and change the pages you visited on all your devices"), wants_to(skin.icons.CLIPBOARD, "Read and change what you copy")
+        wants_to(skin.icons.PUZZLE, "Change and grant access to features such as geolocation, microphone, camera, cookies, etc., for all your websites and extensions, including this extension.")
+        wants_to(skin.icons.GLOBE, "Read and change pages on a-host-name-with-no-place-to-break-it-that-goes-on-and-on-for-longer-than-a-line.example.test, b.test, and c.test")
+        wants_to(skin.icons.MAP_PIN, "See where you are"), wants_to(skin.icons.BELL, "Show you notifications"), wants_to(skin.icons.BOOKMARK, "See and change your bookmarks")
+        wants_to(skin.icons.APP_WINDOW, "Talk to other programs on this computer")
+    ]
+    q.note = "For the profile Home. You can limit it to chosen sites in settings."
+    q
+}
+
+priv fn more_in_use(sites: [ui.ImageId]) -> skin.QuestionView {
+    let q = adds("Word Moth", sites[LETTERS])
+    q.before = ""
+    q.after = " wants more"
+    q.lead = "It would like to"
+    q.rows = [wants_to(skin.icons.BOOKMARK, "See and change your bookmarks")]
+    q.no = "Don't allow"
+    q.yes = "Allow"
+    q
+}
+
+priv fn failed(sites: [ui.ImageId]) -> skin.QuestionView {
+    skin.QuestionView { n: 1, request: "", stage: .Failed, name: "Ink Dropper", after: " was not added", icon: sites[INK], from_store: true, say: "It took too long. Try again on its store page.", no: "Close" }
+}
+
+priv fn put(sites: [ui.ImageId], frame: skin.Frame, light: bool, move q: skin.QuestionView) -> skin.WindowView {
+    let win = with_buttons(sites, frame, light, 1)
+    if win.sidebar.extensions is .Some(x) { win.sidebar.extensions = .Some(skin.ExtensionsBar { buttons: [b.clone() for b in x.buttons], open: true, waits: q.removes }) }
+    win.question = .Some(move q)
+    win
+}
+
+fn question_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
+    for light in [false, true] {
+        let end = if light { "-light" } else { "" }
+        list.push(Scene { name: "question-add$end", w: 1440.0, h: 960.0, win: put(sites, .Mac, light, small(sites)), page: true })
+        list.push(Scene { name: "question-lot$end", w: 1440.0, h: 960.0, win: put(sites, .Mac, light, large(sites)), page: true })
+        list.push(Scene { name: "question-again$end", w: 1440.0, h: 960.0, win: put(sites, .Mac, light, again(sites)), page: true })
+        list.push(Scene { name: "question-linux$end", w: 1440.0, h: 960.0, win: put(sites, .Linux, light, large(sites)), page: true })
+        for side in [200.0f32, 400.0] {
+            let win = put(sites, .Linux, light, small(sites))
+            win.side = side
+            list.push(Scene { name: "question-side-${side.to_u64()}$end", w: 1440.0, h: 960.0, win, page: true })
+        }
+        list.push(Scene { name: "question-more$end", w: 1000.0, h: 700.0, win: put(sites, .Mac, light, more_in_use(sites)), page: true })
+        let nothing = small(sites)
+        nothing.rows = []
+        nothing.lead = "It asks for nothing special."
+        list.push(Scene { name: "question-nothing$end", w: 1000.0, h: 700.0, win: put(sites, .Mac, light, nothing), page: true })
+        let adding = small(sites)
+        adding.stage = .Adding
+        list.push(Scene { name: "question-adding$end", w: 1000.0, h: 700.0, win: put(sites, .Mac, light, adding), page: true })
+        list.push(Scene { name: "question-failed$end", w: 1000.0, h: 700.0, win: put(sites, .Mac, light, failed(sites)), page: true })
+        list.push(Scene { name: "question-sly$end", w: 1000.0, h: 700.0, win: put(sites, .Linux, light, sly_question()), page: true })
+        let low = sly_question()
+        low.scroll = 90.0
+        list.push(Scene { name: "question-low$end", w: 640.0, h: 440.0, win: put(sites, .Linux, light, low), page: true })
+    }
+}

@@ -48,8 +48,8 @@ fn bounds(f: app.PageFrame) -> str { "\"x\":${f.x},\"y\":${f.y},\"width\":${f.wi
 /// How long an old page may stay below a new one that has not drawn anything.
 priv const RETIRE_US: u64 = 500000
 
-/// Blood places eight pages in a window.
-priv const PLACES: u64 = 8
+/// Blood places eight surfaces in a window. One is for a popup.
+priv const PLACES: u64 = 7
 
 fn show_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
     let oldest = std.hot.with_box_mut<App, Option<Retiring>>(handle) { mut a =>
@@ -119,18 +119,19 @@ fn place_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs { Li
 /// Puts each page in its place and leaves it out of the window's input, but for the covers. The whole window takes input
 /// without a page.
 fn cover_wayland(handle: u64, window: app.WindowId) needs { Live } {
-    let (host, pages, covers) = std.hot.with_box<App, (u64, Vec<(u64, app.PageFrame)>, Vec<app.PageFrame>)>(handle) { a =>
-        let .Some(w) = a.window_index(window) else { return (0, [], []) }
+    let (host, pages, covers, light) = std.hot.with_box<App, (u64, Vec<(u64, app.PageFrame)>, Vec<app.PageFrame>, bool)>(handle) { a =>
+        let .Some(w) = a.window_index(window) else { return (0, [], [], false) }
         let pages: Vec<(u64, app.PageFrame)> = []
         for page in a.windows[w].shown {
             if a.page_index(page) is .Some(p) && a.place_of(page) is .Some(f) { pages.push((a.pages[p].view, f)) }
         }
-        (a.windows[w].window.host_handle(), pages, a.windows[w].covers.clone())
+        if a.panel_at(window) is .Some(panel) { pages.push(panel) }
+        (a.windows[w].window.host_handle(), pages, a.windows[w].covers.clone(), a.browser.is_light())
     }
     if host == 0 { return }
     for (view, f) in pages { ui.NativeWindowHost.wayland_move_child(host, view, f.x.to_i32(), f.y.to_i32()) }
     let rects = if pages.is_empty() { [] } else { input_rects([f for (_, f) in pages], covers) }
-    ui.NativeWindowHost.wayland_region(host, rects.view_of(), pages.len())
+    ui.NativeWindowHost.wayland_region(host, rects.view_of(), pages.len(), skin.page_rgb(light))
 }
 
 priv fn input_rects(pages: Vec<app.PageFrame>, covers: Vec<app.PageFrame>) -> Vec<i32> {
@@ -164,7 +165,11 @@ struct Wayland {
 }
 
 fn focus_page_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
-    let view = std.hot.with_box<App, u64>(handle) { a => if a.page_index(page) is .Some(p) { a.pages[p].view } else { 0 } }
+    focus_native(handle, window, std.hot.with_box<App, u64>(handle) { a => if a.page_index(page) is .Some(p) { a.pages[p].view } else { 0 } })
+}
+
+/// Gives a page's or a popup's surface the keyboard.
+fn focus_native(handle: u64, window: app.WindowId, view: u64) needs { Live } {
     let reset = std.hot.with_box_mut<App, u64>(handle) { mut a =>
         let .Some(w) = a.window_index(window) else { return 0 }
         let had = a.windows[w].wayland.keyboard
@@ -178,7 +183,7 @@ fn focus_page_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs
         a.windows[w].window.host_handle()
     }
     if reset != 0 { ui.NativeWindowHost.wayland_reset_keys(reset) }
-    request(handle, "keyboard.native", "{\"view\":\"$view\"}", parent_of(handle, page), .Nothing)
+    if window_of(handle, window) is .Some(w) { request(handle, "keyboard.native", "{\"view\":\"$view\"}", w.parent, .Nothing) }
 }
 
 fn focus_window_wayland(handle: u64, window: app.WindowId) needs { Live } {
@@ -311,6 +316,7 @@ fn schedule_repeat(handle: u64) needs { Live } {
 fn child_pressed(handle: u64, surface: u64) needs { Live } {
     let window = reading(handle)
     drain_inputs(handle, window)
+    if view_of_native(handle, surface) is .Some(view) { return view_told(handle, .ViewPressed { view }) }
     handle_events(handle, [app.Event.PagePressed { window, page: page_of_view(handle, surface) }])
 }
 
@@ -326,7 +332,8 @@ priv fn page_of_view(handle: u64, view: u64) -> Option<app.PageId> {
 /// The watch answers once, possibly inline. Re-arm on the loop so a backlog cannot recurse.
 fn page_notice(handle: u64, text: str) needs { Live } {
     if refused(text) { return }
-    let (event, view) = notice(text)
+    let (event, view, placement) = notice(text)
+    if event == "committed" { if view_of_native(handle, view) is .Some(popup) { view_drawn(handle, popup, placement) } }
     if page_of_view(handle, view) is .Some(page) {
         let (id, drawn) = std.hot.with_box_mut<App, (app.WindowId, bool)>(handle) { mut a =>
             let p = a.page_index(page) ?? 0
@@ -349,11 +356,12 @@ fn page_notice(handle: u64, text: str) needs { Live } {
     let _ = table_of(handle).post_task(0, Callbacks.watch_pages(), handle)
 }
 
-priv fn notice(text: str) -> (str, u64) {
+/// What happened, to which surface, and what it was drawn for.
+priv fn notice(text: str) -> (str, u64, u64) {
     try {
         let item = std.json.Cursor.new(text)
-        (item.str_or("event", "")?, std.num.parse_u64(item.str_or("page", "")?) ?? 0)
-    } catch { std.json.Bad { .. } => ("", 0) }
+        (item.str_or("event", "")?, std.num.parse_u64(item.str_or("page", "")?) ?? 0, std.num.parse_u64(item.str_or("seq", "")?) ?? 0)
+    } catch { std.json.Bad { .. } => ("", 0, 0) }
 }
 
 test "Wayland subtracts the page and adds covers in logical points" {

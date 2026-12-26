@@ -7,13 +7,14 @@ What each folder holds, and how to run and check Bloodia on each system.
 | Folder | Holds |
 |---|---|
 | `app/` | What Bloodia is on every system: the window's state and view, and the few things it asks of the engine |
-| `store/` | Saves the session and history to disk, and loads them back |
+| `store/` | Saves the session, history and bookmarks to disk, and loads them back |
+| `importer/` | Reads other browsers’ files without changing them |
 | `engine/` | The binding to the engine's C table on Linux, and a stand-in engine for tests |
 | `linux/` | The library the engine loads on Linux |
 | `mac/` | The Blood executable and its Objective-C bridge to Chromium on macOS |
 | `skin/` | How the window looks: plain view data in, what the person did out. `skin/pictures/` loads its font and pictures from `look/`, and `skin/gallery/` draws every state to a PNG |
 | `patches/blood-ui/` | Our changes to Blood's `ui` at v0.0.22, as numbered patches. [`changing-ui.md`](changing-ui.md) says how to make one |
-| `tools/` | `install` installs Bloodia for you; `run` builds and starts it; `linux-app` and `mac-app` make the finished program; `get-blood` and `get-engine` fetch what it needs, pinned and checked |
+| `tools/` | `install` installs Bloodia for you; `run` builds and starts it; `linux-app` and `mac-app` make the finished program; `get-blood`, `get-engine` and `get-ublock` fetch what it needs, pinned and checked |
 
 ## Install
 
@@ -61,6 +62,10 @@ Bloodia draws its own title bar, and leaves it out where the desktop insists on 
 settings portal and follows it; without a portal Bloodia is dark. The font, pictures and icon lie beside the library, where
 `tools/linux-app` puts them. Wayland desktops find an app's icon through its menu entry, which `tools/install` adds.
 
+[uBlock Origin](https://github.com/gorhill/uBlock) is built in, unchanged but for one line that gives it its id. It is on in
+every profile until it is turned off in the settings, under Extensions. A profile's first page waits until it is ready, but
+not without end. It keeps its filter lists up to date by itself, from their makers' servers.
+
 When a page wants the camera, the location and the like, the engine asks in a white box of its own over the page. Bloodia
 cannot draw it: the engine does not tell an app on Linux of the question. Extensions are refused for now, by
 `app/extension_question.blood`.
@@ -74,8 +79,12 @@ sandbox, because the permission that `tools/install` adds is for the installed p
 ```sh
 export PATH="$(tools/get-blood):$PATH" BLOOD_CC="$PWD/tools/clang"
 blood check
-blood lint app store engine engine.fake linux skin skin.gallery skin.pictures
-blood test app/ store/ engine/ linux/ skin/
+blood lint app store importer engine engine.fake linux skin skin.gallery skin.pictures
+blood test app/ store/ importer/ engine/ linux/ skin/
+mkdir -p build
+clang-19 importer/profile_tests.c -o build/profile-tests && build/profile-tests
+clang-19 importer/sqlite_tests.c importer/profile.c -lsqlite3 -o build/sqlite-tests && build/sqlite-tests
+clang-19 importer/plist_tests.c -o build/plist-tests && build/plist-tests
 ```
 
 Three tests open real X11 windows, and two of them need `xdotool`. Run them on a display without a window manager, such as
@@ -126,12 +135,15 @@ See [the Mac upgrade notes](verdict.md#the-mac-cookie-key).
 ```sh
 export PATH="$(tools/get-blood):$PATH"
 blood check
-blood lint app store mac skin skin.pictures
-blood test app/ store/ mac/ skin/
+blood lint app store importer mac skin skin.pictures
+blood test app/ store/ importer/ mac/ skin/
 mkdir -p build
+clang importer/profile_tests.c -o build/profile-tests && build/profile-tests
+clang importer/sqlite_tests.c importer/profile.c -lsqlite3 -o build/sqlite-tests && build/sqlite-tests
+clang importer/plist_tests.c -o build/plist-tests && build/plist-tests
 clang -fobjc-arc -std=c17 -framework AppKit -framework Security mac/storage_tests.m -o build/storage-tests
 build/storage-tests
-clang -fobjc-arc -std=c23 -framework AppKit -framework QuartzCore mac/pages_tests.m mac/arrivals.m mac/menu.m mac/pages.m mac/windows.m -o build/pages-tests
+clang -fobjc-arc -std=c23 -framework AppKit -framework QuartzCore mac/pages_tests.m mac/arrivals.m mac/ground.m mac/menu.m mac/pages.m mac/views.m mac/windows.m -o build/pages-tests
 build/pages-tests
 clang -fobjc-arc -std=c23 -framework AppKit mac/extensions_tests.m mac/extensions.m mac/downloads.m -o build/extensions-tests
 build/extensions-tests

@@ -12,6 +12,10 @@ pub enum Msg {
     ShowProfile { profile: ProfileId }
     /// The person did this with an extension of `profile`.
     UseExtension { profile: ProfileId, act: ExtensionAct }
+    /// The person did this with the bookmarks of `profile`.
+    Bookmark { profile: ProfileId, act: BookmarkAct }
+    /// The person did this on the import page.
+    Import { act: ImportAct }
     /// Loads this address in the shown tab.
     Go { address: str }
 }

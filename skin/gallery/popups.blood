@@ -26,6 +26,13 @@ fn popup_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
     }
     list.push(Scene { name: "popup-wide", w: 1440.0, h: 960.0, win: popup_window(sites, .Mac, false, "Tide Timer", (800.0, 600.0)), page: true })
     list.push(Scene { name: "popup-room", w: 700.0, h: 500.0, win: popup_window(sites, .Mac, false, "Tide Timer", (800.0, 600.0)), page: true })
+    // As tall as a popular extension's, in a low window. The panel goes up over the sidebar's head, as far as it needs.
+    for light in [false, true] {
+        let end = if light { "-light" } else { "" }
+        for (name, frame, tall) in [("popup-tall", skin.Frame.Mac, 580.0f32), ("popup-raised", .Mac, 516.0), ("popup-cut-name", .Mac, 540.0), ("popup-cut-address", .Mac, 500.0), ("popup-tall-linux", .Linux, 580.0)] {
+            list.push(Scene { name: "$name$end", w: 1024.0, h: 675.0, win: popup_window(sites, frame, light, "Tide Timer", (276.0, tall)), page: true, dark_popup: true })
+        }
+    }
     let hidden = popup_window(sites, .Mac, false, "Tide Timer", SMALL)
     hidden.side_shown = false
     hidden.peek = true

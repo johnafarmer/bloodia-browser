@@ -1,0 +1,131 @@
+namespace app
+
+fn others(names: Vec<str>) -> Vec<OtherTab> { [OtherTab { address: if n.contains(":") { n.clone() } else { "https://$n.test/" }, title: n.clone() } for n in names] }
+
+/// The tabs of a profile in a window, those of a group as "Name(a b)".
+fn tabs_in(m: Model, window: WindowId, profile: ProfileId) -> str {
+    let .Some(w) = m.window_index(window) else { return "" }
+    let .Some(l) = m.windows[w].list_index(profile) else { return "" }
+    let out: Vec<str> = []
+    let last: Option<GroupId> = .None
+    for t in m.windows[w].lists[l].tabs {
+        if t.group != last { if t.group is .Some(g) { out.push("${m.group_name(g) ?? "?"}:") } }
+        last = t.group
+        out.push(host_of(t.address()).replace(".test", ""))
+    }
+    std.text.join(out, " ")
+}
+
+test "they come asleep in a group of their own, and the window stays as it is" {
+    let (m, w) = abc()
+    let had = m.selected(w)
+    let (first, ops) = m.bring_tabs(w, DEFAULT_PROFILE, others(["d", "b", "e", "d", "chrome://settings", "about:blank"]), "Chrome")
+    assert first == Brought { came: 2, here_already: 2, unfit: 2 } && ops.is_empty()
+    assert tabs_in(m, w, DEFAULT_PROFILE) == "a b c From Chrome: d e" && m.selected(w) == had
+    assert m.tab(id_of(m, "https://d.test/")) is .Some(t) && t.page == .None && t.title == "d" && !t.pinned
+    // One opens when the person picks it, and not before.
+    assert opened(m.switch_to(id_of(m, "https://e.test/"), 9)) == 1
+}
+
+test "a second run fills the group up where it is, and changes nothing when there is nothing new" {
+    let (m, w) = abc()
+    let from = others(["d", "e"])
+    let _ = m.bring_tabs(w, DEFAULT_PROFILE, from, "Chrome")
+    let _ = m.open(w, NewTab { url: "https://z.test/", background: true }, 5)
+    let revision = m.revision
+    assert m.bring_tabs(w, DEFAULT_PROFILE, from, "Chrome") == (Brought { here_already: 2 }, []) && m.revision == revision
+    let _ = m.open_window(DEFAULT_PROFILE, "https://y.test/", 6)
+    let other = m.windows[1].id
+    let _ = m.bring_tabs(other, DEFAULT_PROFILE, others(["d", "f"]), "Chrome")
+    assert tabs_in(m, w, DEFAULT_PROFILE) == "a b c From Chrome: d e f z" && tabs_in(m, other, DEFAULT_PROFILE) == "y"
+    let _ = m.bring_tabs(other, DEFAULT_PROFILE, others(["f", "g"]), "Brave")
+    assert tabs_in(m, other, DEFAULT_PROFILE) == "y From Brave: g"
+}
+
+test "a page that is pinned is not opened, also when the pin went elsewhere" {
+    let (m, w) = abc()
+    let pin = id_of(m, "https://a.test/")
+    let _ = m.pin(pin)
+    let _ = m.navigate(pin, "https://q.test/")
+    let (r, _) = m.bring_tabs(w, DEFAULT_PROFILE, others(["a", "https://b.test/#x", "https://q.test"]), "Chrome")
+    assert r == Brought { here_already: 3 }
+}
+
+test "another profile gets them without the window going there, and they are shown when it does" {
+    let (m, w) = abc()
+    assert m.make_profile("Work", WORK.n)
+    let (r, ops) = m.bring_tabs(w, WORK, others(["a", "b"]), "Chrome")
+    assert r.came == 2 && ops.is_empty() && tabs_in(m, w, WORK) == "From Chrome: a b" && m.windows[0].shows == DEFAULT_PROFILE
+    assert opened(m.switch_profile(w, WORK, 9)) == 1
+    assert m.bring_tabs(w, ProfileId { n: 99 }, others(["a"]), "Chrome") == (Brought { no_room: 1 }, [])
+    // The window it began in may be gone by the end.
+    let (late, _) = m.bring_tabs(WindowId { n: 9999 }, DEFAULT_PROFILE, others(["h"]), "Chrome")
+    assert late.came == 1
+}
+
+test "no more tabs come than a session keeps" {
+    let (m, w) = abc()
+    let (r, _) = m.bring_tabs(w, DEFAULT_PROFILE, others(["$i" for i in 0..MAX_SAVED_TABS]), "Chrome")
+    assert r == Brought { came: MAX_SAVED_TABS - 3, no_room: 3 }
+}
+
+test "a session takes tabs only while it fits its file with room to spare, and a second run takes no more" {
+    let (m, w) = abc()
+    let long = "x".repeat(8000)
+    let from = [OtherTab { address: "https://$i.test/$long", title: "\u{1}" } for i in 0..2000]
+    let (r, _) = m.bring_tabs(w, DEFAULT_PROFILE, from, "Chrome")
+    assert r.came > 100 && r.no_room > 100 && r.came + r.no_room == 2000 && m.saved_size() <= MAX_BROUGHT_SESSION
+    assert std.json.encode<SavedSession>(m.to_saved()).len() <= m.saved_size()
+    assert m.bring_tabs(w, DEFAULT_PROFILE, from, "Chrome") == (Brought { here_already: r.came, no_room: r.no_room }, [])
+}
+
+test "a session never takes more in its file than is counted" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let m = Model.new()
+    assert m.make_profile("\u{1}\"\\".repeat(20), 7)
+    let odd = ["\u{1}", "\"", "\\", "\u{1f377}", "a", "\n"]
+    for now in 1..300 {
+        let kind = t.pick(KINDS)
+        let _ = change(mut m, mut t, kind, now)
+        for w in mut m.windows {
+            for l in mut w.lists {
+                for g in mut l.groups { g.name = odd[t.pick(6)].repeat(t.pick(40)) }
+                for tab in mut l.tabs { if t.pick(4) == 0 { tab.title = odd[t.pick(6)].repeat(t.pick(80)); tab.icon = "https://i.test/${odd[t.pick(6)].repeat(t.pick(40))}" } }
+            }
+        }
+        assert std.json.encode<SavedSession>(m.to_saved()).len() <= m.saved_size()
+    }
+}
+
+/// Every tab of the person's own, where it is and what it says.
+fn own_tabs(m: Model, below: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in m.windows { for l in w.lists { for t in l.tabs { if t.id.n < below { out.push("${w.id.n} ${l.profile.n} ${t.id.n} ${t.address()} ${t.home} ${t.pinned} ${t.page is .Some(_)}") } } } }
+    out
+}
+
+test "whatever is open, none of the person's tabs moves, and twice is once" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let m = Model.new()
+    assert m.make_profile("Work", 7)
+    let e = Engine {}
+    let brought: u64 = 0
+    for now in 1..200 {
+        let kind = t.pick(KINDS)
+        e.follow(change(mut m, mut t, kind, now))
+        if t.pick(6) != 0 || m.windows.is_empty() { continue }
+        let window = m.windows[t.pick(m.windows.len())].id
+        let profile = if t.bool() { WORK } else { DEFAULT_PROFILE }
+        let from = others(["${t.pick(14)}" for _ in 0..t.pick(9)])
+        let limit = m.next
+        let before = own_tabs(m, limit)
+        let (first, ops) = m.bring_tabs(window, profile, from, "Chrome")
+        e.follow(ops)
+        check_whole(m, e)
+        brought += first.came
+        assert first.came + first.here_already == from.len() && own_tabs(m, limit) == before
+        let revision = m.revision
+        assert m.bring_tabs(window, profile, from, "Chrome") == (Brought { here_already: from.len() }, []) && m.revision == revision
+    }
+    assert brought > 0
+}

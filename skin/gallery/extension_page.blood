@@ -1,0 +1,102 @@
+/// The page of one extension in the settings.
+namespace skin.gallery
+
+priv fn option(id: str, name: str, note: str, control: skin.Control, lines: u64 = 1) -> skin.OptionRow { skin.OptionRow { id: id.clone(), name: name.clone(), note: note.clone(), control: control.clone(), lines } }
+
+priv fn may(sign: str, words: str) -> skin.AskedRow { skin.AskedRow { sign: sign.clone(), words: words.clone() } }
+
+priv fn group(title: str, move body: skin.GroupBody) -> skin.SettingGroup { skin.SettingGroup { title: title.clone(), body: move body } }
+
+priv fn reach_of(now: skin.Reach, sites: Vec<str>, typed: str = "", problem: str = "") -> skin.ReachView {
+    skin.ReachView { of: "0 it", now, open: now == .Chosen, sites: [skin.ReachSite { site: x.clone(), words: x.clone() } for x in sites], field: skin.SearchField { field: typed_at(typed, typed.len(), typed.len()) }, problem: problem.clone() }
+}
+
+/// One with every part, as the pictures have it.
+priv fn moth(sites: [ui.ImageId], removing: bool, move reach: skin.ReachView) -> skin.SettingsView {
+    let remove = if removing { option("extension-remove", "Remove Word Moth from Home?", "What it saved goes too. Other profiles keep theirs.", .Question { yes: "Remove", no: "Keep" }, 3) }
+        else { option("extension-remove", "Remove from this profile", "What it saved goes too", .Button { words: "Remove" }, 2) }
+    let v = ext_page([
+        group("", .Options { of: [option("extension-on", "On", "Looks up the word you mark", .Switch { on: true }, 2)] })
+        group("What it may do", .May { of: [may(skin.icons.CLIPBOARD, "Read what you copy"), may(skin.icons.GLOBE, "Read and change pages on the sites below")], below: "" })
+        group("Sites it may read and change", .Reach { of: move reach })
+        group("Where it shows", .Options { of: [
+            option("extension-pin", "Show in the sidebar", "Its button stands beside the address", .Switch { on: true }, 3)
+        ] })
+        group("More", .Options { of: [
+            option("extension-options", "Its own options", "Opens in a tab", .Button { words: "Open" }, 2)
+            option("extension-store", "Version 2.4.1", "From the Chrome Web Store. Updates by itself", .Button { words: "See it in the store" }, 3)
+            move remove
+        ] })
+    ])
+    v.head = .Some(skin.ExtensionHead { name: "Word Moth", icon: sites[LETTERS], on: true })
+    v
+}
+
+priv fn ublock() -> skin.SettingsView {
+    let v = ext_page([
+        group("", .Options { of: [option("extension-on", "On", "Blocks ads and trackers", .Switch { on: true }, 2)] })
+        group("What it may do", .May { of: [may(skin.icons.GLOBE, "Read and change everything on every website"), may(skin.icons.SHIELD, "Stop pages from loading ads and trackers")], below: "It needs every site to do its work. To pause it on one site, press its button and then the power sign." })
+        group("Where it shows", .Options { of: [option("extension-pin", "Show in the sidebar", "Its button stands beside the address", .Switch { on: true }, 3)] })
+        group("More", .Options { of: [
+            option("extension-options", "Its own options", "Filter lists and rules. Opens in a tab", .Button { words: "Open" }, 2)
+            option("extension-store", "Version 1.78.2", "Built into Bloodia and updated with it. It can be turned off, not removed", .Nothing, 3)
+        ] })
+    ])
+    v.head = .Some(skin.ExtensionHead { name: "uBlock Origin", plain: skin.icons.SHIELD, on: true })
+    v
+}
+
+/// One the engine says nothing of.
+priv fn unread_page(sites: [ui.ImageId]) -> skin.SettingsView {
+    let v = ext_page([
+        group("", .Options { of: [option("extension-on", "Could not read this extension", "Open this page again to try once more", .Nothing, 2)] })
+        group("More", .Options { of: [
+            option("extension-store", "Version 2.4.1", "From the Chrome Web Store. Updates by itself", .Button { words: "See it in the store" }, 3)
+            option("extension-remove", "Remove from this profile", "What it saved goes too", .Button { words: "Remove" }, 2)
+        ] })
+    ])
+    v.head = .Some(skin.ExtensionHead { name: "Word Moth", icon: sites[LETTERS], on: true })
+    v
+}
+
+/// One that waits for an answer, with long words everywhere and no picture.
+priv fn wordy() -> skin.SettingsView {
+    let v = ext_page([
+        group("", .Options { of: [skin.OptionRow { warns: true, ..option("extension-on", "Off", "The new version wants more", .Button { words: "Decide" }, 2) }] })
+        group("What it may do", .May { of: [
+            may(skin.icons.HISTORY, "See and change the pages you visited, on all your devices")
+            may(skin.icons.PUZZLE, "A sentence of the engine's that nobody has put into plain words yet, which can be as long as this one is and still has to be read to its very end, whatever the window")
+            may(skin.icons.GLOBE, "Read and change pages on a.example.test, b.example.test, c.example.test and 41 more")
+        ], below: "" })
+        group("Sites it may read and change", .Reach { of: reach_of(.All, []) })
+        group("More", .Options { of: [
+            option("extension-store", "Version 10.20.30.4000", "From a folder on this computer", .Nothing, 3)
+            option("extension-remove", "Remove A name that goes on and on, as \u{2026} from A long profile?", "What it saved goes too. Other profiles keep theirs.", .Question { yes: "Remove", no: "Keep" }, 3)
+        ] })
+    ])
+    v.head = .Some(skin.ExtensionHead { name: "A name that goes on and on, as names in a store often do", on: false })
+    v
+}
+
+fn extension_page_scenes(sites: [ui.ImageId], light: bool, end: str, mut list: Vec<Scene>) {
+    let two: Vec<str> = ["blood-lang.org", "dictionary.example.test"]
+    let odd: Vec<str> = ["https://a.example.test", "example.test and every site under it", "a.very.long.host.name.that.goes.on.and.on.and.has.its.real.owner.at.its.end.example.org"]
+    let refused = reach_of(.Chosen, odd, "other.test", "Word Moth does not ask for this site")
+    let sizes: [(str, f32, f32, skin.Frame); 3] = [("", 1440.0, 960.0, .Mac), ("-small", 1000.0, 700.0, .Linux), ("-narrow", 560.0, 900.0, .Linux)]
+    for (size, w, h, frame) in sizes {
+        // The list of sections stands above the column in a narrow one.
+        let above: f32 = if w < 700.0 { 560.0 } else { 0.0 }
+        for (name, v, down) in [
+            ("one", moth(sites, false, reach_of(.Chosen, two)), 0.0f32), ("remove", moth(sites, true, reach_of(.Chosen, two)), 9000.0), ("ublock", ublock(), 0.0), ("unread", unread_page(sites), 0.0)
+            ("refused", moth(sites, false, refused.clone()), 330.0), ("wordy", wordy(), 0.0), ("wordy-foot", wordy(), 9000.0)
+        ] {
+            let win = with_settings(sites, frame, light)
+            let shown = v.clone()
+            shown.search = skin.SettingSearch { keys: if frame == .Mac { "\u{2318}F" } else { "Ctrl+F" } }
+            shown.scroll = std.num.min(above + down, skin.settings_shape(frame, w, h, 280.0, shown).room())
+            if name == "remove" && w > 1200.0 { shown.scroll = 430.0 }
+            win.body = .Settings(shown)
+            list.push(Scene { name: "settings-extension-$name$size$end", w, h, win })
+        }
+    }
+}

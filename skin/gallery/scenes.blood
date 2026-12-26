@@ -48,6 +48,8 @@ const PAPER: u64 = 22
 pub const SITES: u64 = 23
 /// After the strip.
 pub const INK: u64 = 23
+/// The camera without its color.
+const GRAY: u64 = 24
 
 priv fn tab(id: u64, title: str, icon: ui.ImageId) -> skin.TabRow { skin.TabRow { id, title: title.clone(), icon } }
 
@@ -208,6 +210,13 @@ priv fn with_menu(move win: skin.WindowView, kind: skin.MenuKind) -> skin.Window
                 .Line, entry(5, "Mute", ""), .Line, entry(6, "Close", "Ctrl+W"), entry(7, "Close others", "")
             ]
         }
+        .Extension => {
+            let (x, y) = skin.extension_menu_spot(win.frame, win.side, 3, 1)
+            skin.MenuView {
+                kind, x, y, w: skin.EXTENSION_MENU_W, active: .Some(0)
+                items: [entry(0, "Options", ""), entry(2, "Take out of the sidebar", ""), entry(3, "Word Moth in settings", ""), .Line, entry(4, "Remove", "")]
+            }
+        }
     })
     win
 }
@@ -276,10 +285,13 @@ pub fn scenes(sites: [ui.ImageId]) -> Vec<Scene> {
     }
     more_scenes(sites, mut list)
     strip_scenes(sites, mut list)
+    extension_scenes(sites, mut list)
+    question_scenes(sites, mut list)
     sited_scenes(sites, mut list)
     offered_scenes(sites, mut list)
     password_scenes(sites, mut list)
     popup_scenes(sites, mut list)
+    side_panel_scenes(sites, mut list)
     moments(sites, mut list)
     backdrops(sites, mut list)
     for light in [false, true] { list.push(Scene { name: if light { "small-blood-light" } else { "small-blood-dark" }, w: skin.SMALL_W, h: skin.SMALL_H, win: main_window(sites, .Mac, light) }) }

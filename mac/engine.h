@@ -7,6 +7,7 @@
 @class ArdiaCoreTab;
 
 @interface ArdiaCoreProfile : NSObject
+- (NSString *)loadComponentExtension:(NSString *)path;
 @property(readonly) NSString *path;
 @property(readonly) BOOL offTheRecord;
 @property BOOL passwordsOffered;
@@ -47,6 +48,8 @@
 @property(nonatomic) NSColor *contentsBackgroundColor;
 - (void)loadURL:(NSString *)url userInitiated:(BOOL)userInitiated;
 - (void)loadIfNeeded;
+// `code` hands its answer as JSON to `post('result', json)`.
+- (void)evaluate:(NSString *)code completion:(void (^)(NSString *json))completion;
 - (void)goBack;
 - (void)goForward;
 - (void)reload;
@@ -85,6 +88,8 @@
 - (NSInteger)adoptTab:(ArdiaCoreTab *)tab;
 - (NSArray<ArdiaCoreTab *> *)tabsForProfile:(ArdiaCoreProfile *)profile;
 - (void)activateTab:(ArdiaCoreTab *)tab;
+// A page of an extension that is no tab, or nil. It closes with `closeNow`.
+- (ArdiaCoreTab *)openExtensionView:(NSString *)url profile:(ArdiaCoreProfile *)profile kind:(NSString *)kind;
 - (void)showInactive;
 - (void)close;
 @end

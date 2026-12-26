@@ -1,0 +1,216 @@
+/// Which other browsers a person has here, their profiles, and what each could give. Files are looked for, not opened, but for
+/// the one in which a browser keeps the names of its profiles. The table and the rules follow Ardia 0.2.53.
+namespace importer
+
+@derive(Copy, Eq, Show)
+pub enum System { Linux, Mac }
+
+@derive(Copy, Eq, Show)
+pub enum Family { Chromium, Arc, Firefox, Safari }
+
+/// What can come over.
+@derive(Copy, Eq, Show)
+pub enum Kind { Bookmarks, History, Tabs, Passwords, Extensions }
+
+/// Where to look. Tests make a home up.
+pub struct Places {
+    pub system: System
+    pub home: str
+    /// `$XDG_CONFIG_HOME`, when it is set to a full path. Only Linux has it.
+    pub config: Option<str> = .None
+}
+
+/// A browser that has a folder here.
+@derive(Eq, Show)
+pub struct Found {
+    /// Stays the same for good.
+    pub id: str
+    pub name: str
+    pub family: Family
+    /// The one in use first, where the browser says which that is.
+    pub profiles: Vec<Profile>
+    /// The system does not let Bloodia look into the folder. That is not the same as nothing being there.
+    pub refused: bool
+}
+
+@derive(Eq, Show)
+pub struct Profile {
+    /// Its folder. The readers take it as it is.
+    pub folder: str
+    /// As the person named it. Text to show, never to trust.
+    pub name: str
+    /// What it has files for. How much is in them, or whether they can be read, is not known yet.
+    pub kinds: Vec<Kind>
+}
+
+struct Browser {
+    id: str
+    name: str
+    family: Family
+    /// Below the home folder on Linux. Empty where there is no such version.
+    linux: Vec<str>
+    /// Below `Library/Application Support`, but for Safari's. Empty where there is no such version.
+    mac: str
+    /// The folder is a profile itself, as Opera has it.
+    is_profile: bool = false
+}
+
+/// More is not a person's doing.
+pub const MAX_PROFILES: u64 = 100
+/// How many folders are looked into for one. A browser's own list names all it has, so the rest is only for a damaged list.
+const MAX_TRIED: u64 = 400
+priv const MAX_NAME: u64 = 200
+/// The file with the names of the profiles.
+const MAX_NAMES_FILE: u64 = 16 * 1024 * 1024
+
+/// The ones people come from most are first.
+priv fn browsers() -> Vec<Browser> {
+    [
+        chromium("chrome", "Chrome", ".config/google-chrome", "Google/Chrome")
+        chromium("dia", "Dia", "", "Dia/User Data")
+        Browser { id: "arc", name: "Arc", family: .Arc, linux: [], mac: "Arc/User Data" }
+        chromium("brave", "Brave", ".config/BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser")
+        chromium("edge", "Edge", ".config/microsoft-edge", "Microsoft Edge")
+        Browser { id: "firefox", name: "Firefox", family: .Firefox, mac: "Firefox", linux: [
+            ".config/mozilla/firefox", ".mozilla/firefox", "snap/firefox/common/.mozilla/firefox",
+            ".var/app/org.mozilla.firefox/config/mozilla/firefox", ".var/app/org.mozilla.firefox/.mozilla/firefox"
+        ] }
+        Browser { id: "safari", name: "Safari", family: .Safari, linux: [], mac: "Library/Safari" }
+        Browser { id: "zen", name: "Zen", family: .Firefox, linux: [".config/zen", ".zen"], mac: "zen" }
+        chromium("vivaldi", "Vivaldi", ".config/vivaldi", "Vivaldi")
+        Browser { id: "opera", name: "Opera", family: .Chromium, linux: [], mac: "com.operasoftware.Opera", is_profile: true }
+        Browser { id: "operaGX", name: "Opera GX", family: .Chromium, linux: [], mac: "com.operasoftware.OperaGX", is_profile: true }
+        chromium("chromium", "Chromium", ".config/chromium", "Chromium")
+        chromium("helium", "Helium", ".config/net.imput.helium", "net.imput.helium")
+        chromium("aside", "Aside", "", "Aside")
+        chromium("island", "Island", "", "Island")
+        chromium("chromeBeta", "Chrome Beta", ".config/google-chrome-beta", "Google/Chrome Beta")
+        chromium("chromeDev", "Chrome Dev", ".config/google-chrome-unstable", "Google/Chrome Dev")
+        chromium("chromeCanary", "Chrome Canary", ".config/google-chrome-canary", "Google/Chrome Canary")
+        chromium("braveBeta", "Brave Beta", ".config/BraveSoftware/Brave-Browser-Beta", "BraveSoftware/Brave-Browser-Beta")
+        chromium("braveNightly", "Brave Nightly", ".config/BraveSoftware/Brave-Browser-Nightly", "BraveSoftware/Brave-Browser-Nightly")
+        chromium("braveDev", "Brave Dev", "", "BraveSoftware/Brave-Browser-Dev")
+        chromium("braveOrigin", "Brave Origin", "", "BraveSoftware/Brave-Origin")
+        chromium("braveOriginBeta", "Brave Origin Beta", "", "BraveSoftware/Brave-Origin-Beta")
+        chromium("braveOriginNightly", "Brave Origin Nightly", "", "BraveSoftware/Brave-Origin-Nightly")
+        chromium("edgeBeta", "Edge Beta", ".config/microsoft-edge-beta", "Microsoft Edge Beta")
+        chromium("edgeDev", "Edge Dev", ".config/microsoft-edge-dev", "Microsoft Edge Dev")
+        chromium("edgeCanary", "Edge Canary", "", "Microsoft Edge Canary")
+        chromium("vivaldiSnapshot", "Vivaldi Snapshot", ".config/vivaldi-snapshot", "Vivaldi Snapshot")
+    ]
+}
+
+priv fn chromium(id: str, name: str, linux: str, mac: str) -> Browser {
+    let paths: Vec<str> = if linux.is_empty() { [] } else { [linux.clone()] }
+    match id {
+        "chrome" => paths.push(".var/app/com.google.Chrome/config/google-chrome")
+        "brave" => paths.push(".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser")
+        "edge" => paths.push(".var/app/com.microsoft.Edge/config/microsoft-edge")
+        "chromium" => {
+            paths.push("snap/chromium/common/chromium")
+            paths.push(".var/app/org.chromium.Chromium/config/chromium")
+        }
+        _ => {}
+    }
+    Browser { id: id.clone(), name: name.clone(), family: .Chromium, linux: paths, mac: mac.clone() }
+}
+
+/// The browsers with a profile here, and those whose folder the system keeps closed.
+pub fn find_browsers(places: Places) -> Vec<Found> needs { Source, std.sys.Fs } {
+    let out: Vec<Found> = []
+    for b in browsers() {
+        let found = Found { id: b.id.clone(), name: b.name.clone(), family: b.family, profiles: [], refused: false }
+        for root in b.folders(places) { b.look_in(root, mut found) }
+        if !found.profiles.is_empty() { found.refused = false }
+        if found.refused || !found.profiles.is_empty() { out.push(move found) }
+    }
+    out
+}
+
+/// The folders it may have, the likelier one first.
+priv fn Browser.folders(b: Browser, places: Places) -> Vec<str> {
+    if places.system == .Mac {
+        if b.mac.is_empty() { return [] }
+        let below = if b.family == .Safari { b.mac.clone() } else { "Library/Application Support/${b.mac}" }
+        return [std.path.join(places.home, below)]
+    }
+    let out: Vec<str> = []
+    for path in b.linux {
+        if places.config is .Some(config) {
+            if path.starts_with(".config/") { out.push(std.path.join(config, path[8..path.len()].clone())) }
+        }
+        out.push(std.path.join(places.home, path))
+    }
+    out
+}
+
+priv fn Browser.look_in(b: Browser, folder: str, mut found: Found) needs { Source, std.sys.Fs } {
+    // The way to the folder may have links in it. From here on nothing may be one.
+    let (root, names): (str, Vec<str>) = try {
+        let root = std.sys.Fs.resolve(folder)?
+        let names = [e.name.clone() for e in std.sys.Fs.list(root)?]
+        (move root, move names)
+    } catch {
+        std.sys.IoError { kind: .Denied, .. } => { found.refused = true; return }
+        std.sys.IoError { .. } => return
+    }
+    let profiles = match b.family {
+        .Chromium => b.chromium_profiles(root, names)
+        .Arc => arc_profiles(b.chromium_profiles(root, names), folder)
+        .Firefox => firefox_profiles(root)
+        .Safari => safari_profiles(root)
+    }
+    for p in profiles {
+        // Two of the folders can be one, by a link on the way.
+        if found.profiles.len() < MAX_PROFILES && !found.profiles.any({ had => had.folder == p.folder }) { found.profiles.push(p.clone()) }
+    }
+}
+
+/// What stands at a place in a browser's folder.
+@derive(Copy, Eq, Show)
+enum Look {
+    File
+    Folder
+    /// Nothing, or nothing to be used: a link, or a thing that is neither file nor folder.
+    Nothing
+    /// The system does not say.
+    Refused
+}
+
+/// Looks at `inside` in the folder `root`, which has no link in it. `inside` may come from a file.
+fn look(root: str, inside: str) -> Look needs { std.sys.Fs } {
+    if inside.contains("\0") { return .Nothing }
+    let at = root.clone()
+    let last = Look.Nothing
+    for part in inside.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return .Nothing }
+        at = std.path.join(at, part)
+        last = try {
+            match std.sys.Fs.lstat(at)?.kind { .File => Look.File, .Dir => Look.Folder, _ => Look.Nothing }
+        } catch {
+            std.sys.IoError { kind: .Denied, .. } => Look.Refused
+            std.sys.IoError { .. } => Look.Nothing
+        }
+        if last == .Nothing || last == .Refused { return last }
+    }
+    last
+}
+
+/// Whether one of the files or folders is there. One that the system does not let us see counts: the reader will say so.
+fn has(folder: str, names: Vec<str>) -> bool needs { std.sys.Fs } {
+    for name in names { if look(folder, name) != .Nothing { return true } }
+    false
+}
+
+/// A name from a file, fit to be kept: short, and without what would break a line.
+fn name_of(text: str, otherwise: str) -> str {
+    let clean = ""
+    let at: u64 = 0
+    while at < text.len() && clean.len() < MAX_NAME {
+        let c = std.text.decode_char(text, at)
+        if c.c >= 32 && (c.c < 127 || c.c >= 160) { clean.push(text[at..at + c.len]) }
+        at += c.len
+    }
+    let name = clean.trim()
+    if name.is_empty() { otherwise.clone() } else { name }
+}

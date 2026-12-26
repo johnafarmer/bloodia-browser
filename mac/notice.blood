@@ -59,6 +59,10 @@ priv fn event_of(n: Notice, text: str) -> Option<app.Event> {
         41 => return .Some(extension_question(n.page, text))
         42 => return extension_key(n.window, text)
         43 => return .Some(.Extension { news: .Pressed { page, extension: text.clone(), opens: .Some(.Popup) } })
+        46 => return .Some(.Extension { news: .ViewSized { view: app.ViewId { n: n.value }, width: n.flags >> 16, height: n.flags & 0xFFFF } })
+        47 => return .Some(.Extension { news: .ViewPressed { view: app.ViewId { n: n.value } } })
+        48 => return .Some(.Extension { news: .ViewClosed { view: app.ViewId { n: n.value }, failed: on } })
+        49 => return .Some(.Extension { news: .PanelAsked { page, extension: text.clone(), open: on } })
         21 => .Progress { percent: std.num.min(n.flags, 100).to_u8() }
         24 => return .Some(.Found { page, count: n.value, active: n.flags.to_u64(), done: n.window != 0 })
         30 => {
@@ -77,6 +81,7 @@ priv fn event_of(n: Notice, text: str) -> Option<app.Event> {
         37 => return offered(page, n.value, text)
         38 => return .Some(.OfferGone { page, n: n.value })
         32 => return .Some(.AskGone { id: text.clone() })
+        45 => return .Some(.Extended { profile: app.ProfileId { n: n.value } })
         _ => return .None
     }
     .Some(.PageChanged { page, change })

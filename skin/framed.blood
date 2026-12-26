@@ -30,19 +30,31 @@ fn framed(mut v: ui.View<Act>, key: str, at: ui.Rect, look: Look, body: |mut ui.
 }
 
 /// A framed panel at `at`, a `hung_box`, over everything else in the window. Escape and a press anywhere outside send
-/// `close`, and the press does nothing more.
+/// `close`. See `closes_outside`.
 fn hung(mut v: ui.View<Act>, key: str, win: WindowView, at: ui.Rect, close: Act, look: Look, body: |mut ui.View<Act>| -> ()) {
     let all = ui.Rect.new(0.0, 0.0, look.w, look.h)
     place(mut v, key, all, v.style(ui.Style { overlay: true })) { mut v =>
         v.key(.Escape, ui.Mods {}, close.clone())
         hot(mut v, win.keys)
         place(mut v, "away", all, ui.StyleId.none()) { mut _v => }
-        closes_outside(mut v, at, close)
+        closes_outside(mut v, at, close, win.extensions_beside(at, look))
         if win.side_shown || win.peek {
             if cut_row(win.frame, win.side, win.sidebar, at.bottom()) is .Some(rest) { fill(mut v, "cut", rest, look.p.chrome) }
+            if cut_head(win, at.y) is .Some(rest) { fill(mut v, "cut-head", rest, look.p.chrome) }
         }
         framed(mut v, "panel", at, look, body)
     }
+}
+
+/// What is left in sight of a row above the pins that a panel with its top at `y` cuts through. It is covered whole.
+fn cut_head(win: WindowView, y: f32) -> Option<ui.Rect> {
+    let at = parts(win.frame, win.side, 0)
+    // Where each row begins, and where what is in it ends. The header of macOS ends above every panel.
+    for (top, foot) in [(at.header, at.header + 37.0), (at.profile, at.profile + 39.0), (at.address, at.pins - 1.0)] {
+        if win.frame == .Mac && top == at.header { continue }
+        if y > top && y < foot { return .Some(ui.Rect.new(0.0, top, win.side, y - top)) }
+    }
+    .None
 }
 
 /// What is left in sight of the pins or the tab row that a panel ending at `foot` cuts through. It is covered whole.

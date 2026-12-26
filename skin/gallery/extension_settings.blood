@@ -1,0 +1,87 @@
+/// The extensions on the settings page.
+namespace skin.gallery
+
+priv fn ext_row(name: str, note: str, icon: ui.ImageId, on: bool = true, end: skin.RowEnd = .Switch) -> skin.ExtensionEntry {
+    skin.ExtensionEntry { of: 0, id: name.clone(), name: name.clone(), note: note.clone(), icon, on, warns: end == .Decide || (end == .None && !on), end }
+}
+
+priv fn ext_group(key: str, title: str, of: Vec<skin.ExtensionEntry>, blank: skin.NoExtensions = .None) -> skin.SettingGroup {
+    skin.SettingGroup { title: title.clone(), body: .Extensions { key: key.clone(), profile: 0, of: of.clone(), blank, store: key == "added" } }
+}
+
+priv fn ublock_group(on: bool) -> skin.SettingGroup {
+    ext_group("built-in", "Built in", [skin.ExtensionEntry { plain: skin.icons.SHIELD, ..ext_row("uBlock Origin", if on { "Blocks ads and trackers, on every site" } else { "Off. Ads and trackers load" }, ui.ImageId.none(), on) }])
+}
+
+priv fn profile_choice(name: str) -> skin.SettingGroup {
+    skin.SettingGroup { title: "Profile", body: .Options { of: [skin.OptionRow { id: "extensions-of", name: "Show the extensions of", note: "Each profile has its own", control: .Choices { now: name.clone() } }] } }
+}
+
+fn ext_page(groups: Vec<skin.SettingGroup>, keys: str = "Ctrl+F") -> skin.SettingsView {
+    skin.SettingsView { section: .Extensions, sections: [x.is for x in skin.SECTIONS], search: skin.SettingSearch { keys: keys.clone() }, groups: groups.clone() }
+}
+
+priv fn six_extensions(sites: [ui.ImageId]) -> Vec<skin.ExtensionEntry> {
+    [
+        ext_row("Long Scroll", "Off", sites[CODE], false)
+        ext_row("Paper Lantern", "Off. The new version wants more", sites[WEATHER], false, .Decide)
+        ext_row("Side Quill", "Only when you click it", sites[FEATHER])
+        ext_row("Tab Broom", "Does not read pages", ui.ImageId.none())
+        ext_row("Tide Timer", "On every site it asks for", sites[CLOCK])
+        ext_row("Word Moth", "On 2 sites", sites[MAIL])
+    ]
+}
+
+/// Names of any length and script, one without a picture, and those that a rule on the computer holds.
+priv fn odd_extensions(sites: [ui.ImageId]) -> Vec<skin.ExtensionEntry> {
+    [
+        ext_row("A name that goes on and on, as names of extensions in a store often do, to be found by every word that anyone could ever type", "On every site it asks for", sites[MAIL])
+        ext_row("A name that goes on and on, and waits for an answer about what its new version would like to do", "Off. The new version wants more", sites[CODE], false, .Decide)
+        ext_row("Held off", "Blocked by a rule on this computer", ui.ImageId.none(), false, .None)
+        ext_row("Held on", "Set by a rule on this computer", sites[PIN], true, .None)
+        ext_row("No picture", "On every website", ui.ImageId.none())
+        ext_row("No picture and off", "Off", ui.ImageId.none(), false)
+    ]
+}
+
+fn extension_settings_scenes(sites: [ui.ImageId], light: bool, end: str, mut list: Vec<Scene>) {
+    let some: Vec<skin.SettingGroup> = [profile_choice("Home"), ublock_group(true), ext_group("added", "Added by you", six_extensions(sites))]
+    let none: Vec<skin.SettingGroup> = [profile_choice("Home"), ublock_group(true), ext_group("added", "Added by you", [])]
+    let odd: Vec<skin.SettingGroup> = [profile_choice("A profile with a long name"), ublock_group(false), ext_group("added", "Added by you", odd_extensions(sites))]
+    let sizes: [(str, f32, f32, skin.Frame); 3] = [("", 1440.0, 960.0, .Mac), ("-small", 1000.0, 700.0, .Linux), ("-narrow", 560.0, 900.0, .Linux)]
+    for (size, w, h, frame) in sizes {
+        for (name, groups) in [("extensions", some.clone()), ("extensions-none", none.clone()), ("extensions-odd", odd.clone())] {
+            let win = with_settings(sites, frame, light)
+            let v = ext_page(groups, if frame == .Mac { "\u{2318}F" } else { "Ctrl+F" })
+            // The list of sections stands above the column there.
+            if w < 700.0 { v.scroll = 560.0 }
+            win.body = .Settings(v)
+            list.push(Scene { name: "settings-$name$size$end", w, h, win })
+        }
+    }
+    // The engine has listed them once, and nothing it says is sure now.
+    let unsure = with_settings(sites, .Linux, light)
+    let rows: Vec<skin.ExtensionEntry> = [skin.ExtensionEntry { note: "", on: true, warns: false, end: .None, ..e.clone() } for e in six_extensions(sites)]
+    unsure.body = .Settings(ext_page([ublock_group(true), ext_group("added", "Added by you", rows, .Unreadable)]))
+    list.push(Scene { name: "settings-extensions-unsure$end", w: 1000.0, h: 700.0, win: unsure })
+    for (name, blank) in [("waiting", skin.NoExtensions.Waiting), ("unread", .Unreadable)] {
+        let win = with_settings(sites, .Linux, light)
+        win.body = .Settings(ext_page([ublock_group(true), ext_group("added", "Added by you", [], blank)]))
+        list.push(Scene { name: "settings-extensions-$name$end", w: 1000.0, h: 700.0, win })
+    }
+    let choosing = with_settings(sites, .Mac, light)
+    choosing.body = .Settings(ext_page(some))
+    if skin.settings_shape(.Mac, 1440.0, 960.0, 280.0, ext_page(some)).choices_spot(ext_page(some), "extensions-of") is .Some((x, y)) {
+        choosing.menu = .Some(skin.MenuView { x, y, w: skin.CHOICES_W, active: .Some(1), items: [.Entry { id: i, label: ["Home", "Work"][i].clone(), keys: "", enabled: true, checked: i == 0 } for i in 0..2] })
+    }
+    list.push(Scene { name: "settings-extensions-choosing$end", w: 1440.0, h: 960.0, win: choosing })
+    let found = with_settings(sites, .Mac, light)
+    let results = skin.SettingResults { title: "Found 2 extensions", typed: ["t"], sections: [skin.FoundSection { section: .Extensions, first: 0 }] }
+    let v = ext_page([ext_group("found", "", six_extensions(sites)[3..5].to_vec())])
+    v.search = skin.SettingSearch { field: typed_at("t", 1, 1), typing: true, results: .Some(results) }
+    found.body = .Settings(v)
+    list.push(Scene { name: "settings-extensions-found$end", w: 1440.0, h: 960.0, win: found, typing: true })
+    let keyed = with_settings(sites, .Linux, light)
+    keyed.body = .Settings(ext_page([ublock_group(true), ext_group("added", "Added by you", six_extensions(sites))]))
+    list.push(Scene { name: "settings-extensions-focus$end", w: 1000.0, h: 700.0, win: keyed, tabs: 41 })
+}

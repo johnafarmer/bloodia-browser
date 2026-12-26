@@ -85,5 +85,13 @@ pub const OFFER_PASSWORDS: Switch = Switch {
     usual: true
 }
 
+pub const UBLOCK_ON: Switch = Switch {
+    about: About {
+        id: "ublock", section: .Extensions, title: "Comes with Bloodia", name: "uBlock Origin", note: "Blocks ads and trackers", words: "ad blocker adblock tracking privacy filter"
+        whose: .Profile, by_engine: true
+    }
+    usual: true
+}
+
 /// All of them, in the order of the page.
-pub fn all_settings() -> Vec<Setting> { [START.plain(), DOWNLOADS.plain(), THEME.plain(), NEW_TAB.plain(), PICTURE.plain(), DIM.plain(), BLOOD.plain(), SEARCH_ENGINE.plain(), OFFER_PASSWORDS.plain()] }
+pub fn all_settings() -> Vec<Setting> { [START.plain(), DOWNLOADS.plain(), THEME.plain(), NEW_TAB.plain(), PICTURE.plain(), DIM.plain(), BLOOD.plain(), SEARCH_ENGINE.plain(), OFFER_PASSWORDS.plain(), UBLOCK_ON.plain()] }

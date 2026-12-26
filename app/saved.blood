@@ -110,6 +110,27 @@ pub fn Model.to_saved(m: Model) -> SavedSession {
     SavedSession { profiles, windows }
 }
 
+/// The most bytes `to_saved` can take in a file, whatever the text: a character can become six there.
+fn Model.saved_size(m: Model) -> u64 {
+    let size: u64 = 1000
+    for p in m.profiles {
+        size += 100 + 6 * p.name.len()
+        for t in p.parked { size += t.saved_size() }
+    }
+    for w in m.windows {
+        size += 400
+        for l in w.lists {
+            size += 200
+            for g in l.groups { size += 60 + 6 * g.name.len() }
+            for t in l.tabs { size += t.saved_size() }
+        }
+    }
+    size
+}
+
+/// The same for one tab.
+fn Tab.saved_size(t: Tab) -> u64 { 240 + 6 * (t.address().len() + t.title.len() + saved_icon(t.icon).len() + t.home.len()) }
+
 pub fn ProfileId.to_hex(p: ProfileId) -> str { std.text.fmt_hex_u64(p.n, 16) }
 
 /// Only the 16 lowercase hex digits `to_hex` writes.
@@ -224,10 +245,10 @@ pub fn Model.restore_history(mut m: Model, profile: ProfileId, move pages: Vec<V
     let .Some(p) = m.profile_index(profile) else { return }
     pages.retain { v => is_web(v.address) && v.address.len() <= MAX_VISITED_ADDRESS && v.count > 0 }
     for v in mut pages {
-        v.last = std.num.min(v.last, now)
+        v.check(now)
         v.title = clip(v.title, MAX_TITLE)
     }
     pages.sort_by_key { v => v.last }
-    if pages.len() > MAX_VISITED { pages.drop_front(pages.len() - MAX_VISITED) }
     m.profiles[p].history.pages = move pages
+    m.profiles[p].history.trim()
 }

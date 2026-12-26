@@ -1,0 +1,21 @@
+namespace importer
+
+fn read_one(root: str, profile: str) -> str needs { SQLite } fails { ReadError } {
+    let rows = Rows.open(root, profile, .ChromiumHistory)?
+    defer rows.close()
+    if rows.next()? && rows.integer(2)? > 0 { return rows.text(0)? }
+    ""
+}
+
+test "a broken database is an answer and its copy goes away" {
+    provide { std.Unsafe } { provide { SQLite, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("db")?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$root/source")?
+        std.sys.write_text("$root/source/History", "SQLite format")?
+        assert (try read_one(root, "$root/source")).err() == .Some(.Changed)
+        assert (try once_more() { try read_one(root, "$root/source") }).err() == .Some(.Damaged)
+        assert !std.sys.Fs.exists("$root/.bloodia-import")?
+    } }
+}

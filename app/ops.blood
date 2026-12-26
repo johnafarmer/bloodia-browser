@@ -82,6 +82,17 @@ pub enum EngineOp {
     Zoom { page: PageId, percent: u16 }
     /// Asks the engine about sites in `profile`, as `SiteCall.service` says. Answer once with `SitesReplied`.
     CallSites { profile: ProfileId, call: SiteCall }
+    /// Writes what is still to be cleared down with `store.keep_clearing`, or takes that away for an empty `body`. Answer with
+    /// `ClearingKept`, under the same `n`.
+    KeepClearing { n: u64, body: str }
+    /// Writes the session and the history of `profile`, or its bookmarks, down at once, with `Store.save_without_trace`, so that nothing on disk
+    /// still holds what they no longer do. Answer with `SavedWithoutTrace`.
+    SaveWithoutTrace { profile: ProfileId, what: Trace }
+    /// Asks the engine to take something out of what it keeps for `profile`, as `ClearCall.service` says. Answer once with
+    /// `ClearReplied`.
+    CallClear { profile: ProfileId, call: ClearCall }
+    /// Asks the system for the person's time zone between two times, in milliseconds. Answer with `ZoneTold`, by `Zone.read`.
+    AskZone { from: u64, to: u64 }
     /// Refuses a page the engine offered in `PageOffered`.
     RefuseOffer { adopt: str }
     /// The person drags the window by its title bar, from the press that has just come in. Let the system move it.
@@ -105,8 +116,15 @@ pub enum EngineOp {
     DropPicture
     /// Writes the settings down with `store.keep_settings`. `Browser.is_light` says how windows look now.
     KeepSettings { body: str }
+    /// Does this on the thread for long work, which `UsePicture` uses too, never at the same time. Answer with `Imported`, exactly
+    /// once.
+    Import { work: ImportWork }
     /// About extensions; see `ExtensionOp`.
     Extension { op: ExtensionOp }
+    /// Loads the extension in this profile, or puts it out. It lies in the app's `Resources/Extensions`. Opens the profile when
+    /// it is not. Answer an `on` with `Extended`, exactly once: when `BuiltIn.ready` says so, or as soon as it can not be loaded.
+    /// See `BuiltIn` for the page to keep open meanwhile. A newer `Extend` for the profile takes the place of an older one.
+    Extend { profile: ProfileId, extension: BuiltIn, on: bool }
     /// Ends the app. The engine first asks every page that wants to keep unsaved work, and the person may stay: then send
     /// `QuitCancelled`.
     Quit
@@ -134,6 +152,8 @@ pub enum Event {
     WindowClosed { window: WindowId }
     /// The window fills the whole screen now, or no longer does, whoever asked for it.
     WindowFilled { window: WindowId, on: bool }
+    /// The window is maximized now, or no longer is, whoever did it. Only extensions are told, so macOS does not send it.
+    WindowMaximized { window: WindowId, on: bool }
     /// A key Bloodia took while a page had the keyboard, because `takes_key` said so, or `takes_leftover_key` after the page left
     /// it alone. A key the scene saw is not one.
     KeyPressed { window: WindowId, chord: Chord }
@@ -143,6 +163,8 @@ pub enum Event {
     /// A control in the window sent this.
     Message { window: WindowId, msg: Msg }
     PageOpened { page: PageId }
+    /// The answer to `Extend`, whether or not the extension works now.
+    Extended { profile: ProfileId }
     /// What the engine says about a page, one `PageChange` for each kind of news.
     PageChanged { page: PageId, change: PageChange }
     /// The page asked for the whole screen, or left it.
@@ -174,7 +196,8 @@ pub enum Event {
     PageOffered { opener: Option<PageId>, adopt: str, url: str, background: bool }
     /// A page that no page opened, such as one an extension opens. It waits like one in `PageOffered` and gets the same
     /// answers. The engine made it for `window` and `profile`. For `None` it was asked for in a new window.
-    PageArrived { window: Option<WindowId>, profile: ProfileId, adopt: str, url: str, background: bool }
+    /// `before` is the page whose tab it goes above. Without one it goes to the end.
+    PageArrived { window: Option<WindowId>, profile: ProfileId, adopt: str, url: str, background: bool, before: Option<PageId> = .None }
     /// A page asks for something only the person can give. Bloodia answers with `Answer`.
     Asked { ask: Ask }
     /// The engine took the question back, because its page went elsewhere or needs no answer any more.
@@ -188,12 +211,23 @@ pub enum Event {
     OfferGone { page: PageId, n: u64 }
     /// The engine's reply to `CallSites`, or nothing when it could not be asked.
     SitesReplied { profile: ProfileId, call: SiteCall, reply: str }
+    /// The answer to `KeepClearing`: whether it is on disk. Also true when this run has no folder and saves nothing.
+    ClearingKept { n: u64, ok: bool }
+    /// The answer to `SaveWithoutTrace`: whether all of it is on disk. Also true when this run has no folder and saves nothing.
+    /// False when there is one that could not be used at the start: what lies there stays.
+    SavedWithoutTrace { profile: ProfileId, what: Trace, ok: bool }
+    /// The engine's reply to `CallClear`, or nothing when it could not be asked.
+    ClearReplied { profile: ProfileId, call: ClearCall, reply: str }
+    /// The answer to `AskZone`.
+    ZoneTold { zone: Zone }
     /// The platform refused what a page asked for. The person is told. `page` is `None` when the platform does not know it.
     Refused { page: Option<PageId>, wish: Wish }
     /// The answer to `AskFile`. `None` when the person called it off, the window closed or it failed.
     FilePicked { window: WindowId, kind: FileKind, path: Option<str> }
     /// The system has no picker to show, or it broke. The person is told. `FilePicked` follows.
     PickerFailed { window: WindowId }
+    /// The answer to `Import`.
+    Imported { news: ImportNews }
     /// The answers to `UsePicture`.
     PictureReady
     PictureFailed
@@ -213,7 +247,7 @@ pub enum Event {
 pub fn Event.window(e: Event) -> Option<WindowId> {
     match e {
         .WindowReady { window, .. } | .WindowFailed { window } | .WindowResized { window, .. } | .WindowFocused { window } => .Some(window)
-        .WindowBlurred { window } | .WindowFilled { window, .. } => .Some(window)
+        .WindowBlurred { window } | .WindowFilled { window, .. } | .WindowMaximized { window, .. } => .Some(window)
         .WindowClosed { window } | .KeyPressed { window, .. } | .PagePressed { window, .. } | .Message { window, .. } => .Some(window)
         .FilePicked { window, .. } | .PickerFailed { window } => .Some(window)
         _ => .None

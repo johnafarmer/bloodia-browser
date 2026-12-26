@@ -1,0 +1,41 @@
+/// What a person does with bookmarks, as `Msg.Bookmark` brings it. What the rules refuse changes nothing.
+namespace app
+
+@derive(Eq, Show)
+pub enum BookmarkAct {
+    /// Saves the page the tab is on, under its title and at the end of the bar. A page that is saved already is not saved twice.
+    SaveTab { tab: TabId }
+    /// Saves an address the person typed, which is read as the command bar reads it.
+    Save { address: str, title: str, place: BookmarkPlace }
+    MakeFolder { title: str, place: BookmarkPlace }
+    Rename { id: BookmarkId, title: str }
+    /// Gives a page another address, typed like that of `Save`.
+    Point { id: BookmarkId, address: str }
+    /// Moves these in the order given, side by side.
+    Move { ids: Vec<BookmarkId>, place: BookmarkPlace }
+    /// Removes these and all they hold.
+    Remove { ids: Vec<BookmarkId> }
+    /// Brings back what the last `Remove` took.
+    PutBack
+}
+
+fn Browser.change_bookmarks(mut b: Browser, profile: ProfileId, act: BookmarkAct) {
+    let .Some(p) = b.model.profile_index(profile) else { return }
+    let now = b.clock
+    match act {
+        .SaveTab { tab } => {
+            let .Some(s) = b.model.spot(tab) else { return }
+            if b.model.windows[s.w].lists[s.l].profile != profile { return }
+            let address = savable(b.model.at(s).url) ?? return
+            if b.model.profiles[p].bookmarks.saved(address).is_some() { return }
+            let _ = b.model.profiles[p].bookmarks.save(address, b.model.at(s).title.clone(), .Into { folder: BOOKMARKS_BAR }, now)
+        }
+        .Save { address, title, place } => { let _ = b.model.profiles[p].bookmarks.save(address, title, place, now) }
+        .MakeFolder { title, place } => { let _ = b.model.profiles[p].bookmarks.make_folder(title, place, now) }
+        .Rename { id, title } => { let _ = b.model.profiles[p].bookmarks.rename(id, title) }
+        .Point { id, address } => { let _ = b.model.profiles[p].bookmarks.point(id, address) }
+        .Move { ids, place } => { let _ = b.model.profiles[p].bookmarks.move_to(ids, place) }
+        .Remove { ids } => { let _ = b.model.profiles[p].bookmarks.remove(ids) }
+        .PutBack => { let _ = b.model.profiles[p].bookmarks.put_back() }
+    }
+}

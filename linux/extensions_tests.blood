@@ -69,12 +69,26 @@ test "each request becomes the engine's call, with its answer passed on" {
     } }
 }
 
+test "a site the engine will not give is told, and one it gives is not" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = extended_desk()?
+        let change = app.ExtensionChange.Site { site: "*://a.test/*", on: true }
+        for refuses in [false, true] {
+            engine.fake.Fake.answer_with(c"ac_extensions_configure", if refuses { c"{\"error\":\"This extension doesn't ask for that site\"}" } else { c"{\"ok\":true}" })
+            carry_out(handle, .Extension { op: .Change { profile: app.DEFAULT_PROFILE, extension: IT, change: change.clone() } })
+            let _ = engine.fake.Fake.turn()
+            assert std.hot.with_box<App, Option<str>>(handle, { a => a.browser.refused_site(app.DEFAULT_PROFILE, IT) }).is_some() == refuses
+        }
+        close_app(handle)
+    } }
+}
+
 test "every question of the engine's gets one no, whatever it says" {
     provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
         let handle = extended_desk()?
         let key = key_at(handle, 0)
         let prompt = "{\"requestId\":\"install1\",\"id\":\"$IT\",\"name\":\"It\",\"version\":\"1\",\"type\":\"install\",\"icon\":\"\",\"permissions\":[]}"
-        for event in ["\"key\":\"$key\",\"profile\":\"\",\"prompt\":$prompt", "\"prompt\":$prompt", "\"profile\":\"\",\"prompt\":{\"requestId\":\"install1\",\"permissions\":7}"] {
+        for event in ["\"key\":\"$key\",\"profile\":\"\",\"prompt\":$prompt", "\"prompt\":$prompt", "\"profile\":\"\",\"prompt\":{\"requestId\":\"install1\",\"permissions\":7}", "\"profile\":7,\"prompt\":$prompt", "\"key\":7,\"profile\":\"\",\"prompt\":$prompt"] {
             provide { std.mem.Arena } { engine.fake.Fake.emit(c"bridge", std.ffi.CStr.from_str("{\"event\":\"extensionInstallPrompt\",$event}")?) }
             let _ = engine.fake.Fake.turn()
             assert about_extensions() == ["engine.op {\"op\":\"resolveExtensionInstall\",\"requestId\":\"install1\",\"accepted\":false} 0"]
@@ -111,11 +125,16 @@ test "a window is described to extensions under its own name, and a request is a
         let key = key_at(handle, 0)
         let page = page_of_key(key) ?? app.PageId { n: 0 }
         carry_out(handle, .Extension { op: .Report { window: first_window(handle), report: app.WindowReport { pages: [page], pinned: 1, active: .Some(page), focused: true, done: ["r1"] } } })
-        carry_out(handle, .Extension { op: .Report { window: first_window(handle), report: app.WindowReport { filled: true } } })
+        carry_out(handle, .Extension { op: .Report { window: first_window(handle), report: app.WindowReport { state: .Filled } } })
         carry_out(handle, .Extension { op: .Report { window: app.WindowId { n: 999 }, report: app.WindowReport {} } })
+        carry_out(handle, .Extension { op: .Report { window: first_window(handle), report: app.WindowReport { state: .Maximized } } })
+        carry_out(handle, .Extension { op: .ReportClosing { window: first_window(handle) } })
+        carry_out(handle, .Extension { op: .ReportClosing { window: app.WindowId { n: 999 } } })
         assert about_extensions() == [
             "window.op {\"op\":\"extensionWindow\",\"tabs\":[\"$key\"],\"active\":\"$key\",\"pinned\":1,\"focused\":true,\"state\":\"normal\",\"done\":[\"r1\"]} 42"
             "window.op {\"op\":\"extensionWindow\",\"tabs\":[],\"active\":null,\"pinned\":0,\"focused\":false,\"state\":\"fullscreen\",\"done\":[]} 42"
+            "window.op {\"op\":\"extensionWindow\",\"tabs\":[],\"active\":null,\"pinned\":0,\"focused\":false,\"state\":\"maximized\",\"done\":[]} 42"
+            "window.op {\"op\":\"extensionWindowClosing\"} 42"
         ]
         engine.fake.Fake.emit(c"extensionRemoveWindow", c"{\"request\":\"r2\",\"window\":\"42\",\"profile\":\"\"}")
         let _ = engine.fake.Fake.turn()

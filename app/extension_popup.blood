@@ -3,7 +3,7 @@
 /// The page is the engine's and lies above the window. It says how large it wants to be, first a moment after it was asked for and
 /// again whenever that changes. The frame comes with that first word, so it never opens empty and jumps, and follows the page from
 /// then on. There is one at a time in a window. It goes with a press outside, Escape, another tab, a second press on its button,
-/// any other panel, and when the page closes itself.
+/// any other panel, and when the page closes itself. A press on another extension's button opens that one's instead.
 namespace app
 
 /// A press must not seem lost. A page that has not said its size by then gets its frame all the same.
@@ -12,7 +12,7 @@ const SIZE_MS: u64 = 200
 priv const FIRST_SIZE: (u32, u32) = (268, 160)
 
 /// The popup in window `s`.
-priv fn Browser.popup(b: Browser, s: u64) -> Option<ExtensionView> {
+fn Browser.popup(b: Browser, s: u64) -> Option<ExtensionView> {
     let id = b.screens[s].chrome.popup?
     b.ext.views.find { v => v.id == id }
 }
@@ -21,12 +21,7 @@ priv fn Browser.popup(b: Browser, s: u64) -> Option<ExtensionView> {
 fn Browser.hang_popup(mut b: Browser, window: WindowId, view: ViewId) {
     let .Some(s) = b.screen(window) else { return }
     b.screens[s].chrome.popup = .Some(view)
-    if !b.screens[s].chrome.side_shown && !b.screens[s].chrome.peek {
-        b.screens[s].chrome.peek = true
-        b.screens[s].chrome.peek_due = .None
-        // The pointer is not over it, so it goes with the popup.
-        b.screens[s].chrome.peek_over = true
-    }
+    b.bring_side(s)
     b.give_keyboard(window)
 }
 
@@ -42,6 +37,7 @@ fn Browser.forget_view(mut b: Browser, view: ViewId) -> bool {
         if b.screens[s].chrome.popup != .Some(view) { continue }
         b.screens[s].chrome.popup = .None
         b.end_peek(s)
+        b.watch_engine_panel(b.screens[s].id)
     }
     true
 }
@@ -53,11 +49,17 @@ fn Browser.typed_popup(b: Browser, window: WindowId) -> Option<ViewId> {
 }
 
 fn Browser.view_pressed(mut b: Browser, view: ViewId) {
-    let window: Option<WindowId> = .None
-    for v in mut b.ext.views { if v.id == view { v.typing = true; window = .Some(v.window) } }
-    let .Some(w) = window else { return }
+    let .Some(v) = b.ext.views.find { v => v.id == view } else { return }
+    let w = v.window
+    for x in mut b.ext.views { if x.id == view { x.typing = true } }
     b.focus = .Some(w)
+    // A press in a side panel is one outside of all that lies over it, as in a page.
+    if v.kind == .Panel {
+        if b.screen(w) is .Some(s) { b.screens[s].chrome.pressed = false; b.screens[s].chrome.strip.keys = false }
+        b.dismiss(w)
+    }
     b.give_keyboard(w)
+    b.watch_engine_panel(w)
 }
 
 fn Browser.popup_due(b: Browser) -> Option<u64> {
@@ -79,25 +81,12 @@ fn Browser.popup_view(b: Browser, s: u64) -> Option<skin.PopupView> {
     let v = b.popup(s)?
     if !v.open { return .None }
     let (w, h) = b.popup_size(v)
-    let icon: ui.ImageId = if b.popup_icon(s) is .Some(x) { b.screens[s].picture(x.0) ?? ui.ImageId.none() } else { ui.ImageId.none() }
-    .Some(skin.PopupView { name: b.extension_title(v), icon, w: w.to_f32(), h: h.to_f32(), here: v.size.is_some() })
+    .Some(skin.PopupView { name: b.extension_title(v), icon: b.screens[s].face(b.button_face(s, v.extension)), w: w.to_f32(), h: h.to_f32(), here: v.size.is_some() })
 }
 
-priv fn Browser.extension_title(b: Browser, v: ExtensionView) -> str {
+fn Browser.extension_title(b: Browser, v: ExtensionView) -> str {
     let .Some(profile) = b.profile_in(v.window) else { return "" }
     if b.extension(profile, v.extension) is .Some(e) { e.name } else { "" }
-}
-
-/// The picture in the popup's head, as `missing_pictures` gives it: the button's own, or else the extension's. Another picture
-/// has another address.
-fn Browser.popup_icon(b: Browser, s: u64) -> Option<(str, Vec<u8>)> {
-    let v = b.popup(s)?
-    let e = b.extension(b.profile_in(v.window)?, v.extension)?
-    let file = e.icon
-    if !e.button_icon.is_empty() { file = e.button_icon }
-    for x in b.extension_buttons(v.window) { if x.id == v.extension && !x.icon.is_empty() { file = x.icon.clone() } }
-    if file.is_empty() { return .None }
-    .Some(("extension:${std.enc.hex_str(std.hash.blake3(file.view_of()).to_vec().view_of())}", file))
 }
 
 /// Closes a popup that the window has no room for, and says so.
@@ -126,8 +115,17 @@ fn Browser.place_popup(mut b: Browser, s: u64, win: skin.WindowView) {
     }
 }
 
+/// The popup at this point of the window, or the side panel.
+pub fn Browser.extension_view_under(b: Browser, window: WindowId, x: f32, y: f32) -> Option<ViewId> {
+    let s = b.screen(window)?
+    for view in [b.popup(s), b.panel_in(s)] {
+        if view is .Some(v) && v.placed is .Some(f) { if x >= f.x && y >= f.y && x < f.x + f.width && y < f.y + f.height { return .Some(v.id) } }
+    }
+    .None
+}
+
 /// The gear in the frame.
 fn Browser.open_popup_settings(mut b: Browser, window: WindowId) {
-    b.close_popup(window)
-    b.run(window, .OpenSettings)
+    let .Some(s) = b.screen(window) else { return }
+    if b.popup(s) is .Some(v) { b.open_extension_settings(s, .Some(ExtensionPage { id: v.extension })) }
 }

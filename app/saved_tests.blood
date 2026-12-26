@@ -110,9 +110,10 @@ test "saved history is checked, put in order and cut to its limit" {
     pages.push(Visited { address: "https://late.test/", title: "", last: 99999999, count: 1 })
     pages.reverse()
     m.restore_history(DEFAULT_PROFILE, move pages, 50000)
-    let kept = m.profiles[0].history.search("", MAX_VISITED + 9)
-    assert kept.len() == MAX_VISITED
-    assert kept[0].address == "https://late.test/" && kept[0].last == 50000
+    let kept = m.profiles[0].history.pages.clone()
+    let late = kept[kept.len() - 1].clone()
+    assert kept.len() == MAX_VISITED && kept[0].last == 3
+    assert late.address == "https://late.test/" && late.last == 50000
     assert (kept.find_index { v => !is_web(v.address) }).is_none()
 }
 

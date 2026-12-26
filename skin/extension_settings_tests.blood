@@ -1,0 +1,42 @@
+/// Where the rows of extensions stand on the settings page.
+namespace skin
+
+priv fn extension_of(id: str, end: RowEnd = .Switch) -> ExtensionEntry { ExtensionEntry { of: 0, id: id.clone(), name: "It is called $id", note: "Off. The new version wants more", on: end != .Decide, end } }
+
+priv fn page_with(of: Vec<ExtensionEntry>, blank: NoExtensions = .None) -> SettingsView {
+    SettingsView { section: .Extensions, sections: [.Extensions], groups: [SettingGroup { title: "Added by you", body: .Extensions { key: "added", profile: 0, of: of.clone(), blank, store: true } }] }
+}
+
+test "rows stand one below the other in every window, and the way to the store never over them" {
+    for w in [480.0f32, 560.0, 700.0, 841.0, 1000.0, 1440.0] {
+        let s = page_with([extension_of("a"), extension_of("b", .Decide), extension_of("c", .None)])
+        let at = settings_shape(.Linux, w, 700.0, 280.0, s)
+        let box = at.groups[0].at
+        let y = box.y + 1.0
+        for id in ["a", "b", "c"] {
+            let .Some(row) = at.spot(s, id) else { assert false; return }
+            assert row.y == y && row.right() <= at.column.right() && at.setting_at(s, row.y + 20.0) == id
+            y = row.bottom() + 1.0
+        }
+        assert y == box.bottom() && box.y - at.groups[0].top >= if box.w < ONE_LINE_LEAST { TITLED + STORE_H } else { TITLED }
+    }
+}
+
+test "only the rows in sight ask for their pictures, however many there are" {
+    let s = page_with([extension_of("$i") for i in 0..500])
+    let at = settings_shape(.Linux, 1000.0, 700.0, 280.0, s)
+    let first = at.extensions_in_sight(s, 700.0)
+    assert first.contains("0") && first.len() < 20
+    let far = SettingsView { scroll: at.room(), ..s }
+    let last = at.extensions_in_sight(far, 700.0)
+    assert last.contains("499") && !last.contains("0") && last.len() < 20
+}
+
+test "an empty list has room for its words and its button" {
+    for w in [480.0f32, 700.0, 1000.0, 1440.0] {
+        let at = settings_shape(.Linux, w, 700.0, 280.0, page_with([]))
+        let (beside, h) = nothing_shape(at.groups[0].at.w)
+        assert at.groups[0].at.h == h && h >= 85.0 && (beside || h >= 85.0 + STORE_H)
+        assert settings_shape(.Linux, w, 700.0, 280.0, page_with([], .Waiting)).groups[0].at.h == TALL_ROW + 1.0
+    }
+}

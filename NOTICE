@@ -13,9 +13,13 @@ Bloodia is an independent project. It is not made or endorsed by Ardia, by Anoma
   What Bloodia takes from Ardia v0.2.53, and how it was changed:
   - app/commands.blood, app/address.blood, app/engines.blood, app/fit.blood, app/suggest.blood and app/bar_keys.blood are
     ported from its Rust source, rewritten in Blood and cut down to what Bloodia has.
+  - importer/ follows crates/ardia-import-readers, rewritten in Blood and C to read from private copies.
   - The rules for tabs, groups, pins and reopening in app/ follow its crates/ardia-state, written anew in Blood.
   - The C interface in engine/ and linux/ and the Objective-C declarations in mac/ follow its headers and documentation,
     cut down to the calls Bloodia uses.
+  - importer/browsers.blood and importer/profiles.blood follow its crates/ardia-app/src/import, written anew in Blood.
+  - importer/chromium_bookmarks.blood and importer/html_bookmarks.blood are ported from its
+    packages/core-rs/crates/ardia-import-core, rewritten in Blood.
   Ardia as distributed, with its Chromium engine, is licensed under the GPL-3.0, because the engine is built with Helium's
   patches. Bloodia's tools download that engine. This repository does not hold it, and Bloodia does not change it.
 
@@ -33,6 +37,15 @@ Bloodia is an independent project. It is not made or endorsed by Ardia, by Anoma
   Ahmed Al Ali, https://github.com/janooh37-hue/omarchy-bellerophon-theme, MIT License (below).
 
 - docs/pictures/ shows Bloodia with three sites open in its sidebar. Their names and icons belong to Blood, Anomaly and Ardia.
+
+- uBlock Origin 1.78.2, copyright (C) 2014-present Raymond Hill and contributors, https://github.com/gorhill/uBlock,
+  GNU General Public License 3 or later (LICENSE)
+  Its own release is downloaded, checked and put into the app. One line is added to its manifest, the `key` in
+  tools/get-ublock; everything else is as released. docs/licenses/uBlock-Origin.txt lists the filter lists, libraries, fonts
+  and pictures inside it, each with its license. This repository does not hold it. Two of the lists have terms on making money:
+  - Peter Lowe's Ad and tracking server list, https://pgl.yoyo.org/adservers/, by Peter Lowe. Not for commercial use.
+  - Online Malicious URL Blocklist, https://gitlab.com/malware-filter/urlhaus-filter. The list is CC0. It is made from URLhaus of
+    abuse.ch, whose own data service is free under fair use and may cost money for commercial use.
 
 - Lucide, copyright (c) 2026 Lucide Icons and Contributors, https://lucide.dev, ISC License. Some of its icons come from
   Feather, copyright (c) 2013-present Cole Bemis, MIT License. Both texts are in docs/licenses/Lucide.txt.

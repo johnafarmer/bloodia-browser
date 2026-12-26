@@ -1,0 +1,31 @@
+namespace store
+
+test "what is being cleared is noted until it is done" {
+    provide { std.sys.MemFs } {
+        let _ = restore("/r", 0)?
+        assert load_clearing("/r") == ""
+        keep_clearing("/r", "")?
+        keep_clearing("/r", "history cache")?
+        keep_clearing("/r", "cache")?
+        assert load_clearing("/r") == "cache"
+        keep_clearing("/r", "")?
+        assert load_clearing("/r") == ""
+        assert [e.name.clone() for e in std.sys.Fs.list("/r/state")?].is_empty()
+    }
+}
+
+test "cleared bookmarks leave no copy, and history has nothing to do with them" {
+    provide { std.sys.MemFs } {
+        let r = restore("/r", 0)?
+        let m = app.Model.new()
+        for n in 1..3 {
+            let _ = m.profiles[0].bookmarks.save("https://secret$n.test/", "S", .Into { folder: app.BOOKMARKS_BAR }, n)
+            assert r.store.save_all(m)
+        }
+        assert r.store.save_without_trace(m, app.DEFAULT_PROFILE, .History)
+        assert whole_folder()?.contains("secret2")
+        m.profiles[0].bookmarks = app.Bookmarks.new()
+        assert r.store.save_without_trace(m, app.DEFAULT_PROFILE, .Bookmarks)
+        assert !whole_folder()?.contains("secret")
+    }
+}

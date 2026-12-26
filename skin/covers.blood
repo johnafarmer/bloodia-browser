@@ -7,7 +7,7 @@ fn WindowView.page_side(win: WindowView) -> f32 { if win.side_shown { win.side }
 /// Where the page goes in a window `w` by `h`: below its question, if it has one.
 pub fn page_box(win: WindowView, w: f32, h: f32) -> ui.Rect {
     if win.filled { return ui.Rect.new(0.0, 0.0, w, h) }
-    strip_and_page(page_area(win.frame, w, h, win.page_side()), win.strip.is_some() && win.body is .Page).1
+    strip_and_page(win.pages_area(w, h), win.strip.is_some() && win.body is .Page).1
 }
 
 /// Where the page goes that the person is in: one half of a pair, or the only page.
@@ -23,33 +23,38 @@ fn WindowView.used_box(win: WindowView, w: f32, h: f32) -> ui.Rect {
 /// The whole place of the page that asks, with the strip at its top.
 fn WindowView.asking_box(win: WindowView, w: f32, h: f32) -> ui.Rect {
     let on_right = if win.strip is .Some(q) { q.on_right } else { false }
-    if win.body is .Pair(pair) { win.pane_box(pair, on_right, w, h) } else { page_area(win.frame, w, h, win.page_side()) }
+    if win.body is .Pair(pair) { win.pane_box(pair, on_right, w, h) } else { win.pages_area(w, h) }
 }
 
 priv fn WindowView.pane_box(win: WindowView, pair: PairView, right: bool, w: f32, h: f32) -> ui.Rect {
-    let at = split_shape(page_area(win.frame, w, h, win.page_side()), pair.share)
+    let at = split_shape(win.pages_area(w, h), pair.share)
     if right { at.right } else { at.left }
 }
 
 /// Whether a web page, or two, may be showing under the window.
 fn WindowView.has_pages(win: WindowView) -> bool { win.body is .Page || win.body is .Pair(_) }
 
-/// The boxes of the window that belong to us over the page, in a window `w` by `h`. The whole page while the new tab page lies over it, and none while that page shows by itself.
+/// The boxes of the window that belong to us over the page or an extension's side panel, in a window `w` by `h`. The whole page while the new tab page lies over it, and none while that page shows by itself.
 pub fn covers(win: WindowView, w: f32, h: f32) -> Vec<ui.Rect> {
     let list: Vec<ui.Rect> = []
     let page = page_box(win, w, h)
     if win.body is .NewTab(p) && p.over_page { list.push(page) }
     if !win.has_pages() { return list }
-    if win.body is .Pair(pair) && !win.filled { list.append_move(split_shape(page, pair.share).handle_rows()) }
+    if win.body is .Pair(pair) && !win.filled { list.append_move(handle_rows(split_shape(page, pair.share).gap)) }
+    if win.panel_parts(w, h) is .Some(at) { list.append_move(handle_rows(at.gap)) }
+    // The panel's page included.
+    let all = if win.filled { page } else { page_area(win.frame, w, h, win.page_side()) }
     if win.peek && !win.side_shown { list.push(peek_box(win.frame, win.side, h)) }
-    if win.command is .Some(c) && !c.closing { list.push(if win.tints_page { page } else { matted(command_box(win, w, h)) }) }
+    if win.command is .Some(c) && !c.closing { list.push(if win.tints_page { all } else { matted(command_box(win, w, h)) }) }
     if win.find.is_some() { list.push(find_box(win.used_box(w, h))) }
-    if !win.notice.is_empty() { list.push(notice_box(page)) }
+    if !win.notice.is_empty() { list.push(notice_box(page, win.notice)) }
     if win.offer is .Some(o) { list.push(offer_box(win, o, w, h)) }
+    if win.extensions is .Some(l) { over_page(mut list, extensions_box(win.frame, w, h, win.side, l), page) }
+    if win.question is .Some(q) { over_page(mut list, question_box(win.frame, w, h, win.side, q), page) }
     if win.popup is .Some(p) { list.push(popup_box(win, p, w, h)) }
     if win.controls is .Some(c) { list.push(controls_box(win, c, w, h)) }
-    if win.menu is .Some(m) { over_page(mut list, menu_box(m, w, h), page) }
-    if win.downloads is .Some(d) { over_page(mut list, downloads_box(win.frame, w, h, win.side, d), page) }
+    if win.menu is .Some(m) { over_page(mut list, menu_box(m, w, h), all) }
+    if win.downloads is .Some(d) { over_page(mut list, downloads_box(win.frame, w, h, win.side, d), all) }
     list
 }
 
@@ -61,18 +66,22 @@ pub fn peek_box(frame: Frame, side: f32, h: f32) -> ui.Rect {
     ui.Rect.new(0.0, top, side + 1.0, h - top)
 }
 
+const MAC_BUTTONS: ui.Rect = ui.Rect { x: 21.0, y: 22.0, w: 58.0, h: 12.0 }
+
 /// Where macOS's three window buttons belong, from the first one's left to the last one's right. They are part of the
 /// sidebar's header: with the sidebar hidden there is none, and the app hides them until it is out again.
 pub fn mac_buttons(win: WindowView) -> Option<ui.Rect> {
-    if win.frame == .Mac && !win.filled && (win.side_shown || win.peek) { .Some(ui.Rect.new(21.0, 22.0, 58.0, 12.0)) } else { .None }
+    if win.frame == .Mac && !win.filled && (win.side_shown || win.peek) { .Some(MAC_BUTTONS) } else { .None }
 }
 
 const NOTICE_W: f32 = 300.0
+const NOTICE_MOST: f32 = 480.0
 const NOTICE_H: f32 = 38.0
 
-/// A notice sits in the middle of the page's foot.
-pub fn notice_box(page: ui.Rect) -> ui.Rect {
-    let w = std.num.min(NOTICE_W, page.w - 16.0)
+/// A notice sits in the middle of the page's foot, as wide as its words need. They are about 7 wide each.
+pub fn notice_box(page: ui.Rect, text: str) -> ui.Rect {
+    let need = std.num.clamp(text.len().to_f32() * 7.0 + 56.0, NOTICE_W, NOTICE_MOST)
+    let w = std.num.min(need, page.w - 16.0)
     let up = std.num.min(24.0, page.h - NOTICE_H)
     ui.Rect.new((page.x + (page.w - w) / 2.0).round(), page.bottom() - up - NOTICE_H, w, NOTICE_H)
 }

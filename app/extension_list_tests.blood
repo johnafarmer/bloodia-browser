@@ -1,0 +1,147 @@
+/// The list behind the puzzle button, without an engine.
+namespace app
+
+priv fn Browser.taps(mut b: Browser, move act: skin.Act) -> str { b.send(.Did { act: move act }) }
+
+/// The rows as "first letter, +pinned or -not, state".
+fn Browser.rows_say(b: Browser) -> str {
+    let .Some(l) = b.view(b.window(0)).extensions else { return "closed" }
+    std.text.join(["${r.id[0..1]}${if r.pinned is .Some(on) { if on { "+" } else { "-" } } else { "" }}${match r.state { .On => "", .Off => " off", .Waits => " waits" }}" for r in l.rows], ", ")
+}
+
+test "the puzzle button opens and closes the list, and nothing opens while extensions are unseen" {
+    let b = lined()
+    assert b.rows_say() == "closed"
+    let _ = b.taps(.ToggleExtensions)
+    assert b.rows_say() == "a+, c+, e+, g+" && b.view(b.window(0)).sidebar.extensions is .Some(bar) && bar.open
+    let _ = b.taps(.ToggleExtensions)
+    assert b.rows_say() == "closed"
+    let _ = b.taps(.ToggleExtensions)
+    let _ = b.on(.KeyPressed { window: b.window(0), chord: Chord { key: "Escape" } })
+    assert b.rows_say() == "closed"
+    let _ = b.taps(.ToggleExtensions)
+    b.ext.shown = false
+    assert b.rows_say() == "closed"
+}
+
+test "uBlock Origin comes first, then the pins as they are pinned, then the others by name" {
+    let b = browsing(1)
+    b.ext.shown = true
+    let plain: Vec<Extension> = [Extension { name: "zeta", ..plain_extension(RED) }, Extension { name: "Alpha", ..plain_extension(BLUE) }, Extension { name: "Beta", on: false, pinned: .Some(0), ..plain_extension(PLUM) }]
+    plain.push(Extension { name: "Mid", pinned: .Some(1), ..plain_extension(GOLD) })
+    plain.push(Extension { name: "uBlock Origin", ..plain_extension(BUILT_IN_ID) })
+    b.has_extensions(DEFAULT_PROFILE, plain)
+    let _ = b.taps(.ToggleExtensions)
+    assert b.rows_say() == "b, e, c, g off, a"
+}
+
+test "the buttons out of the line are asked about when the list opens, and no more once it is closed" {
+    let b = lined()
+    b.tells([])
+    let page = b.page_at(1).n
+    assert b.taps(.ToggleExtensions).contains("read-buttons $page 4")
+    b.tells([ExtensionButton { id: PLUM, badge: "7" }])
+    assert b.view(b.window(0)).extensions is .Some(l) && l.rows[3].badge == "7"
+    assert b.wake_at().is_none()
+    let _ = b.taps(.ToggleExtensions)
+    let _ = b.on(.Extension { news: .ButtonsChanged { profile: DEFAULT_PROFILE } })
+    assert b.lets_gather() == "read-buttons $page 3"
+}
+
+test "a press on a row is one on its button, and what that opens takes the list's place" {
+    let b = lined()
+    let _ = b.taps(.ToggleExtensions)
+    let page = b.page_at(1)
+    // Before the engine has told of it, a press does nothing.
+    assert !b.taps(.PickExtension { id: PLUM }).contains("press")
+    b.tells([ExtensionButton { id: PLUM, popup: "chrome-extension://$PLUM/p.html" }, ExtensionButton { id: RED }])
+    assert b.taps(.PickExtension { id: RED }).contains("press ${page.n} $RED")
+    let _ = b.on(.Extension { news: .Pressed { page, extension: RED, opens: .None } })
+    assert b.rows_say() != "closed"
+    assert b.taps(.PickExtension { id: PLUM }).contains("press ${page.n} $PLUM")
+    assert brief(b.on(.Extension { news: .Pressed { page, extension: PLUM, opens: .Some(.Popup) } })).contains("open-view 1 Popup")
+    assert b.rows_say() == "closed" && b.extension_view(b.window(0), .Popup).is_some()
+}
+
+test "a row with nothing to press leads to the extension's page in the settings" {
+    let b = lined()
+    b.has_extensions(DEFAULT_PROFILE, [Extension { on: false, ..plain_extension(RED) }])
+    let _ = b.taps(.ToggleExtensions)
+    assert !b.taps(.PickExtension { id: RED }).contains("press")
+    assert b.rows_say() == "closed" && b.screens[0].chrome.extension_page == .Some(ExtensionPage { id: RED })
+    let _ = b.taps(.ToggleExtensions)
+    let _ = b.taps(.OpenAllExtensions)
+    assert b.on_settings(0).is_some() && b.screens[0].chrome.extension_page.is_none()
+}
+
+test "a pin changes the line at once, and the list stays" {
+    let b = lined()
+    let _ = b.taps(.ToggleExtensions)
+    assert b.taps(.PinExtension { id: RED, on: false }).contains("configure 0 {options:{pinned:false}}")
+    assert b.rows_say() == "c+, e+, g+, a-"
+    assert b.taps(.PinExtension { id: RED, on: true }).contains("configure 0 {options:{pinned:true}}") && b.rows_say() == "c+, e+, g+, a+"
+}
+
+test "Decide turns on one that waits, and only such a one" {
+    let b = lined()
+    b.has_extensions(DEFAULT_PROFILE, [Extension { on: false, ..plain_extension(RED) }], 1)
+    let _ = b.taps(.ToggleExtensions)
+    assert b.rows_say().ends_with(" waits") && b.view(b.window(0)).sidebar.extensions is .Some(bar) && bar.waits
+    assert b.taps(.DecideExtension { id: RED }).contains("set_enabled 0 {enabled:true}")
+    b.has_extensions(DEFAULT_PROFILE, [Extension { on: false, ..plain_extension(RED) }], 0)
+    assert b.rows_say().ends_with(" off") && !b.taps(.DecideExtension { id: RED }).contains("set_enabled")
+}
+
+test "Up and Down walk the rows and bring them into sight" {
+    let b = lined()
+    let _ = b.on(.WindowResized { window: b.window(0), width: 800.0, height: 330.0 })
+    let _ = b.taps(.ToggleExtensions)
+    let at: Vec<Hold> = [b.hold(0)]
+    for key in [ui.KeyIn.Down, .Down, .Up, .Up, .Down] { let _ = b.taps(.Key { hot: skin.Hot { key, mods: ui.Mods {} } }); at.push(b.hold(0)) }
+    assert at == [Hold.Extensions { row: .None }, .Extensions { row: .Some(0) }, .Extensions { row: .Some(1) }, .Extensions { row: .Some(0) }, .Extensions { row: .Some(3) }, .Extensions { row: .Some(0) }]
+    let _ = b.taps(.Key { hot: skin.Hot { key: .Up, mods: ui.Mods {} } })
+    assert b.view(b.window(0)).extensions is .Some(l) && l.scroll > 0.0
+    let _ = b.taps(.ScrollExtensions { by: 5000.0 })
+    let low = if b.view(b.window(0)).extensions is .Some(l) { l.scroll } else { 0.0 }
+    let _ = b.taps(.ScrollExtensions { by: -5000.0 })
+    assert low > 0.0 && low < 200.0 && b.view(b.window(0)).extensions is .Some(l) && l.scroll == 0.0
+}
+
+test "the store opens in a new tab" {
+    let b = lined()
+    let _ = b.taps(.ToggleExtensions)
+    let _ = b.taps(.FindExtensions)
+    assert b.rows_say() == "closed" && b.model.tab(b.model.selected(b.window(0)) ?? b.tab_at(0)) is .Some(t) && t.address() == "https://chromewebstore.google.com/"
+}
+
+test "a right click on a row offers to show it in the sidebar" {
+    let b = lined()
+    let _ = b.taps(.ToggleExtensions)
+    let _ = b.taps(.PinExtension { id: RED, on: false })
+    let _ = b.taps(.AskListedExtensionMenu { id: RED, x: 200.0, y: 300.0 })
+    assert b.menu_says().starts_with("Options, Show in the sidebar, ")
+    let _ = b.taps(.PickMenu { id: 1 })
+    assert b.rows_say() == "c+, e+, g+, a+"
+}
+
+test "uBlock Origin that is off stands first in the list, as off, and leads to the settings" {
+    let b = lined()
+    b.has_ublock = true
+    b.settings.put(UBLOCK_ON.about.id, "off", DEFAULT_PROFILE)
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(RED), Extension { name: "uBlock Origin (off)", pinned: .Some(0), ..plain_extension(BUILT_IN_ID) }])
+    let _ = b.taps(.ToggleExtensions)
+    assert b.rows_say().starts_with("b off, a") && b.view(b.window(0)).extensions is .Some(l) && l.rows[0].name == "uBlock Origin"
+    assert b.view(b.window(0)).sidebar.extensions is .Some(bar) && !bar.waits && bar.buttons.is_empty()
+    assert !b.taps(.PickExtension { id: BUILT_IN_ID }).contains("press")
+    assert b.screens[0].chrome.extension_page == .Some(ExtensionPage { id: BUILT_IN_ID })
+}
+
+test "the list is right before any page was open" {
+    let b = Browser.new(Model.new())
+    b.ext.shown = true
+    let _ = b.start("")
+    let _ = b.on(.WindowReady { window: b.window(0), width: 800.0, height: 600.0 })
+    assert b.taps(.ToggleExtensions).contains("list-extensions 0")
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(RED)])
+    assert b.rows_say() == "a"
+}

@@ -1,0 +1,216 @@
+namespace app
+
+fn Browser.import_act(mut b: Browser, move act: ImportAct) -> str { b.send(.Import { act: move act }) }
+
+fn Browser.imported(mut b: Browser, move news: ImportNews) -> str { brief(b.on(.Imported { news: move news })) }
+
+fn two_browsers() -> ImportNews {
+    .Found { browsers: [
+        OtherBrowser { id: "chrome", name: "Chrome", family: .Chromium, profiles: [OtherProfile { folder: "/c/1", name: "Home", kinds: [.Bookmarks, .History, .Tabs] }, OtherProfile { folder: "/c/2", name: "Empty", kinds: [] }] }
+        OtherBrowser { id: "safari", name: "Safari", family: .Safari, profiles: [], refused: true }
+    ] }
+}
+
+fn some_bookmarks() -> ImportNews { .Bookmarks { tree: chrome(["a", "tools/", " b"], []), skipped: 1, part: false } }
+fn some_history() -> ImportNews { .History { pages: [seen("h", 40, 2), seen("i", 30, 1)], total: 9 } }
+fn some_tabs() -> ImportNews { .Tabs { tabs: others(["t", "1"]), skipped: 0 } }
+
+/// The platform reads all three kinds.
+fn Browser.gets_all(mut b: Browser) {
+    let _ = b.imported(some_bookmarks())
+    let _ = b.imported(some_history())
+    let _ = b.imported(some_tabs())
+}
+
+/// A browser that has looked into Chrome and stands before the start.
+fn looked() -> Browser {
+    let b = browsing(1)
+    // As after an earlier import. `import_crash_tests.blood` has the rest.
+    b.import.no_note = true
+    b.set_clock(1000)
+    let _ = b.import_act(.Find)
+    let _ = b.imported(two_browsers())
+    let _ = b.import_act(.Choose { id: "chrome", folder: "/c/1" })
+    b.gets_all()
+    b
+}
+
+/// Each row as its kind and state, and `*` for one that is picked.
+fn rows(b: Browser) -> str {
+    let out: Vec<str> = []
+    for r in b.importing().rows {
+        let state = match r.state {
+            .Came { brought, .. } => "came ${brought.came}"
+            .Failed { why } => "$why".replace("ImportTrouble.", "")
+            s => std.text.lower("$s".replace("ImportState.", ""))
+        }
+        out.push("${"${r.kind}".replace("ImportKind.", "")}${if r.picked { "*" } else { "" }} $state")
+    }
+    std.text.join(out, ", ")
+}
+
+/// What the profile has of all three: bookmarks, pages visited, tabs.
+fn has_now(b: Browser) -> (u64, u64, u64) { (b.model.profiles[0].bookmarks.count(), b.model.profiles[0].history.pages.len(), b.model.windows[0].lists[0].tabs.len()) }
+
+test "a look finds the browsers, counts what one has kind by kind, and takes nothing" {
+    let b = browsing(1)
+    b.set_clock(1000)
+    let before = has_now(b)
+    assert b.import_act(.Find) == "find browsers" && b.importing().stage == .Finding
+    assert b.imported(two_browsers()) == "" && b.importing().stage == .Found && b.importing().browsers[1].refused
+    assert b.import_act(.Choose { id: "chrome", folder: "/c/1" }) == "read /c/1 Bookmarks" && rows(b) == "Bookmarks reading, History next, Tabs next"
+    assert b.imported(some_bookmarks()) == "read /c/1 History" && b.imported(some_history()) == "read /c/1 Tabs" && b.importing().stage == .Looking
+    assert b.imported(some_tabs()) == "" && b.importing().stage == .Ready && rows(b) == "Bookmarks* counted, History* counted, Tabs* counted"
+    let r = b.importing().rows.clone()
+    assert r[0].total == 3 && r[0].folders == 1 && r[0].would == came(2)
+    assert r[1].total == 9 && r[1].oldest == 30 && r[1].would == came(2)
+    // The page of the one tab is open already.
+    assert r[2].total == 2 && r[2].would == Brought { came: 1, here_already: 1 }
+    assert has_now(b) == before
+}
+
+test "a start reads again, puts in what was picked, and says how it went" {
+    let b = looked()
+    let _ = b.import_act(.Pick { kind: .History, on: false })
+    let (_, pages, tabs) = has_now(b)
+    assert b.import_act(.Start) == "read /c/1 Bookmarks" && rows(b) == "Bookmarks* reading, History left, Tabs* next" && b.importing().progress() == (0, 2)
+    assert b.imported(some_bookmarks()) == "read /c/1 Tabs" && b.importing().progress() == (1, 2)
+    assert b.imported(some_tabs()) == "" && b.importing().stage == .Done && rows(b) == "Bookmarks* came 2, History left, Tabs* came 1"
+    assert has_now(b) == (3, pages, tabs + 1)
+    // Looking once more finds nothing new, so there is nothing to start.
+    let _ = b.import_act(.Choose { id: "chrome", folder: "/c/1" })
+    b.gets_all()
+    assert rows(b) == "Bookmarks counted, History* counted, Tabs counted" && b.importing().rows[0].would == Brought { here_already: 2 }
+    let _ = b.import_act(.Pick { kind: .Bookmarks, on: true })
+    let _ = b.import_act(.Pick { kind: .History, on: false })
+    assert b.import_act(.Start) == "" && b.importing().stage == .Ready
+}
+
+test "the extensions are listed after the rest, and a list that can't be had holds nothing up" {
+    let b = browsing(1)
+    b.has_ublock = true
+    let _ = b.import_act(.Find)
+    let _ = b.imported(.Found { browsers: [OtherBrowser { id: "chrome", name: "Chrome", family: .Chromium, profiles: [OtherProfile { folder: "/c", name: "a", kinds: [.Tabs], has_extensions: true }] }] })
+    let _ = b.import_act(.Choose { id: "chrome", folder: "/c" })
+    assert b.imported(some_tabs()) == "list extensions of /c" && b.importing().stage == .Looking
+    let _ = b.imported(.Extensions { all: [other_extension("b", "B", .Store), OtherExtension { id: "cjpalhdlnbpafiamejdnhcphjbkeiagm", name: "uBlock Origin", way: .Store }] })
+    assert b.importing().stage == .Ready && [e.way for e in b.other_extensions()] == [ExtensionWay.Here, .Store]
+    let _ = b.import_act(.Choose { id: "chrome", folder: "/c" })
+    let _ = b.imported(some_tabs())
+    let _ = b.imported(.Failed { why: .Damaged })
+    assert b.importing().stage == .Ready
+}
+
+test "stopping keeps what is in, and what was still being read does not come" {
+    let b = looked()
+    let _ = b.import_act(.Start)
+    let _ = b.imported(some_bookmarks())
+    let had = has_now(b)
+    assert b.import_act(.Stop) == "" && b.importing().stage == .Done && rows(b) == "Bookmarks* came 2, History* stopped, Tabs* stopped"
+    // The next one waits for the answer to the last.
+    assert b.import_act(.Choose { id: "chrome", folder: "/c/1" }) == ""
+    assert b.imported(some_history()) == "read /c/1 Bookmarks" && has_now(b) == had && rows(b).starts_with("Bookmarks reading")
+}
+
+test "while it works nothing else begins, and no page has to be open for it" {
+    let b = looked()
+    let _ = b.import_act(.Start)
+    for act in [ImportAct.Find, .Choose { id: "chrome", folder: "/c/1" }, .Leave, .Start, .ChooseFile { path: "/x.html" }, .Pick { kind: .Tabs, on: false }] { assert b.import_act(act.clone()) == "" }
+    assert rows(b) == "Bookmarks* reading, History* next, Tabs* next"
+    let _ = b.send(.Do { command: .NewTab })
+    b.gets_all()
+    assert b.importing().stage == .Done
+    assert b.import_act(.Leave) == "" && b.importing().stage == .Found
+}
+
+test "one kind that can't be read spoils none of the others" {
+    let b = looked()
+    let _ = b.import_act(.Start)
+    let _ = b.imported(.Failed { why: .Damaged })
+    let _ = b.imported(some_history())
+    // An answer about another kind is none.
+    let _ = b.imported(some_history())
+    assert rows(b) == "Bookmarks* Damaged, History* came 2, Tabs* Damaged" && b.importing().stage == .Done
+}
+
+test "another profile gets it when the person says so, and is looked at anew" {
+    let b = looked()
+    assert b.model.make_profile("Work", 7)
+    assert b.import_act(.Into { profile: ProfileId { n: 8 } }) == "" && b.import_act(.Into { profile: ProfileId { n: 7 } }) == "read /c/1 Bookmarks"
+    b.gets_all()
+    assert b.importing().rows[2].would == came(2)
+    let had = has_now(b)
+    let _ = b.import_act(.Start)
+    b.gets_all()
+    assert has_now(b) == had && b.model.profiles[1].bookmarks.count() == 3 && b.model.profiles[1].history.pages.len() == 2
+}
+
+test "only what a look found can be chosen, a bookmarks file too, and an answer nobody asked for does nothing" {
+    let b = browsing(1)
+    b.import.no_note = true
+    assert b.imported(some_bookmarks()) == "" && b.model.profiles[0].bookmarks.count() == 0
+    assert b.import_act(.Choose { id: "chrome", folder: "/etc" }) == "" && b.import_act(.Start) == ""
+    assert b.import_act(.ChooseFile { path: "/d/my.html" }) == "read /d/my.html Bookmarks"
+    let _ = b.imported(some_bookmarks())
+    let _ = b.import_act(.Start)
+    let _ = b.imported(some_bookmarks())
+    assert rows(b) == "Bookmarks* came 2"
+    // No browser at all is an answer too.
+    let _ = b.import_act(.Find)
+    let _ = b.imported(.Found { browsers: [] })
+    assert b.importing().stage == .Found && b.importing().browsers.is_empty()
+}
+
+test "the person's picture and an import never work at the same time" {
+    let b = browsing(1)
+    b.picture = 1
+    let _ = b.import_act(.Find)
+    b.settings.put(NEW_TAB.about.id, "picture", ALL_PROFILES)
+    let during = b.on(.Tick)
+    assert !brief(during).contains("picture")
+    assert b.imported(two_browsers()).contains("read the picture")
+    assert b.import_act(.Choose { id: "chrome", folder: "/c/1" }) == ""
+    assert brief(b.on(.PictureReady)) == "read /c/1 Bookmarks"
+}
+
+test "an import waits while something is cleared, and neither undoes the other" {
+    let b = looked()
+    b.model.profiles[0].history.visit("https://old.test/", 900)
+    // It is reading the history when the person clears.
+    let _ = b.import_act(.Start)
+    assert b.imported(some_bookmarks()) == "read /c/1 History"
+    assert b.clear(b.window(0), .Hour, [.History, .Bookmarks])
+    let (n, _) = note_in(b.take_ops())
+    assert b.imported(some_history()) == "" && rows(b) == "Bookmarks* came 2, History* next, Tabs* next"
+    let asked = b.on(.ClearingKept { n, ok: true })
+    assert !brief(asked).contains("read /c/1") && b.model.profiles[0].history.pages.is_empty() && b.model.profiles[0].bookmarks.count() == 0
+    let _ = answer(mut b, move asked, "")
+    assert !b.is_clearing() && rows(b).starts_with("Bookmarks* came 2, History* reading")
+    assert b.imported(some_history()) == "read /c/1 Tabs" && b.imported(some_tabs()) == ""
+    assert b.importing().stage == .Done && b.model.profiles[0].history.pages.len() == 2
+    // Nothing is left on disk that would have the next start clear what came.
+    assert b.clearing is .Some(c) && !c.is_going() && states(b) == "history cleared, bookmarks cleared"
+}
+
+test "an import that is asked for during a clearing begins after it, and can be stopped before" {
+    for stops in [false, true] {
+        let b = looked()
+        assert b.clear(b.window(0), .All, [.History])
+        let ops = b.take_ops()
+        assert b.import_act(.Start) == "" && b.importing().stage == .Working
+        if stops { assert b.import_act(.Stop) == "" && b.importing().stage == .Done }
+        let _ = answer(mut b, move ops, "history")
+        // One that failed is over as well.
+        assert states(b) == "history failed" && rows(b).starts_with(if stops { "Bookmarks* stopped" } else { "Bookmarks* reading" })
+    }
+}
+
+test "what came is cleared like the person's own once the import is through" {
+    let b = looked()
+    let _ = b.import_act(.Start)
+    b.gets_all()
+    assert b.model.profiles[0].history.pages.len() >= 2 && b.clear(b.window(0), .All, [.History])
+    let ops = b.take_ops()
+    let _ = answer(mut b, move ops, "")
+    assert b.model.profiles[0].history.pages.is_empty() && b.model.profiles[0].bookmarks.count() == 3
+}

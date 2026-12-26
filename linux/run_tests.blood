@@ -272,6 +272,7 @@ test "a tab an extension opens goes to the window it is for, and one for no wind
         let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
         let _ = asked()
         let offer = "\"url\":\"https://2.test/\",\"foreground\":true,\"opener\":\"\""
+        let first = key_at(handle, 0)
         for (n, more, taken) in [
             (1u64, "\"parent\":\"42\",\"targetWindow\":\"42\",\"profile\":\"\"", true)
             (2, "\"parent\":\"42\",\"profile\":\"\"", true)
@@ -281,15 +282,21 @@ test "a tab an extension opens goes to the window it is for, and one for no wind
             (6, "\"parent\":\"42\"", false)
             (7, "\"parent\":\"42\",\"profile\":\"private-1@\"", false)
             (8, "\"parent\":\"42\",\"profile\":\"p0000000000000009\"", false)
+            (9, "\"parent\":\"42\",\"targetWindow\":\"42\",\"profile\":\"\",\"before\":null", true)
+            (10, "\"parent\":\"42\",\"targetWindow\":\"42\",\"profile\":\"\",\"before\":\"${key_at(handle, 0)}\"", true)
         ] {
             let before = rows(handle)
             provide { std.mem.Arena } { engine.fake.Fake.emit(c"tab.opened", std.ffi.CStr.from_str("{\"adopt\":\"offer:$n\",$offer,$more}")?) }
             let _ = engine.fake.Fake.turn()
             let log = engine.fake.Fake.log().to_str()?
             assert rows(handle) == before + if taken { 1 } else { 0 }
+            // For no window first, which gives it a surface of its own.
+            assert !taken || log.contains("\"adopt\":\"offer:$n\"} 0\ntab.create ")
             assert log.contains(if taken { "\"adopt\":\"offer:$n\"} 42\n" } else { "tab.discard {\"adopt\":\"offer:$n\"} 0\n" })
             engine.fake.Fake.clear()
         }
+        // The last one went above the first tab.
+        assert key_at(handle, 1) == first
         close_app(handle)
     } }
 }

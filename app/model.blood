@@ -63,6 +63,8 @@ pub struct Tab {
     pub unseen: bool = false
     /// When the tab was last selected, in milliseconds.
     pub last_used: u64 = 0
+    /// When it was last closed, by `Model.clock`.
+    shut: u64 = 0
 }
 
 @derive(Eq, Show)
@@ -110,6 +112,8 @@ pub struct Model {
     pub closed: Vec<Closed>
     /// Goes up with every change that belongs in the saved session.
     pub revision: u64
+    /// The time as `Browser` was last told it, in milliseconds.
+    clock: u64
     next: u64
     ops: Vec<PageOp>
     closing: Vec<PageId>
@@ -117,7 +121,7 @@ pub struct Model {
 
 /// A model with the default profile and no window.
 pub fn Model.new() -> Model {
-    Model { windows: [], profiles: [Profile.default()], closed: [], revision: 0, next: 1, ops: [], closing: [] }
+    Model { windows: [], profiles: [Profile.default()], closed: [], revision: 0, clock: 0, next: 1, ops: [], closing: [] }
 }
 
 /// Where a tab is: window, list and tab, as positions.
@@ -237,6 +241,7 @@ fn Model.open_page(mut m: Model, s: Spot, like: Option<PageId>, adopt: str) {
 /// Takes the tab's page away from it, to be closed once its window shows something else.
 fn Model.close_page(mut m: Model, s: Spot) {
     if m.at(s).page is .Some(page) { m.closing.push(page) }
+    m.windows[s.w].lists[s.l].tabs[s.t].shut = m.clock
     m.windows[s.w].lists[s.l].tabs[s.t].lose_page()
 }
 

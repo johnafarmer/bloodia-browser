@@ -21,6 +21,7 @@ pub struct Profile {
     pub id: ProfileId
     pub name: str
     pub history: History
+    pub bookmarks: Bookmarks = Bookmarks.new()
     /// Pins of a window that was the last to close. The next window to show the profile takes them.
     pub parked: Vec<Tab>
 }

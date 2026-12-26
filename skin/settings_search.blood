@@ -59,7 +59,7 @@ fn found_settings(mut v: ui.View<Act>, s: SettingsView, r: SettingResults, at: S
         let g: view SettingGroup = s.groups[i]
         if r.heads(i) is .Some(section) { found_heading(mut v, section, c.x, at.groups[i].top + 30.0, c.w, at.stacked && i == 0, r.typed, look) }
         let under = at.groups[i].at.y
-        if !(g.body is .Options { .. }) && !(g.body is .Open { .. }) {
+        if g.named() > 0.0 {
             let y = under - g.named()
             let name = ui.Rect.new(c.x, y, c.w, 22.0)
             say(mut v, "name-$i", g.title, name, 16.0, look.p.bright)
@@ -77,7 +77,7 @@ fn found_settings(mut v: ui.View<Act>, s: SettingsView, r: SettingResults, at: S
 /// How high the name of a choice is, over its options and with its note.
 fn SettingGroup.named(g: SettingGroup) -> f32 {
     match g.body {
-        .Options { .. } | .Open { .. } => 0.0
+        .Options { .. } | .Open { .. } | .Extensions { .. } => 0.0
         _ => if g.note.is_empty() { 32.0 } else { 32.0 + NOTED }
     }
 }

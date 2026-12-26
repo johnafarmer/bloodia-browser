@@ -1,0 +1,41 @@
+/// The bookmarks a typed text finds, for `suggest`. A page that was visited or is open and also saved is one page there: it
+/// goes by its bookmark's name, and is found by that name too.
+namespace app
+
+/// A bookmark that fits the text, and where it is in `Bookmarks.all`.
+@derive(Copy)
+struct FitMark { at: u64, fit: f64, met: bool = false }
+
+/// Those that fit, by address. Of several with one address the one that fits best.
+struct Named { marks: Map<str, FitMark> }
+
+fn Bookmarks.named(b: Bookmarks, query: Query) -> Named {
+    let out = Named { marks: Map.new() }
+    for i in 0..b.all.len() {
+        if b.all[i].is_folder() { continue }
+        let fit = query.fit(b.all[i].address, b.all[i].title)
+        if fit == 0.0 { continue }
+        if out.marks.get_view_str(b.all[i].address) is .Some(m) { if m.fit >= fit { continue } }
+        out.marks.insert(b.all[i].address.clone(), FitMark { at: i, fit })
+    }
+    out
+}
+
+/// How well a visited or open page fits, which its bookmark can only raise.
+fn Named.fit(mut n: Named, address: str, own: f64) -> f64 {
+    let .Some(i) = n.marks.index_of_str_opt(address) else { return own }
+    n.marks.with_value_mut(i) { mut m => m.met = true }
+    std.num.max(own, n.marks.values_view()[i].fit)
+}
+
+/// Those that `fit` was not asked about.
+fn Named.left(n: Named) -> Vec<FitMark> { [m for m in n.marks.values_view() if !m.met] }
+
+/// Whether the page has a bookmark, whatever the place in it. `key` is its `page_key`.
+fn Bookmarks.has_page(b: Bookmarks, key: str) -> bool { b.pages.contains_str(key) }
+
+/// What the person calls the page at this address.
+fn Bookmarks.name_of(b: Bookmarks, address: str) -> Option<str> {
+    let .Some(m) = b.get(b.saved(address)?) else { return .None }
+    if m.title.is_empty() { .None } else { .Some(m.title.clone()) }
+}

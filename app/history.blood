@@ -2,49 +2,139 @@
 namespace app
 
 pub const MAX_VISITED: u64 = 10000
+/// All pages together, as `Visited.size` counts them, so that they always fit the 64 MiB of a file.
+pub const MAX_HISTORY_SIZE: u64 = 60 * 1024 * 1024
 /// Longer addresses are mostly data packed into a link. They are not worth a place here.
 pub const MAX_VISITED_ADDRESS: u64 = 2048
 
-@derive(Eq, Show, std.Json)
-pub struct Visited {
-    pub address: str
-    pub title: str
-    /// The last visit, in milliseconds.
-    pub last: u64
-    pub count: u64
-}
-
-/// At most `MAX_VISITED` pages, each once, the latest visit last.
+/// At most `MAX_VISITED` pages and `MAX_HISTORY_SIZE`, each page once, the latest visit last.
 pub struct History {
     pub pages: Vec<Visited>
+    /// Pages the person removed and the engine still remembers. They are out of sight, but written down until it says they are
+    /// gone there too: after a crash they are listed again, and the person can remove them once more.
+    leaving: Vec<Leaving>
     /// Goes up with every change.
     pub revision: u64
 }
 
-pub fn History.new() -> History { History { pages: [], revision: 0 } }
+/// `waits` is how many answers of the engine are still to come. It was visited and removed again if there is more than one.
+struct Leaving { page: Visited, waits: u64 }
+
+pub fn History.new() -> History { History { pages: [], leaving: [], revision: 0 } }
 
 fn is_web(address: str) -> bool { address.starts_with("https://") || address.starts_with("http://") }
 
 /// Notes a visit. Only web pages count, and the caller leaves out loads that failed.
 fn History.visit(mut h: History, address: str, now: u64) {
     if !is_web(address) || address.len() > MAX_VISITED_ADDRESS { return }
-    let page = if h.find(address) is .Some(i) {
-        h.pages.remove(i) ?? Visited { address: address.clone(), title: "", last: 0, count: 0 }
-    } else { Visited { address: address.clone(), title: "", last: 0, count: 0 } }
     // A clock that was set back must not break the order.
-    let latest = if h.pages.is_empty() { 0 } else { h.pages[h.pages.len() - 1].last }
-    page.last = std.num.max(now, latest)
-    page.count += 1
-    h.pages.push(move page)
-    if h.pages.len() > MAX_VISITED { h.pages.drop_front(h.pages.len() - MAX_VISITED) }
+    let at = std.num.max(now, if h.pages.is_empty() { 0 } else { h.pages[h.pages.len() - 1].last })
+    let known: Option<Visited> = if h.find(address) is .Some(i) { h.pages.try_remove(i) } else { .None }
+    if known is .Some(page) {
+        page.visit(at)
+        h.pages.push(move page)
+    } else { h.pages.push(Visited { address: address.clone(), title: "", last: at, count: 1 }) }
+    h.trim()
     h.revision += 1
 }
 
-fn History.name(mut h: History, address: str, title: str) {
+fn History.name(mut h: History, address: str, title: str, now: u64) {
     let .Some(i) = h.find(address) else { return }
     if h.pages[i].title == title { return }
     h.pages[i].title = title.clone()
+    h.pages[i].titled = now
+    h.trim()
     h.revision += 1
+}
+
+/// Drops the oldest pages past the bounds, which hold for all that is written down. None that the person visited in Bloodia goes
+/// as long as there is one that was brought.
+fn History.trim(mut h: History) {
+    let (count, size) = h.fill()
+    for brought in [true, false] {
+        if count <= MAX_VISITED && size <= MAX_HISTORY_SIZE { return }
+        let kept: Vec<Visited> = []
+        for v in move std.mem.take(mut h.pages) {
+            if v.brought == brought && (count > MAX_VISITED || size > MAX_HISTORY_SIZE) {
+                count -= 1
+                size -= v.size()
+            } else { kept.push(move v) }
+        }
+        h.pages = move kept
+    }
+}
+
+/// How many pages there are and what they take in a file, with those that are leaving.
+fn History.fill(h: History) -> (u64, u64) {
+    let size: u64 = 0
+    for v in h.pages { size += v.size() }
+    for l in h.leaving { size += l.page.size() }
+    (h.pages.len() + h.leaving.len(), size)
+}
+
+/// Takes these pages out of sight, with all their visits. The engine is asked about each of them once more.
+fn History.forget(mut h: History, addresses: Set<str>) {
+    let kept: Vec<Visited> = []
+    let going: Map<str, Visited> = Map.new()
+    for v in move std.mem.take(mut h.pages) { if addresses.contains(v.address) { going.insert(v.address.clone(), move v) } else { kept.push(move v) } }
+    h.pages = move kept
+    for l in mut h.leaving {
+        if !addresses.contains(l.page.address) { continue }
+        l.waits += 1
+        // It was visited since.
+        if going.remove(l.page.address) is .Some(later) { l.page = later.clone() }
+    }
+    going.for_each { _, v => h.leaving.push(Leaving { page: v.clone(), waits: 1 }) }
+    h.revision += 1
+}
+
+/// The engine has let go of these pages for good, or has not: then they are listed again. Of several answers about a page the
+/// last one says which.
+fn History.settle(mut h: History, addresses: Set<str>, gone: bool) {
+    let waiting: Vec<Leaving> = []
+    let listed = h.addresses()
+    for l in move std.mem.take(mut h.leaving) {
+        if addresses.contains(l.page.address) { l.waits -= 1 }
+        if l.waits > 0 { waiting.push(move l) } else if !gone && !listed.contains(l.page.address) { h.pages.push(l.page.clone()) }
+    }
+    h.leaving = move waiting
+    h.pages.sort_by_key { v => v.last }
+    h.trim()
+    h.revision += 1
+}
+
+/// What is written down. A page that was visited again since it was removed is there once.
+pub fn History.to_saved(h: History) -> Vec<Visited> {
+    let all = h.pages.clone()
+    if h.leaving.is_empty() { return all }
+    let listed = h.addresses()
+    for l in h.leaving { if !listed.contains(l.page.address) { all.push(l.page.clone()) } }
+    all
+}
+
+priv fn History.addresses(h: History) -> Set<str> {
+    let all: Set<str> = Set.new()
+    for v in h.pages { let _ = all.insert(v.address.clone()) }
+    all
+}
+
+/// Lets go of every visit from `from` to `to`. A page that was also visited at another time stays, as of then.
+fn History.clear(mut h: History, from: u64, to: u64) {
+    let kept: Vec<Visited> = []
+    for v in move std.mem.take(mut h.pages) { if v.clear(from, to) { kept.push(move v) } }
+    kept.sort_by_key { v => v.last }
+    h.pages = move kept
+    let leaving: Vec<Leaving> = []
+    for l in move std.mem.take(mut h.leaving) { if l.page.clear(from, to) { leaving.push(move l) } }
+    h.leaving = move leaving
+    h.revision += 1
+}
+
+/// When the newest visit was. 0 without one.
+fn History.latest(h: History) -> u64 {
+    let last: u64 = if h.pages.is_empty() { 0 } else { h.pages[h.pages.len() - 1].last }
+    for l in h.leaving { last = std.num.max(last, l.page.last) }
+    last
 }
 
 /// Looks from the latest back, since most lookups are for a page just visited.
@@ -55,19 +145,6 @@ fn History.find(h: History, address: str) -> Option<u64> {
         if h.pages[i].address == address { return .Some(i) }
     }
     .None
-}
-
-/// The latest pages whose address or title holds `text`, whatever its case. An empty text finds every page.
-pub fn History.search(h: History, text: str, limit: u64) -> Vec<Visited> {
-    let wanted = text.trim()
-    let found: Vec<Visited> = []
-    let i = h.pages.len()
-    while i > 0 && found.len() < limit {
-        i -= 1
-        let page = h.pages[i]
-        if wanted.is_empty() || holds(page.address, wanted) || holds(page.title, wanted) { found.push(page.clone()) }
-    }
-    found
 }
 
 fn holds(text: str, wanted: str) -> bool { (try std.text.find_fold_from(text, wanted, 0)).is_ok() }

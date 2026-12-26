@@ -27,10 +27,12 @@ pub extern service Callbacks {
     @c_symbol("bloodia_on_ready") fn ready() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_turn") fn turn() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_frame") fn frame() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("bloodia_on_extension") fn extension() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_save") fn save() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_work") fn work() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_worked") fn worked() -> std.ffi.CFn<fn(u64, i32, u32) -> ()>
     @c_symbol("bloodia_on_write") fn write() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("bloodia_on_views") fn views() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_retire") fn retire() -> std.ffi.CFn<fn(u64) -> ()>
 }
 
@@ -61,6 +63,8 @@ struct App {
     save_at: Option<u64> = .None
     windows: Vec<Win> = []
     pages: Vec<Page> = []
+    /// The popups of extensions that are open.
+    views: Vec<ExtensionPage> = []
     /// The profiles a page was asked for in, whose downloads the engine reports.
     profiles: Vec<app.ProfileId> = []
     /// What `browser` asked for and the engine has not been told yet.
@@ -93,6 +97,9 @@ struct App {
     /// The file picker that is open.
     picker: Option<Picker> = .None
     work: Option<Work> = .None
+    extended: Vec<Extended> = []
+    /// Counts what was asked about extensions.
+    turns: u64 = 0
     /// When a turn is posted for `Browser.wake_at`.
     alarm: Option<u64> = .None
     /// The next key repeat, on the window host's monotonic clock.
@@ -118,11 +125,14 @@ fn open_app(address: u64) -> u64 needs { Live, std.sys.Env, std.sys.Random } fai
     browser.set_clock(now_ms())
     browser.tints_page = display != 0
     browser.knows_place = display == 0
+    browser.ext.engine_panels = true
     browser.random = random()
+    browser.has_ublock = has_built_in(app.UBLOCK)
     let root = data_folder()
     if root is .Some(r) {
         browser.picture = if store.has_picture(r) { 1 } else { 0 }
         browser.settings.restore(store.load_settings(r))
+        browser.unfinished = store.load_clearing(r)
     }
     let ops = browser.start(url)
     let handle = std.hot.box_new<App>(App { table, display, browser: move browser, store: move kept, ops: move ops, root })
@@ -174,6 +184,11 @@ fn close_app(handle: u64) needs { Live } {
 
 fn now_ms() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1000000).to_u64() }
 
+/// How far local time is from UTC at this moment, in seconds. UTC when the system does not say.
+fn utc_offset(at: u64) -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.zone_offset(std.time.Timestamp { ns: (at * 1000000).to_i64() }) catch { std.sys.IoError { .. } => 0 }
+}
+
 fn table_of(handle: u64) -> engine.Table { std.hot.with_box<App, engine.Table>(handle) { a => a.table } }
 
 fn is_x11(handle: u64) -> bool { std.hot.with_box<App, bool>(handle) { a => a.display == 0 } }
@@ -222,7 +237,10 @@ fn flush(handle: u64) needs { Live } {
         }
         if close is .Some(page) { begin_close(handle, page) }
         let next = std.hot.with_box_mut<App, Option<app.EngineOp>>(handle) { mut a =>
-            if a.ops.is_empty() || (a.inside && !is_light(a.ops[0])) { .None } else { a.ops.try_remove(0) }
+            let at: u64 = 0
+            // An extension's popup or panel goes later too, but the keyboard leaves it before the next key is read.
+            if a.inside { while at < a.ops.len() && a.ops[at] is .Extension { op: .CloseView { .. } | .HideView { .. } | .PlaceView { .. } } { at += 1 } }
+            if at >= a.ops.len() || (a.inside && !is_light(a.ops[at])) { .None } else { a.ops.try_remove(at) }
         }
         let .Some(op) = next else { break }
         carried = true
@@ -238,7 +256,7 @@ priv fn is_light(op: app.EngineOp) -> bool {
     match op {
         .PlacePage { .. } | .PlacePane { .. } | .CoverPage { .. } | .FocusPage { .. } | .FocusWindow { .. } => true
         .MoveWindow { .. } | .Minimize { .. } | .Maximize { .. } | .FillScreen { .. } => true
-        .Page { op: .Show { .. } } | .Page { op: .Hide { .. } } => true
+        .Page { op: .Show { .. } } | .Page { op: .Hide { .. } } | .Extension { op: .FocusView { .. } } => true
         _ => false
     }
 }

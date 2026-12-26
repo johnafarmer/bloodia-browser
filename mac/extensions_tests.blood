@@ -45,6 +45,16 @@ test "news of extensions is read, and a popup an extension opens itself is asked
     assert event_of(Notice { kind: 43, page: 7 }, IT) is .Some(.Extension { news: .Pressed { page, extension, opens: .Some(.Popup) } }) && page.n == 7 && extension == IT
 }
 
+test "a view tells its size, a press in it and its end" {
+    assert event_of(Notice { kind: 46, value: 3, flags: (800 << 16) | 600 }, "") is .Some(.Extension { news: .ViewSized { view, width: 800, height: 600 } }) && view.n == 3
+    assert event_of(Notice { kind: 47, value: 3 }, "") is .Some(.Extension { news: .ViewPressed { view } }) && view.n == 3
+    assert event_of(Notice { kind: 48, value: 3 }, "") is .Some(.Extension { news: .ViewClosed { view, failed: false } }) && view.n == 3
+    assert event_of(Notice { kind: 48, value: 3, flags: 1 }, "") is .Some(.Extension { news: .ViewClosed { failed: true, .. } })
+    for open in [true, false] {
+        assert event_of(Notice { kind: 49, page: 7, flags: if open { 1 } else { 0 } }, IT) is .Some(.Extension { news: .PanelAsked { page, extension, open: o } }) && page.n == 7 && extension == IT && o == open
+    }
+}
+
 test "each answer goes to what was asked, once" {
     let handle = std.hot.box_new<App>(App { browser: app.Browser.new(app.Model.new()) })
     defer std.hot.box_drop<App>(handle)
@@ -56,9 +66,11 @@ test "each answer goes to what was asked, once" {
     assert extensions_answered(.Press { page, extension: IT }, "\"popup\"") is .Some(.Extension { news: .Pressed { opens: .Some(.Popup), .. } })
     assert extensions_answered(.Press { page, extension: IT }, "") is .Some(.Extension { news: .Pressed { opens: .None, .. } })
     assert extensions_answered(.Panel { page, extension: IT }, "\"chrome-extension://$IT/p.html\"") is .Some(.Extension { news: .PanelFound { .. } })
-    for gone in ["null", ""] { assert extensions_answered(.Panel { page, extension: IT }, gone) is .None }
+    for gone in ["null", ""] { assert extensions_answered(.Panel { page, extension: IT }, gone) is .Some(.Extension { news: .PanelFound { address, .. } }) && address.is_empty() }
     // The page is gone, or the engine refused: there are no buttons then, and nothing waits.
     assert extensions_answered(.Buttons { page }, "") is .Some(.Extension { news: .Buttons { buttons, .. } }) && buttons.is_empty()
-    assert extensions_answered(.List { profile: app.DEFAULT_PROFILE }, "") is .Some(.Extension { news: .NotListed { .. } })
-    assert extensions_answered(.Change, "{\"error\":\"no\"}") is .None
+    assert extensions_answered(.List { profile: app.DEFAULT_PROFILE, number: 1 }, "") is .Some(.Extension { news: .NotListed { .. } })
+    let asked = ExtensionAnswer.Change { profile: app.DEFAULT_PROFILE, extension: IT, change: .Site { site: "*://a.test/*", on: true } }
+    assert extensions_answered(asked, "{\"ok\":true}") is .Some(.Extension { news: .ChangeDone { extension, .. } }) && extension == IT
+    assert extensions_answered(asked, "{\"error\":\"no\"}") is .Some(.Extension { news: .NotChanged { extension, .. } }) && extension == IT
 }

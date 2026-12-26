@@ -23,15 +23,38 @@ priv const POPUP_MOST: f32 = 15.0
 /// A page with less room than this on a side can not be shown.
 priv const LEAST_PAGE: f32 = 25.0
 
+/// What shows where the page has not drawn, as 0xRRGGBB: white, which pages count on, and the panel's own color in a dark window.
+pub fn popup_ground(light: bool) -> u32 { if light { 0xffffff } else { 0x0f0c0e } }
+
 /// How far below the page the panel's line is.
 priv fn PopupView.foot(p: PopupView) -> f32 { std.num.min(((std.num.max(p.w + (POPUP_LEAST + 1.0) * 2.0, POPUP_W) - 2.0 - p.w) / 2.0).floor(), POPUP_MOST) }
 
-/// The panel's box in a window `w` by `h`. Its top line lies on the address line's bottom one.
-pub fn popup_box(win: WindowView, p: PopupView, w: f32, h: f32) -> ui.Rect {
-    hung_box(w, h, parts(win.frame, win.side, 0).pins - 1.0, std.num.max(p.w + (POPUP_LEAST + 1.0) * 2.0, POPUP_W), POPUP_HEAD + p.h + p.foot() + 2.0)
+/// From the window's buttons to a panel below them. Its corners stand out 3.5.
+priv const BUTTON_AIR: f32 = 4.0
+/// How much of our title bar on Linux the window's buttons have, at its right.
+priv const LINUX_BUTTONS: f32 = 110.0
+
+/// The highest that the panel of a page with little room goes, when it ends at `right` in a window `w` wide: over the sidebar's
+/// header, and never over the window's buttons.
+priv fn highest(frame: Frame, right: f32, w: f32) -> f32 {
+    match frame {
+        .Mac => MAC_BUTTONS.bottom() + BUTTON_AIR
+        .Linux if right > w - LINUX_BUTTONS => TITLE_BAR + BUTTON_AIR
+        _ => HUNG_AIR
+    }
 }
 
-/// Where the engine's page goes: as large as it wants to be while there is room, and scrolling by itself when there is not.
+/// The panel's box in a window `w` by `h`. Its top line lies on the address line's bottom one, or as much higher as the page
+/// needs to be shown whole.
+pub fn popup_box(win: WindowView, p: PopupView, w: f32, h: f32) -> ui.Rect {
+    let (wide, tall) = (std.num.max(p.w + (POPUP_LEAST + 1.0) * 2.0, POPUP_W), POPUP_HEAD + p.h + p.foot() + 2.0)
+    let line = parts(win.frame, win.side, 0).pins - 1.0
+    let most = highest(win.frame, SIDE + std.num.min(wide, w - SIDE - HUNG_AIR), w)
+    hung_box(w, h, std.num.clamp((h - HUNG_AIR - tall).floor(), most, line), wide, tall)
+}
+
+/// Where the engine's page goes: as large as it wants to be while there is room, and scrolling by itself, where the engine
+/// can, when there is not.
 /// `None` in a window too small to show anything of it.
 pub fn popup_page(win: WindowView, p: PopupView, w: f32, h: f32) -> Option<ui.Rect> {
     let at = popup_box(win, p, w, h)

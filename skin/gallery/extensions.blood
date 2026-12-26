@@ -1,0 +1,90 @@
+/// The extensions' buttons in the address line, in every state and at three widths.
+namespace skin.gallery
+
+/// Made-up extensions. The fourth has no use for the page.
+fn extension_buttons(sites: [ui.ImageId], n: u64) -> Vec<skin.ExtensionButton> {
+    let all: Vec<skin.ExtensionButton> = [
+        skin.ExtensionButton { id: "shield", name: "Ad Moat", icon: sites[NEWS], badge: "12" }
+        skin.ExtensionButton { id: "moth", name: "Word Moth", icon: sites[LETTERS], badge: "2" }
+        skin.ExtensionButton { id: "broom", name: "Tab Broom", icon: sites[HEADPHONES], badge: "999+" }
+        skin.ExtensionButton { id: "scroll", name: "Long Scroll", icon: sites[GRAY], on: false }
+        skin.ExtensionButton { id: "tide", name: "Tide Timer", icon: sites[CLOCK], badge: "9m" }
+        skin.ExtensionButton { id: "plain", name: "No Picture" }
+        skin.ExtensionButton { id: "ink", name: "Ink Dropper", icon: sites[INK] }
+        skin.ExtensionButton { id: "leaf", name: "Leaf", icon: sites[LEAF], badge: "1k" }
+    ]
+    all.truncate(n)
+    all
+}
+
+fn with_buttons(sites: [ui.ImageId], frame: skin.Frame, light: bool, n: u64) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    win.sidebar.downloads = .Some(skin.DownloadsButton {})
+    win.sidebar.extensions = .Some(skin.ExtensionsBar { buttons: extension_buttons(sites, n) })
+    win
+}
+
+/// Every state a row can have.
+priv fn listed(sites: [ui.ImageId]) -> Vec<skin.ExtensionRow> {
+    [
+        skin.ExtensionRow { id: "shield", name: "Ad Moat", icon: sites[NEWS], badge: "12", pinned: .Some(true) }
+        skin.ExtensionRow { id: "moth", name: "Word Moth", icon: sites[LETTERS], badge: "2", pinned: .Some(true) }
+        skin.ExtensionRow { id: "broom", name: "Tab Broom", icon: sites[HEADPHONES], badge: "999+", pinned: .Some(true) }
+        skin.ExtensionRow { id: "tide", name: "Tide Timer", icon: sites[CLOCK], badge: "9m", pinned: .Some(true) }
+        skin.ExtensionRow { id: "lantern", name: "Paper Lantern", icon: sites[GRAY], state: .Waits, pinned: .Some(false) }
+        skin.ExtensionRow { id: "quill", name: "A name far too long for its row, by someone who wants all of the room there is", icon: sites[LEAF], badge: "1k", pinned: .Some(false) }
+        skin.ExtensionRow { id: "ink", name: "No Button and No Picture" }
+        skin.ExtensionRow { id: "scroll", name: "Long Scroll", icon: sites[GRAY], state: .Off, pinned: .Some(false) }
+        skin.ExtensionRow { id: "ublock", name: "uBlock Origin", state: .Off, built_in: true }
+    ]
+}
+
+fn with_list(sites: [ui.ImageId], frame: skin.Frame, light: bool, move rows: Vec<skin.ExtensionRow>) -> skin.WindowView {
+    let win = with_buttons(sites, frame, light, 3)
+    if win.sidebar.extensions is .Some(x) { win.sidebar.extensions = .Some(skin.ExtensionsBar { buttons: [b.clone() for b in x.buttons], open: true, waits: rows.any({ r => r.state == .Waits }) }) }
+    win.extensions = .Some(skin.ExtensionsView { rows: move rows })
+    win
+}
+
+priv fn list_scenes(sites: [ui.ImageId], light: bool, end: str, mut list: Vec<Scene>) {
+    for (name, frame) in [("extensions-list", skin.Frame.Mac), ("extensions-list-linux", .Linux)] {
+        list.push(Scene { name: "$name$end", w: 1440.0, h: 960.0, win: with_list(sites, frame, light, listed(sites)), page: true, over: .Some((150.0, if frame == .Mac { 219.0 } else { 247.0 })) })
+        for side in [200.0f32, 400.0] {
+            let win = with_list(sites, frame, light, listed(sites))
+            win.side = side
+            list.push(Scene { name: "$name-${side.to_u64()}$end", w: 1440.0, h: 960.0, win, page: true })
+        }
+    }
+    list.push(Scene { name: "extensions-list-empty$end", w: 1000.0, h: 700.0, win: with_list(sites, .Mac, light, []), page: true })
+    let low = with_list(sites, .Linux, light, listed(sites))
+    low.extensions = .Some(skin.ExtensionsView { rows: listed(sites), scroll: 60.0, active: .Some(3) })
+    list.push(Scene { name: "extensions-list-low$end", w: 640.0, h: 440.0, win: low, page: true })
+    let menu = with_list(sites, .Mac, light, listed(sites))
+    menu.menu = .Some(skin.MenuView { kind: .Extension, x: 240.0, y: 380.0, w: skin.EXTENSION_MENU_W, items: [entry(0, "Options", ""), entry(1, "Show in the sidebar", ""), entry(3, "Side Quill in settings", ""), .Line, entry(4, "Remove", "")] })
+    list.push(Scene { name: "extensions-list-menu$end", w: 1000.0, h: 700.0, win: menu, page: true })
+}
+
+fn extension_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
+    for light in [false, true] {
+        let end = if light { "-light" } else { "" }
+        for (name, frame) in [("extensions", skin.Frame.Mac), ("extensions-linux", .Linux)] {
+            for side in [200u64, 280, 400] {
+                let win = with_buttons(sites, frame, light, skin.extension_room(side.to_f32()))
+                win.side = side.to_f32()
+                list.push(Scene { name: "$name-$side$end", w: 1440.0, h: 960.0, win, page: true })
+            }
+            let menu = with_menu(with_buttons(sites, frame, light, 3), .Extension)
+            if menu.sidebar.extensions is .Some(x) {
+                let bar = skin.ExtensionsBar { buttons: [], waits: true }
+                for b in x.buttons { let c = b.clone(); c.open = b.id == "moth"; bar.buttons.push(move c) }
+                menu.sidebar.extensions = .Some(bar)
+            }
+            list.push(Scene { name: "$name-menu$end", w: 1440.0, h: 960.0, win: menu, page: true })
+        }
+        list_scenes(sites, light, end, mut list)
+        list.push(Scene { name: "extensions-none$end", w: 480.0, h: 300.0, win: with_buttons(sites, .Mac, light, 0), page: true })
+        let long = with_buttons(sites, .Mac, light, 3)
+        long.sidebar.host = "accounts.example.com.sign-in.a-very-long-name.example.org"
+        list.push(Scene { name: "extensions-long$end", w: 480.0, h: 300.0, win: long, page: true, over: .Some((200.0, 116.0)) })
+    }
+}

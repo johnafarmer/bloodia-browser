@@ -1,0 +1,105 @@
+/// An import beside a clearing, with answers that say no and runs that end at any moment, over the disk of `World`.
+namespace app
+
+/// In the hour that is cleared.
+priv const BROUGHT: u64 = NOON - 1800000
+
+priv fn World.has_brought(w: World) -> bool { w.pages.any { v => v.address == "https://brought.test/" } }
+
+/// A run that has looked into Chrome, and may start.
+priv fn World.ready_to_import(w: World) -> Browser {
+    let b = w.start()
+    let _ = b.start("")
+    b.import.browsers = [OtherBrowser { id: "chrome", name: "Chrome", family: .Chromium, profiles: [OtherProfile { folder: "/c", name: "a", kinds: [.History] }] }]
+    b.do_import(b.model.windows[0].id, .Choose { id: "chrome", folder: "/c" })
+    let _ = b.on(.Tick)
+    let _ = b.on(.Imported { news: brought_page() })
+    assert b.import.stage == .Ready
+    b
+}
+
+priv fn brought_page() -> ImportNews { .History { pages: [OtherPage { address: "https://brought.test/", title: "", last: BROUGHT, count: 1 }], total: 1 } }
+
+/// Like `World.run`, with a no for every answer whose bit is set in `refused`. The history is written down as soon as it changed.
+priv fn World.run_import(mut w: World, mut b: Browser, move ops: Vec<EngineOp>, refused: u64, crash: u64) -> u64 {
+    let waiting = move ops
+    let n: u64 = 0
+    while !waiting.is_empty() && n < crash {
+        let next = if w.slow { waiting.find_index({ op => !(op is .CallClear { .. }) }) ?? 0 } else { 0 }
+        let .Some(op) = waiting.try_remove(next) else { break }
+        if op is .Import { .. } {
+            let more = b.on(.Imported { news: brought_page() })
+            waiting.append_move(move more)
+        } else {
+            let .Some(event) = w.answers(b, op, (refused >> n) & 1 == 1) else { continue }
+            n += 1
+            let more = b.on(event)
+            waiting.append_move(move more)
+        }
+        if b.import.rows[0].state is .Came { .. } { w.pages = b.model.profiles[0].history.to_saved() }
+    }
+    n
+}
+
+/// Whether what the import says is so after the next start, and true if it said that something came.
+priv fn World.kept_its_word(mut w: World, b: Browser) -> bool {
+    let came = b.import.rows[0].state is .Came { .. }
+    assert w.has_brought() == came
+    let next = w.start()
+    let finishing = next.start("")
+    let _ = w.run(mut next, move finishing, 1000, 1000)
+    assert next.model.profiles[0].history.find("https://brought.test/").is_some() == came
+    came
+}
+
+test "whatever answers are a no and wherever the run ends, what an import brought is there at the next start" {
+    let (kept, refused_whole): (u64, u64) = (0, 0)
+    for slow in [false, true] { for clears_first in [false, true] { for refused in 0u64..256 { for crash in 0u64..=8 {
+        let w = world(slow)
+        let b = w.ready_to_import()
+        let window = b.model.windows[0].id
+        if !clears_first { b.do_import(window, .Start) }
+        assert b.clear(window, .Hour, [.History])
+        if clears_first { b.do_import(window, .Start) }
+        let asked = b.on(.Tick)
+        let _ = w.run_import(mut b, move asked, refused, crash)
+        if w.kept_its_word(b) { kept += 1 }
+        if b.import.rows[0].state is .Failed { why: .Unwritable } { refused_whole += 1 }
+    } } } }
+    assert kept > 0 && refused_whole > 0
+}
+
+test "a clearing that comes and fails while a page is read leaves nothing that takes it back" {
+    for refused in 0u64..256 {
+        let w = world(false)
+        let b = w.ready_to_import()
+        let window = b.model.windows[0].id
+        b.do_import(window, .Start)
+        // The note is gone, and the platform reads.
+        let asked = b.on(.Tick)
+        let first = b.on(.ClearingKept { n: note_in(asked).0, ok: true })
+        assert first == [EngineOp.Import { work: .Read { from: ImportSource { name: "Chrome", family: .Chromium, path: "/c" }, kind: .History } }]
+        assert b.clear(window, .Hour, [.History])
+        // All of the clearing is over before the answer to what is read comes.
+        let clearing = b.take_ops()
+        let _ = w.run_import(mut b, move clearing, refused, 1000)
+        assert !b.is_clearing()
+        let late = b.on(.Imported { news: brought_page() })
+        let _ = w.run_import(mut b, move late, 0, 1000)
+        assert w.kept_its_word(b)
+    }
+}
+
+test "without a yes that the note is gone nothing is brought, and the person can try again" {
+    let b = looked()
+    b.import.no_note = false
+    let before = has_now(b)
+    let (n, body) = note_in(b.on(.Message { window: b.window(0), msg: .Import { act: .Start } }))
+    assert body.is_empty() && rows(b).starts_with("Bookmarks* next")
+    assert brief(b.on(.ClearingKept { n, ok: false })) == "" && rows(b) == "Bookmarks* Unwritable, History* Unwritable, Tabs* Unwritable"
+    assert b.importing().stage == .Done && has_now(b) == before
+    let _ = b.import_act(.Choose { id: "chrome", folder: "/c/1" })
+    b.gets_all()
+    let (again, _) = note_in(b.on(.Message { window: b.window(0), msg: .Import { act: .Start } }))
+    assert brief(b.on(.ClearingKept { n: again, ok: true })) == "read /c/1 Bookmarks"
+}

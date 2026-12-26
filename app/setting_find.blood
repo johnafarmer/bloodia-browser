@@ -34,8 +34,11 @@ priv fn Setting.readable(s: Setting) -> str {
     all
 }
 
-priv fn Setting.fits(s: Setting, typed: Vec<str>, section: str) -> bool {
-    let own = skin.words_of(s.readable())
+priv fn Setting.fits(s: Setting, typed: Vec<str>, section: str) -> bool { fits_with(typed, s.readable(), section) }
+
+/// Whether each word begins one in `readable`, or in the section's name, which alone is not enough.
+fn fits_with(typed: Vec<str>, readable: str, section: str) -> bool {
+    let own = skin.words_of(readable)
     let name = skin.words_of(section)
     typed.any({ t => begins(own, t) }) && typed.all({ t => begins(own, t) || begins(name, t) })
 }

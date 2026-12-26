@@ -4,6 +4,12 @@
 /// Told only while some profile has an extension that is on.
 namespace app
 
+/// A window's state in the words of extensions.
+@derive(Copy, Eq, Show)
+pub enum WindowState { Normal, Maximized, Minimized, Filled }
+
+pub fn WindowState.word(s: WindowState) -> str { match s { .Normal => "normal", .Maximized => "maximized", .Minimized => "minimized", .Filled => "fullscreen" } }
+
 /// One window, as `chrome.windows` and `chrome.tabs` are to show it.
 @derive(Eq, Show)
 pub struct WindowReport {
@@ -15,38 +21,63 @@ pub struct WindowReport {
     pub active: Option<PageId> = .None
     /// The person is in this window.
     pub focused: bool = false
-    /// It fills the screen.
-    pub filled: bool = false
+    pub state: WindowState = .Normal
     /// The requests that are done with this.
     pub done: Vec<str> = []
 }
 
-/// What an extension asks for. Its addresses are only ever opened as pages.
+/// What an extension asks for.
 @derive(Eq, Show)
 pub struct WindowRequest {
     /// The engine's name for the request.
     pub request: str
-    /// A new window with these pages, for this profile. `None` for anything else, which Bloodia does not do.
-    pub open: Option<(ProfileId, Vec<str>)> = .None
+    /// `None` for anything but a new window, which Bloodia does not do.
+    pub open: Option<WantedWindow> = .None
+}
+
+@derive(Eq, Show)
+pub struct WantedWindow {
+    pub profile: ProfileId
+    /// Only ever opened as pages.
+    pub addresses: Vec<str> = []
+    /// The person is to stay in the window they are in.
+    pub behind: bool = false
+    pub state: WindowState = .Normal
 }
 
 /// A window that an extension waits for.
-struct Promise { request: str, window: WindowId }
+struct Promise { request: str, window: WindowId, maximize: bool = false }
 
-/// More pages than this in one request are left out.
+/// More pages than this in one request are refused.
 priv const MOST_PAGES: u64 = 50
-
 /// Opens a window for an extension. The engine answers it once the window is reported as done, and gives up after three seconds.
 fn Browser.window_wanted(mut b: Browser, asked: WindowRequest) {
-    let .Some((profile, addresses)) = asked.open else { return b.refuse_window(asked.request, "Bloodia can't do this for an extension yet") }
+    let .Some(want) = asked.open else { return b.refuse_window(asked.request, "Bloodia can't do this for an extension yet") }
+    let (profile, addresses) = (want.profile, want.addresses.clone())
     if b.quitting || b.model.profile(profile).is_none() { return b.refuse_window(asked.request, "Bloodia has no window for this") }
+    // Not every desktop lets a window open behind another, and none says whether one is minimized.
+    if want.behind || want.state == .Minimized { return b.refuse_window(asked.request, "Bloodia opens a window in front of the others only") }
+    if want.state == .Filled { return b.refuse_window(asked.request, "Bloodia lets only the person fill the screen with a window") }
+    if addresses.len() > MOST_PAGES { return b.refuse_window(asked.request, "Bloodia opens at most $MOST_PAGES tabs with a window") }
+    if !b.ext.burst.takes(b.clock, 1, addresses.len()) { return b.refuse_window(asked.request, "Extensions opened too many windows or tabs just now") }
     let first = if addresses.is_empty() { "" } else { opened_as(addresses[0]) }
     b.carry(b.model.open_window(profile, first, b.tick()))
     let window = b.model.windows[b.model.windows.len() - 1].id
-    for i in 1..std.num.max(1, std.num.min(addresses.len(), MOST_PAGES)) {
+    for i in 1..std.num.max(1, addresses.len()) {
         b.carry(b.model.open(window, NewTab { url: opened_as(addresses[i]), background: true }, b.tick()))
     }
-    b.ext.promises.push(Promise { request: asked.request.clone(), window })
+    b.ext.promises.push(Promise { request: asked.request.clone(), window, maximize: want.state == .Maximized })
+}
+
+/// A window has come up. One that an extension wants maximized is.
+fn Browser.keep_promise(mut b: Browser, window: WindowId) {
+    if b.ext.promises.any({ p => p.window == window && p.maximize }) { b.out.push(.Maximize { window }) }
+}
+
+/// The person closes the window. Extensions hear of it before its pages go, or they would take it for one tab after another. The
+/// engine can not be told otherwise, so if a page makes the window stay, a tab closed there later still counts as closed with it.
+fn Browser.report_closing(mut b: Browser, window: WindowId) {
+    if b.ext.reported.any({ r => r.0 == window }) { b.out.push(.Extension { op: .ReportClosing { window } }) }
 }
 
 /// The page must not pass for one of Bloodia's own.
@@ -79,7 +110,8 @@ fn Browser.report_windows(mut b: Browser) {
 
 priv fn Browser.window_report(b: Browser, window: WindowId) -> WindowReport {
     let (.Some(s), .Some(w)) = (b.screen(window), b.model.window(window)) else { return WindowReport {} }
-    let r = WindowReport { focused: b.focus == .Some(window) && b.screens[s].chrome.active, filled: b.screens[s].chrome.full.on }
+    let state: WindowState = if b.screens[s].chrome.full.on { .Filled } else if b.screens[s].chrome.maximized { .Maximized } else { .Normal }
+    let r = WindowReport { focused: b.focus == .Some(window) && b.screens[s].chrome.active, state }
     for pinned in [true, false] {
         for l in w.lists {
             for t in l.tabs {

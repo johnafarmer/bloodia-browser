@@ -13,6 +13,15 @@ fn Browser.did(mut b: Browser, s: u64, act: skin.Act) {
         .OpenProfiles => b.toggle_menu(s, .Profiles)
         .OpenSettings => b.run(window, .OpenSettings)
         .EditAddress => b.open_bar(s)
+        .LeaveExtension => b.leave_extension(s)
+        .PickReach { of, to } => if b.still_pages(s, of) { b.pick_reach(s, to) }
+        .PassRights { down } => b.pass_rights(s, down)
+        .DropReach { of, site } => if b.still_pages(s, of) { b.drop_reach(s, site) }
+        .EditGrant { of, edit } => if b.still_pages(s, of) { b.edit_grant(s, edit.change) }
+        .AddGrant { of } => if b.still_pages(s, of) { b.add_grant(s) }
+        .TurnExtension { of, id, on } => { b.is_on_setting(s, id); if b.still_lists(s, of) { b.turn_extension(s, id, on) } }
+        .FindExtensionsFor { of } => if b.still_lists(s, of) { b.open_store(s) }
+        .ShowExtension { of, id } => if b.still_lists(s, of) { b.open_extension_settings(s, .Some(ExtensionPage { id: id.clone() })) }
         .UnlockLogins => b.unlock_logins(s)
         .ShowLogin { n } => b.show_login(s, n)
         .CopyLogin { n } => b.copy_login(s, n)
@@ -97,7 +106,15 @@ fn Browser.did(mut b: Browser, s: u64, act: skin.Act) {
         // As with a tab, a window that loses the keyboard would let go of the gap.
         .TakeSplit => b.screens[s].chrome.pressed = true
         .DragSplit { x } => b.drag_split(s, x)
-        .LetSplitGo => b.screens[s].chrome.pressed = false
+        .LetSplitGo => {
+            b.screens[s].chrome.pressed = false
+            b.keep_panel_width()
+        }
+        .DragPanel { x } => b.drag_panel(s, x)
+        .EvenPanel => b.even_panel()
+        .EnterPanel => b.enter_panel(s)
+        .ClosePanel => b.close_panel(s)
+        .OpenPanelSettings => if b.panel_in(s) is .Some(v) { b.open_extension_settings(s, .Some(ExtensionPage { id: v.extension })) }
         .EvenSplit => if b.model.selected(window) is .Some(tab) { b.carry(b.model.share_room(tab, EVEN)) }
         .EditCommand { edit } => b.edit_bar(s, edit.change)
         .CommandKey { key, mods } => b.press_bar_key(s, Chord.from_hot(skin.Hot { key, mods }))
@@ -135,6 +152,29 @@ fn Browser.did(mut b: Browser, s: u64, act: skin.Act) {
             if bare && b.menu_keys(s).contains(hot.key) { b.press_menu_key(s, hot.key) }
             else if shortcut_for(System.current(), Chord.from_hot(hot)) is .Some(k) { b.run(window, k.command) }
         }
+        .ToggleExtensions => b.toggle_extensions(s)
+        .CloseExtensions => b.close_extensions(s)
+        .ScrollExtensions { by } => b.scroll_extensions(s, by)
+        .PickExtension { id } => b.pick_extension(s, id)
+        .PinExtension { id, on } => b.pin_extension(s, id, on)
+        .DecideExtension { id } => b.decide_extension(s, id)
+        .OpenExtension { id } => b.open_extension_settings(s, .Some(ExtensionPage { id: id.clone() }))
+        .OpenAllExtensions => b.open_extension_settings(s, .None)
+        .FindExtensions => b.open_store(s)
+        .AskListedExtensionMenu { id, x, y } => {
+            b.open_menu(s, .Extension, x, y)
+            b.screens[s].chrome.extension_at = .Some(id.clone())
+        }
+        .PressExtension { id } => b.press_button(s, id)
+        .SwitchExtension { id } => b.switch_extension(s, id)
+        .AskExtensionMenu { id } => b.open_button_menu(s, id)
+        .AnswerExtension { request, yes } => if b.profile_in(window) is .Some(profile) { b.answer_question(window, profile, request, yes) }
+        .RemoveAskedExtension { request } => b.remove_asked(s, request)
+        .CloseExtensionQuestion => if !b.question_is_new(window) { b.drop_question(window) }
+        .ScrollExtensionQuestion { by } => b.scroll_question(s, by)
+        .TakeExtension => b.take_button(s)
+        .DragExtension { id, x } => b.screens[s].chrome.button_drag = .Some(ButtonDrag { id: id.clone(), x })
+        .DropExtension { id, kept } => b.drop_button(s, id, kept)
         .Settle => {}
     }
 }
@@ -145,9 +185,11 @@ priv const DOUBLE_CLICK_MS: u64 = 400
 fn returns_keyboard(act: skin.Act) -> bool {
     match act {
         .TakeTab { .. } | .MoveWindow | .Scroll { .. } | .Type { .. } | .EditHome | .AtEdge { .. } | .DragTab { .. } | .EditCommand { .. } | .EditFind { .. } | .ScrollDownloads { .. } | .CommandKey { .. } | .Key { .. } | .Settle => false
+        .TakeExtension | .DragExtension { .. } | .ScrollExtensions { .. } | .ScrollExtensionQuestion { .. } | .PinExtension { .. } => false
         // The slider keeps the scene's keyboard while it is held or worked with keys.
-        .SlideSetting { .. } | .StepSetting { .. } | .KeyStrip { .. } | .TakeSplit | .DragSplit { .. } => false
+        .SlideSetting { .. } | .StepSetting { .. } | .KeyStrip { .. } | .TakeSplit | .DragSplit { .. } | .DragPanel { .. } => false
         // So does the settings page.
+        .TurnExtension { .. } | .OpenExtension { .. } | .ShowExtension { .. } | .FindExtensionsFor { .. } | .LeaveExtension | .PickReach { .. } | .PassRights { .. } | .DropReach { .. } | .EditGrant { .. } | .AddGrant { .. } => false
         .UnlockLogins | .ShowLogin { .. } | .CopyLogin { .. } | .AskToDelete { .. } | .KeepLogin | .DeleteLogin { .. } | .AllowSite { .. } | .EditLogins { .. } => false
         .PickSetting { .. } | .PressSetting { .. } | .PickSection { .. } | .ScrollSettings { .. } | .ShowSetting { .. } => false
         // The keyboard stays where it is.

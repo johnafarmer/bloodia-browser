@@ -1,0 +1,109 @@
+/// What the app asks of an import, done on a thread that no window waits for.
+namespace importer
+
+/// One piece of work and its answer.
+pub struct Work {
+    pub what: app.ImportWork
+    /// Bloodia's own folder. Copies of databases lie in one of their own inside it while they are read. Without it none is read.
+    pub root: Option<str>
+    pub news: app.ImportNews = .Failed { why: .Damaged }
+}
+
+pub fn Work.run(mut w: Work) needs { Source, SQLite, std.sys.Env, std.sys.Fs } {
+    let scratch = scratch_folder(w.root)
+    // A copy that a crash has left goes first, whatever is asked.
+    if scratch is .Some(folder) { let _ = (try clear_copies(folder)).is_ok() }
+    let news = try { news_of(w.what, scratch)? }
+    w.news = match move news {
+        .Ok(good) => good
+        .Err(why) => .Failed { why: why.trouble() }
+    }
+}
+
+priv fn news_of(what: app.ImportWork, scratch: Option<str>) -> app.ImportNews needs { Source, SQLite, std.sys.Env, std.sys.Fs } fails { ReadError } {
+    match what {
+        .Find => .Found { browsers: if here() is .Some(places) { [f.told() for f in find_browsers(places)] } else { [] } }
+        .Extensions { from } => {
+            let read = chromium_extensions(from.path)?
+            .Extensions { all: read.all.clone() }
+        }
+        .Read { from, kind } => match kind {
+            .Bookmarks => bookmarks_of(from, scratch)?
+            .History => history_of(from, scratch)?
+            .Tabs => tabs_of(from, scratch)?
+        }
+    }
+}
+
+priv fn bookmarks_of(from: app.ImportSource, scratch: Option<str>) -> app.ImportNews needs { Source, SQLite, std.sys.Fs } fails { ReadError } {
+    if from.family == .Firefox {
+        let read = firefox_bookmarks(scratch ?? fail .NoCopy, from.path)?
+        return .Bookmarks { tree: firefox_tree(read.items), skipped: read.skipped, part: false }
+    }
+    let read = match from.family {
+        .File => bookmarks_file(from.path)?
+        .Arc => arc_sidebar(from.path)?.bookmarks
+        .Safari => safari_bookmarks(from.path)?
+        _ => chromium_bookmarks(from.path)?
+    }
+    .Bookmarks { tree: read.tree.clone(), skipped: read.left, part: read.part }
+}
+
+priv fn history_of(from: app.ImportSource, scratch: Option<str>) -> app.ImportNews needs { Source, SQLite } fails { ReadError } {
+    let folder = scratch ?? fail .NoCopy
+    let read = match from.family {
+        .Firefox => firefox_history(folder, from.path)?
+        .Safari => safari_history(folder, from.path)?
+        _ => chromium_history(folder, from.path)?
+    }
+    .History { pages: [app.OtherPage { address: v.address.clone(), title: v.title.clone(), last: v.last, count: v.count } for v in read.pages], total: read.total }
+}
+
+priv fn tabs_of(from: app.ImportSource, scratch: Option<str>) -> app.ImportNews needs { Source, SQLite } fails { ReadError } {
+    let read = match from.family {
+        .Firefox => firefox_tabs(from.path)?
+        .Arc => arc_sidebar(from.path)?.tabs
+        .Safari => safari_tabs(scratch ?? fail .NoCopy, from.path)?
+        _ => chromium_tabs(from.path)?
+    }
+    .Tabs { tabs: [app.OtherTab { address: t.address.clone(), title: t.title.clone() } for t in read.tabs], skipped: read.skipped }
+}
+
+/// The folder for copies, for its owner alone.
+priv fn scratch_folder(root: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    let .Some(r) = root else { return .None }
+    let made = try {
+        let folder = std.path.join(std.sys.Fs.resolve(r)?, "import")
+        if !std.sys.Fs.exists(folder)? { std.sys.Fs.create_dir_mode(folder, 0o700)? }
+        folder
+    }
+    made.ok()
+}
+
+priv fn here() -> Option<Places> needs { std.sys.Env } {
+    let home = full_path("HOME")?
+    .Some(Places { system: if app.System.current() == .Mac { .Mac } else { .Linux }, home, config: full_path("XDG_CONFIG_HOME") })
+}
+
+priv fn full_path(name: str) -> Option<str> needs { std.sys.Env } {
+    let path = std.sys.Env.var_non_empty(name)?
+    if path.starts_with("/") { .Some(path) } else { .None }
+}
+
+fn ReadError.trouble(e: ReadError) -> app.ImportTrouble {
+    match e { .Missing => .Missing, .Refused => .Refused, .Damaged => .Damaged, .NoCopy => .NoCopy, .Locked | .Changed => .InUse }
+}
+
+/// In the app's words, with only the kinds that Bloodia can read.
+fn Found.told(f: Found) -> app.OtherBrowser {
+    let profiles: Vec<app.OtherProfile> = []
+    for p in f.profiles {
+        let kinds: Vec<app.ImportKind> = []
+        for (kind, told) in [(Kind.Bookmarks, app.ImportKind.Bookmarks), (.History, .History), (.Tabs, .Tabs)] {
+            if p.kinds.contains(kind) { kinds.push(told) }
+        }
+        profiles.push(app.OtherProfile { folder: p.folder.clone(), name: p.name.clone(), kinds, has_extensions: p.kinds.contains(.Extensions) })
+    }
+    let family: app.OtherFamily = match f.family { .Chromium => .Chromium, .Arc => .Arc, .Firefox => .Firefox, .Safari => .Safari }
+    app.OtherBrowser { id: f.id.clone(), name: f.name.clone(), family, profiles, refused: f.refused }
+}

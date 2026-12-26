@@ -1,0 +1,118 @@
+namespace app
+
+/// "tools/" is a folder and anything else a page. Each blank in front is a folder deeper.
+fn saved_list(lines: Vec<str>) -> Vec<SavedBookmark> {
+    let out: Vec<SavedBookmark> = []
+    for line in lines {
+        let name = line.trim()
+        let depth = line.len() - name.len()
+        out.push(if name.ends_with("/") { SavedBookmark { depth, title: name[0..name.len() - 1].clone(), address: "", added: 5 } }
+            else if name.contains(":") { SavedBookmark { depth, title: name.clone(), address: name.clone(), added: 5 } }
+            else { SavedBookmark { depth, title: name.clone(), address: "https://$name.test/", added: 5 } })
+    }
+    out
+}
+
+fn chrome(bar: Vec<str>, other: Vec<str>) -> SavedBookmarks { SavedBookmarks { bar: saved_list(bar), other: saved_list(other) } }
+
+fn came(n: u64) -> Brought { Brought { came: n } }
+
+test "into nothing they come as they are, and a second time nothing does" {
+    let b = Bookmarks.new()
+    let from = chrome(["a", "tools/", " b", " empty/", "c"], ["d", "/", " e"])
+    assert b.bring(from, "Chrome", 9) == came(5)
+    assert both(b) == "a tools(b empty()) c | d (e)"
+    assert b.get(b.saved("https://b.test/") ?? BOOKMARKS_BAR) is .Some(m) && m.added == 5
+    let before = b.revision
+    assert b.bring(from, "Chrome", 10) == Brought { here_already: 5 }
+    assert b.revision == before
+    // Only what is new comes, without touching what the person has arranged since.
+    let _ = b.rename(b.all[3].id, "mine")
+    assert b.bring(chrome(["a", "tools/", " f"], ["d", "g"]), "Chrome", 11) == Brought { came: 2, here_already: 2 }
+    assert both(b).ends_with("| d (e) From Chrome(Bookmarks bar(tools(f)) g)")
+}
+
+test "beside the person's own they get a folder, which the next run fills up" {
+    let b = Bookmarks.new()
+    let mine = page_in(mut b, "a", BOOKMARKS_BAR)
+    // One that is saved in the same place already does not come.
+    assert b.bring(chrome(["a", "b"], ["tools/", " a"]), "Chrome", 9) == Brought { came: 2, here_already: 1 }
+    assert both(b) == "a | From Chrome(Bookmarks bar(b) tools(a))"
+    assert b.bring(chrome(["b", "c"], ["tools/", " a", " d", "x/"]), "Chrome", 9) == Brought { came: 2, here_already: 2 }
+    assert both(b) == "a | From Chrome(Bookmarks bar(b c) tools(a d) x())"
+    // Another browser gets another folder. The one of the first is found where the person put it.
+    assert b.move_to([b.folder_named("From Chrome") ?? mine], into(BOOKMARKS_BAR))
+    assert b.bring(chrome(["b"], []), "Brave", 9) == came(1) && b.bring(chrome(["b", "e"], []), "Chrome", 9) == Brought { came: 1, here_already: 1 }
+    assert both(b) == "a From Chrome(Bookmarks bar(b c e) tools(a d) x()) | From Brave(Bookmarks bar(b))"
+}
+
+test "folders of one name stay apart, and a page twice in one folder comes once" {
+    let b = Bookmarks.new()
+    let from = chrome(["/", " a", " a", "/", " b", "/", " a"], [])
+    assert b.bring(from, "Chrome", 9) == Brought { came: 3, here_already: 1 } && both(b) == "(a) (b) (a) | "
+    assert b.bring(from, "Chrome", 9) == Brought { here_already: 4 }
+}
+
+test "what Bloodia can't keep is counted, and makes no folder" {
+    let b = Bookmarks.new()
+    let from = chrome(["tools/", " chrome://flags", " javascript:alert(1)", " file:///x"], ["a"])
+    from.other.push(SavedBookmark { depth: 0, title: "long", address: "https://a.test/${"x".repeat(MAX_SAVED_ADDRESS)}", added: 0 })
+    assert b.bring(from, "Chrome", 9) == Brought { came: 1, unfit: 4 } && both(b) == " | a"
+}
+
+test "no bound is broken, and what had no room is counted and comes when there is some" {
+    let b = Bookmarks.new()
+    let from = SavedBookmarks { bar: [], other: [SavedBookmark { depth: 0, title: "", address: "https://a.test/$i", added: 0 } for i in 0..MAX_BOOKMARKS + 7] }
+    assert b.bring(from, "Chrome", 9) == Brought { came: MAX_BOOKMARKS, no_room: 7 } && b.count() == MAX_BOOKMARKS
+    assert b.bring(from, "Chrome", 9) == Brought { here_already: MAX_BOOKMARKS, no_room: 7 } && b.count() == MAX_BOOKMARKS
+}
+
+test "folders deeper than there may be hold on to their pages, twice alike" {
+    for own in [false, true] {
+        let b = Bookmarks.new()
+        if own { let _ = page_in(mut b, "mine", BOOKMARKS_BAR) }
+        let deep = [SavedBookmark { depth: i, title: "$i", address: "", added: 0 } for i in 0..80]
+        deep.push(SavedBookmark { depth: 80, title: "a", address: "https://a.test/", added: 0 })
+        let from = SavedBookmarks { bar: move deep, other: [] }
+        assert b.bring(from, "Chrome", 9) == came(1)
+        check_sound(b)
+        assert b.bring(from, "Chrome", 9) == Brought { here_already: 1 }
+    }
+}
+
+/// Any tree, with folders of the same name, depths that jump and addresses that can't be kept.
+fn some_saved(mut t: std.Tape) -> Vec<SavedBookmark> {
+    let out: Vec<SavedBookmark> = []
+    for _ in 0..t.pick(25) {
+        let folder = t.pick(3) == 0
+        let address = if folder { "" } else if t.pick(8) == 0 { "chrome://x/" } else { "https://${t.pick(12)}.test/" }
+        out.push(SavedBookmark { depth: t.pick(5), title: "${t.pick(3)}", address, added: t.pick(50) })
+    }
+    out
+}
+
+/// Where each of the person's own is, and what it says.
+fn own_of(b: Bookmarks) -> Vec<str> { ["${m.id.n} ${m.parent.n} ${m.title} ${m.address} ${m.added}" for m in b.all] }
+
+test "whatever comes and whatever is here: nothing of the person's changes, and twice is once" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..60 {
+        let b = Bookmarks.new()
+        for now in 1..1 + t.pick(3) * 20 { stir(mut b, mut t, now) }
+        for _ in 0..3 {
+            let before = own_of(b)
+            let from = SavedBookmarks { bar: some_saved(mut t), other: some_saved(mut t) }
+            let pages: u64 = 0
+            for s in from.bar { if !s.address.is_empty() { pages += 1 } }
+            for s in from.other { if !s.address.is_empty() { pages += 1 } }
+            let first = b.bring(from, "Chrome", 100)
+            check_sound(b)
+            assert first.came + first.here_already + first.unfit == pages && first.no_room == 0
+            let after = own_of(b)
+            for i in 0..before.len() { assert after[i] == before[i] }
+            let revision = b.revision
+            let second = b.bring(from, "Chrome", 101)
+            assert second.came == 0 && b.revision == revision && second.here_already == first.came + first.here_already
+        }
+    }
+}

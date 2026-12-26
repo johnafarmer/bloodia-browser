@@ -1,0 +1,18 @@
+namespace app
+
+fn other_extension(letter: str, name: str, way: ExtensionWay) -> OtherExtension { OtherExtension { id: letter.repeat(32), name: name.clone(), way } }
+
+test "what Bloodia has is told first, then what the store has, then what stays" {
+    let b = browsing(1)
+    b.ext.shelves = [Shelf { profile: DEFAULT_PROFILE, items: [Extension { id: "a".repeat(32), name: "Mine", on: true }] }]
+    let others = [
+        other_extension("d", "old", .TooOld), other_extension("c", "zebra\n", .Store), other_extension("a", "Theirs", .Store)
+        other_extension("e", "Apple", .Store), other_extension("f", "folder", .Elsewhere)
+        OtherExtension { id: "cjpalhdlnbpafiamejdnhcphjbkeiagm", name: "uBlock Origin", way: .TooOld }
+    ].to_vec()
+    assert ["${e.name} ${e.way}" for e in b.compare_extensions(DEFAULT_PROFILE, others)] == ["Theirs ExtensionWay.Here", "Apple ExtensionWay.Store", "zebra ExtensionWay.Store", "folder ExtensionWay.Elsewhere", "old ExtensionWay.TooOld", "uBlock Origin ExtensionWay.TooOld"]
+    b.has_ublock = true
+    assert b.compare_extensions(DEFAULT_PROFILE, others)[1].way == .Here
+    // Another profile has none of these.
+    assert b.compare_extensions(ProfileId { n: 9 }, others)[0].name == "uBlock Origin"
+}

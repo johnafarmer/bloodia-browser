@@ -14,6 +14,7 @@ fn Browser.split(mut b: Browser, tab: TabId) {
 priv fn Browser.can_split(b: Browser, tab: TabId) -> bool { if b.model.tab(tab) is .Some(t) { t.can_split() } else { false } }
 
 fn Browser.other_pane(mut b: Browser, window: WindowId) {
+    let _ = b.leave_panel(window)
     let other: Option<TabId> = if b.model.shown_list(window) is .Some(list) { list.other_half(list.selected) } else { .None }
     b.carry(b.model.switch_to(other ?? return, b.tick()))
     if b.screen(window) is .Some(s) { b.enter_strip(s) }
@@ -21,6 +22,7 @@ fn Browser.other_pane(mut b: Browser, window: WindowId) {
 
 /// A click on a pane's header goes to that pane. An empty one asks again what to put there.
 fn Browser.enter_header(mut b: Browser, s: u64, tab: TabId) {
+    let _ = b.leave_panel(b.screens[s].id)
     b.close_bar(s)
     b.carry(b.model.switch_to(tab, b.tick()))
     if b.model.tab(tab) is .Some(t) { if t.is_empty_pane() { b.open_bar(s) } }
@@ -69,7 +71,7 @@ fn Browser.close_pair(mut b: Browser, tab: TabId) {
 /// The pointer holds the gap between the panes at `x`.
 fn Browser.drag_split(mut b: Browser, s: u64, x: f32) {
     let .Some(tab) = b.model.selected(b.screens[s].id) else { return }
-    let share = (skin.share_at(b.page_room(s), x) * WHOLE.to_f32()).round().to_u64()
+    let share = (skin.share_at(b.pair_room(s, b.screens[s].shown), x) * WHOLE.to_f32()).round().to_u64()
     b.carry(b.model.share_room(tab, share))
 }
 
@@ -83,7 +85,7 @@ fn Browser.pair_view(b: Browser, window: WindowId, s: Screen) -> Option<skin.Pai
     .Some(skin.PairView { left: b.pane_view(left, s)?, right: b.pane_view(right, s)?, share: half.share.to_f32() / WHOLE.to_f32(), on_right })
 }
 
-priv fn Browser.pane_view(b: Browser, tab: TabId, s: Screen) -> Option<skin.PaneView> {
+fn Browser.pane_view(b: Browser, tab: TabId, s: Screen) -> Option<skin.PaneView> {
     let t = b.model.tab(tab)?
     let there = t.page.is_some() && (s.shown == t.page || s.beside == t.page)
     .Some(skin.PaneView { id: tab.n, host: host_of(t.url), safety: b.safety(t), bare: !there, empty: t.is_new_tab_page() })

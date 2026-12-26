@@ -1,0 +1,51 @@
+/// Plain words for the engine's sentences about what an extension may do. **A sentence that is not here is shown as the engine
+/// wrote it. None is ever left out, and none may say less than the engine's.**
+namespace app
+
+/// The engine's sentence, ours, and its sign.
+priv const PLAIN: [(str, str, str); 13] = [
+    ("Read data you copy and paste", "Read what you copy", skin.icons.CLIPBOARD)
+    ("Modify data you copy and paste", "Change what you copied", skin.icons.CLIPBOARD)
+    ("Read and modify data you copy and paste", "Read and change what you copy", skin.icons.CLIPBOARD)
+    ("Read your browsing history", "See the pages you visited", skin.icons.HISTORY)
+    ("Read your browsing history on all your signed-in devices", "See the pages you visited on all your devices", skin.icons.HISTORY)
+    ("Read and change your browsing history", "See and change the pages you visited", skin.icons.HISTORY)
+    ("Read and change your browsing history on all your signed-in devices", "See and change the pages you visited on all your devices", skin.icons.HISTORY)
+    ("Manage your downloads", "See and manage your downloads", skin.icons.DOWNLOAD)
+    ("Read and change your bookmarks", "See and change your bookmarks", skin.icons.BOOKMARK)
+    ("Display notifications", "Show you notifications", skin.icons.BELL)
+    ("Detect your physical location", "See where you are", skin.icons.MAP_PIN)
+    ("Communicate with cooperating native applications", "Talk to other programs on this computer", skin.icons.APP_WINDOW)
+    ("Block content on any page", "Stop pages from loading parts", skin.icons.SHIELD)
+]
+
+/// What the engine says of an extension that may read and change every website.
+priv const EVERY_SITE: str = "Read and change all your data on all websites"
+priv const EVERY_SITE_NOTE: str = "That includes what you type, passwords too."
+/// Before the names of sites, or before "a number of websites".
+priv const SOME_SITES: str = "Read and change your data on "
+priv const SOME_SITES_READ: str = "Read your data on "
+
+/// What an extension asks for: every website first of all, if it does, and then the rest in the engine's order.
+struct PlainWords { wide: Option<(str, str)> = .None, rows: Vec<skin.AskedRow> = [] }
+
+fn in_plain_words(may: Vec<str>) -> PlainWords {
+    let out = PlainWords {}
+    for sentence in may {
+        // Others about all websites can mean more, such as the files of the computer too. Their own words stay.
+        if out.wide.is_none() && sentence.contains(" all websites") {
+            out.wide = .Some((if sentence == EVERY_SITE { "Read and change everything on every website" } else { sentence.clone() }, EVERY_SITE_NOTE.clone()))
+        } else { out.rows.push(plain_row(sentence)) }
+    }
+    out
+}
+
+fn plain_row(sentence: str) -> skin.AskedRow {
+    for (theirs, ours, sign) in PLAIN { if theirs == sentence { return skin.AskedRow { sign: sign.clone(), words: ours.clone() } } }
+    if sentence.starts_with(SOME_SITES) {
+        let sites: view str = sentence[SOME_SITES.len()..sentence.len()]
+        // Without their names there is nothing plainer to say.
+        return skin.AskedRow { sign: skin.icons.GLOBE, words: if sites == "a number of websites" { sentence.clone() } else { "Read and change pages on $sites" } }
+    }
+    skin.AskedRow { sign: if sentence.starts_with(SOME_SITES_READ) { skin.icons.GLOBE.clone() } else { skin.icons.PUZZLE.clone() }, words: sentence.clone() }
+}

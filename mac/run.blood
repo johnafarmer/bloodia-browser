@@ -45,11 +45,16 @@ struct Win {
     flowing: bool = false
 }
 
-bundle Live = { Mac, ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+bundle Live = { Mac, Extensions, ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 
 fn App.window_index(a: App, window: app.WindowId) -> Option<u64> { a.windows.find_index { w => w.id == window } }
 
 fn now_ms() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1000000).to_u64() }
+
+/// How far local time is from UTC at this moment, in seconds. UTC when the system does not say.
+fn utc_offset(at: u64) -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.zone_offset(std.time.Timestamp { ns: (at * 1000000).to_i64() }) catch { std.sys.IoError { .. } => 0 }
+}
 
 fn start() -> u64 needs { Live, std.sys.Env, std.sys.Random } {
     let model = app.Model.new()
@@ -62,10 +67,13 @@ fn start() -> u64 needs { Live, std.sys.Env, std.sys.Random } {
     let browser = app.Browser.new(move model)
     browser.set_clock(now_ms())
     browser.random = random()
+    browser.has_ublock = has_built_in(app.UBLOCK)
+    browser.ext.popup_takes_keys = true
     let root = std.sys.Env.var("ARDIA_DATA_DIR")
     if root is .Some(folder) {
         browser.picture = if store.has_picture(folder) { 1 } else { 0 }
         browser.settings.restore(store.load_settings(folder))
+        browser.unfinished = store.load_clearing(folder)
     }
     let ops = browser.on(look_of(Mac.look()))
     ops.append_move(browser.on(.PowerSaved { on: Mac.low_power() }))
@@ -165,7 +173,7 @@ priv fn hear(handle: u64) needs { Live } {
             if address is .Some(found) { tell(handle, .IconFetched { address: found, file: bytes.view_of().to_vec() }) }
             continue
         }
-        if notice.kind == WORKED { picture_done(handle); continue }
+        if notice.kind == WORKED { work_done(handle); continue }
         if notice.kind == QUIT_ASKED {
             let window = std.hot.with_box<App, Option<app.WindowId>>(handle) { a => if a.windows.is_empty() { .None } else { .Some(a.windows[0].id) } }
             if window is .Some(id) { tell(handle, .Message { window: id, msg: .Do { command: .Quit } }) } else { Mac.quit() }
@@ -264,6 +272,8 @@ priv fn Win.draw(mut w: Win, mut b: app.Browser, exposed: bool) needs { ui.Windo
     let window = w.id
     for (address, file) in b.missing_pictures(window) { b.set_picture(window, address, skin.pictures.site_icon(mut w.window, file.view_of())) }
     for image in b.take_unused_pictures(window) { w.window.release_image(image) }
+    for (at, file) in b.missing_faces(window) { b.set_face(window, at, skin.pictures.extension_icon(mut w.window, file.view_of(), at.px, at.gray)) }
+    for image in b.take_unused_faces(window) { w.window.release_image(image) }
     b.prepare(window, mut w.scene, ui.WindowHost.now_ns())
     b.measure(window, w.window)
     if !w.art.pool_ready && w.window.pool_ready() {
@@ -359,10 +369,19 @@ priv fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         .CallLogins { window, opening, profile, call } => call_logins(handle, window, opening, ready_name(handle, profile), call)
         .EndLogins { window } => end_logins(handle, window)
         .CallSites { profile, call } => call_sites(handle, profile, ready_name(handle, profile), call)
+        .KeepClearing { n, body } => {
+            let ok = keep_clearing(handle, body)
+            tell(handle, .ClearingKept { n, ok })
+        }
+        .SaveWithoutTrace { profile, what } => tell(handle, .SavedWithoutTrace { profile, what, ok: save_without_trace(handle, profile, what) })
+        .CallClear { profile, call } => call_clear(handle, profile, ready_name(handle, profile), call)
+        .AskZone { from, to } => tell(handle, .ZoneTold { zone: app.Zone.read(from, to, { at => utc_offset(at) }) })
         .RefuseOffer { adopt } => Mac.refuse(offer_number(adopt))
         .AskFile { window, kind } => Mac.ask_file(window.n, kind == .Folder)
+        .Import { work } => read_for_import(handle, work)
         .UsePicture { file, whole } => use_picture(handle, file, whole)
         .DropPicture => drop_picture(handle)
+        .Extend { profile, extension, on } => extend(profile, ready_name(handle, profile), extension, on)
         .KeepSettings { body } => {
             let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return }
             store.keep_settings(root, body) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodia: could not keep the settings") }

@@ -1,0 +1,88 @@
+/// Pages visited in another browser, put among those visited in Bloodia. The person's own always stay: what comes takes only the
+/// places that are free.
+namespace app
+
+/// A page in the other browser's history.
+@derive(Eq, Show)
+pub struct OtherPage { pub address: str, pub title: str, pub last: u64, pub count: u64 }
+
+/// Brings the pages in, the newest first for as long as there is room. Of a page that is here already the later visit and the
+/// higher count hold, never the sum, so bringing the same twice changes nothing. See `learn` for the days it was visited on.
+pub fn History.bring(mut h: History, from: Vec<OtherPage>, now: u64) -> Brought {
+    let out = Brought {}
+    let pages = readied(from, now, mut out)
+    let (count, size) = h.fill()
+    let changed = false
+    // Both in the order of their addresses, so that one walk finds every pair. A site chooses its addresses, and could choose
+    // them so that a table of them gets slow.
+    let own = [i for i in 0..h.pages.len()]
+    own.sort_by { a, b => h.pages[a].address.cmp(h.pages[b].address) }
+    let fresh: Vec<Visited> = []
+    let at: u64 = 0
+    for page in move pages {
+        while at < own.len() && h.pages[own[at]].address.cmp(page.address) == .Less { at += 1 }
+        if at == own.len() || h.pages[own[at]].address != page.address { fresh.push(move page); continue }
+        out.here_already += 1
+        let was = h.pages[own[at]].clone()
+        let merged = was.clone()
+        merged.learn(page)
+        if merged == was || size - was.size() + merged.size() > MAX_HISTORY_SIZE { continue }
+        size = size - was.size() + merged.size()
+        h.pages[own[at]] = move merged
+        changed = true
+    }
+    fresh.sort_by { a, b => if a.last == b.last { a.address.cmp(b.address) } else { b.last.cmp(a.last) } }
+    let full = false
+    for page in move fresh {
+        full = full || count >= MAX_VISITED || size + page.size() > MAX_HISTORY_SIZE
+        if full { out.no_room += 1; continue }
+        count += 1
+        size += page.size()
+        h.pages.push(move page)
+        out.came += 1
+    }
+    if changed || out.came > 0 {
+        h.pages.sort_by { a, b => a.last.cmp(b.last) }
+        h.revision += 1
+    }
+    out
+}
+
+/// The pages that can be kept, each once and in the order of their addresses.
+priv fn readied(from: Vec<OtherPage>, now: u64, mut out: Brought) -> Vec<Visited> {
+    let all: Vec<Visited> = []
+    for p in from {
+        if !is_web(p.address) || p.address.len() > MAX_VISITED_ADDRESS || p.last == 0 { out.unfit += 1; continue }
+        all.push(Visited { address: p.address.clone(), title: clip(p.title, MAX_TITLE), last: std.num.min(p.last, now), titled: std.num.min(p.last, now), count: std.num.clamp(p.count, 1, MOST_VISITS), brought: true })
+    }
+    all.sort_by { a, b => a.address.cmp(b.address) }
+    let each: Vec<Visited> = []
+    for v in move all {
+        if !each.is_empty() {
+            let last = each.len() - 1
+            if each[last].address == v.address { each[last].learn(v); out.here_already += 1; continue }
+        }
+        each.push(move v)
+    }
+    each
+}
+
+/// Takes in what the other browser knows of the same page. No visit there costs one here its day: the last one so far becomes
+/// an earlier one, and one more counts for the new last if the count has none to spare. A page with no room for another day
+/// keeps its last visit, and the later one is left out.
+priv fn Visited.learn(mut v: Visited, other: Visited) {
+    if v.title.is_empty() && !other.title.is_empty() {
+        // Clearing the time of that visit takes the title along.
+        v.title = other.title.clone()
+        v.titled = other.titled
+    }
+    let count = std.num.max(v.count, other.count)
+    if other.last > v.last && v.earlier.len() < MAX_EARLIER && v.count < MOST_VISITS {
+        let known: u64 = 0
+        for e in v.earlier { known += e.count }
+        v.earlier.push(Earlier { at: v.last, count: v.count - known })
+        v.last = other.last
+        count = std.num.max(count, v.count + 1)
+    }
+    v.count = count
+}

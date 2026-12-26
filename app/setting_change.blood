@@ -26,6 +26,7 @@ fn Browser.setting_changed(mut b: Browser, id: str, profile: ProfileId) {
     if id == SEARCH_ENGINE.about.id { for s in 0..b.screens.len() { b.find_again(s) } }
     if id == DOWNLOADS.about.id { b.send_downloads_folder(profile) }
     if id == OFFER_PASSWORDS.about.id { b.out.push(.OfferPasswords { profile, on: b.settings.on(OFFER_PASSWORDS, profile) }) }
+    if id == UBLOCK_ON.about.id { b.extend(profile) }
 }
 
 /// The folder that counts now, for a person in `profile`: what stands under the setting's name.
@@ -48,6 +49,7 @@ pub fn Browser.change(mut b: Browser, what: Setting, value: str, profile: Profil
 
 /// The person picked `value` for the setting `id` on the page in `window`.
 fn Browser.pick_value(mut b: Browser, window: WindowId, id: str, value: str) {
+    if b.pick_extension_option(window, id, value) { return }
     b.pick_if(window, id, value) { mut b => b.may_change(window, id, value) }
 }
 
@@ -86,6 +88,7 @@ fn Browser.step_setting(mut b: Browser, window: WindowId, id: str, key: ui.KeyIn
 
 /// Presses the button of the setting `id`.
 fn Browser.press_setting(mut b: Browser, window: WindowId, id: str) {
+    if b.ask_extensions_of(window, id) || b.press_extension_option(window, id) { return }
     let .Some(what) = b.setting(id) else { return }
     match what.kind {
         .Action { does } => b.do_action(window, does)

@@ -1,0 +1,213 @@
+/// Arc's spaces share a single file beside User Data. Only the selected profile's
+/// space roots and favorites can start a walk. A name from the file is never a path.
+namespace importer
+
+pub struct ArcSidebar {
+    pub bookmarks: ReadBookmarks = ReadBookmarks { tree: app.SavedBookmarks { bar: [], other: [] } }
+    pub tabs: OpenTabs = OpenTabs {}
+}
+
+/// Pass the Chromium profile folder returned by discovery.
+pub fn arc_sidebar(profile: str) -> ArcSidebar needs { Source } fails { ReadError } {
+    let data = std.path.parent(profile) catch { std.NotFound => fail .Damaged }
+    if !data.ends_with("/User Data") || data.len() + 1 >= profile.len() { fail .Damaged }
+    let folder = std.path.parent(data) catch { std.NotFound => fail .Damaged }
+    let bytes = read_resolved(folder, "StorableSidebar.json", MAX_BOOKMARKS_FILE)?
+    read_arc(bytes, profile[data.len() + 1..profile.len()])?
+}
+
+priv struct ArcItem {
+    parent: str
+    listed: Vec<str> = []
+    adopted: Vec<str> = []
+    title: str
+    page: bool = false
+    address: str = ""
+    space: str = ""
+}
+
+priv struct Items {
+    by_id: Map<str, u64>
+    entries: Vec<ArcItem> = []
+    links: u64 = 0
+}
+
+priv fn private_arc(entry: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let fields = entry
+    while fields.next_field()? is .Some(f) {
+        if f.key_eq("private") || f.key_eq("isPrivate") || f.key_eq("incognito") || f.key_eq("isIncognito") ||
+           f.key_eq("isPrivateWindow") || f.key_eq("isPrivateBrowsing") || f.key_eq("littleBrowser") {
+            if (try f.value.as_bool()).ok() != .Some(false) { return true }
+        }
+    }
+    false
+}
+
+priv fn owns(descriptor: std.json.Cursor, profile: str) -> bool fails { std.json.Bad } {
+    if descriptor.kind()? != .Object || private_arc(descriptor)? { return false }
+    if descriptor.get_field("custom")? is .Some(custom) {
+        if descriptor.get_field("default")?.is_some() { return false }
+        let .Some(d) = custom.opt_field("_0")? else { return false }
+        return string_in(d, "directoryBasename") == profile
+    }
+    let .Some(d) = descriptor.opt_field("default")? else { return false }
+    profile == "Default" && (d.kind()? == .Object || (try d.as_bool()).ok() == .Some(true))
+}
+
+priv fn Items.add(mut items: Items, node: std.json.Cursor, profile: str) fails { ReadError, std.json.Bad } {
+    let id = string_in(node, "id")
+    if id.is_empty() || id.len() > 256 || private_arc(node)? { return }
+    if items.entries.len() >= 100000 || items.by_id.contains(id) { fail .Damaged }
+    let entry = ArcItem { parent: string_in(node, "parentID"), title: string_in(node, "title") }
+    if node.opt_field("data")? is .Some(data) {
+        if data.kind()? != .Object || private_arc(data)? { return }
+        if data.opt_field("tab")? is .Some(tab) {
+            entry.page = true
+            if tab.kind()? == .Object {
+                if private_arc(tab)? { return }
+                entry.address = string_in(tab, "savedURL")
+                if entry.title.is_empty() { entry.title = string_in(tab, "savedTitle") }
+            }
+        } else if data.opt_field("itemContainer")? is .Some(container) {
+            let kind = container.field("containerType")?
+            if kind.opt_field("spaceItems")? is .Some(space) { entry.space = string_in(space, "_0") }
+            if kind.opt_field("topApps")? is .Some(top) && !owns(top.field("_0")?, profile)? { return }
+        } else if data.opt_field("list")?.is_none() && data.opt_field("splitView")?.is_none() { return }
+    }
+    if node.opt_field("childrenIds")? is .Some(list) {
+        let children = list
+        while children.next_elem()? is .Some(child) {
+            items.links += 1
+            if items.links > 250000 { fail .Damaged }
+            if child.kind()? == .Str { entry.listed.push(child.as_str()?) }
+        }
+    }
+    items.by_id.insert(id, items.entries.len())
+    items.entries.push(move entry)
+}
+
+// The order in childrenIds wins. A pin missing from that list is still a pin,
+// but an unlisted ordinary tab can be archived and must stay out.
+priv fn index_arc(main: std.json.Cursor, profile: str) -> Items fails { ReadError, std.json.Bad } {
+    let items = Items { by_id: Map.new() }
+    let list = main.field("items")?
+    while list.next_elem()? is .Some(node) {
+        if node.kind()? == .Object { items.add(node, profile)? }
+    }
+    for id in items.by_id.keys_view() {
+        let i = items.by_id.get_cloned(id) ?? continue
+        let parent = items.by_id.get_cloned(items.entries[i].parent) ?? continue
+        items.entries[parent].adopted.push(id.clone())
+    }
+    items
+}
+
+priv struct Walk {
+    out: ArcSidebar = ArcSidebar {}
+    seen: Set<str>
+    space: str = ""
+    window: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum InArc { Bar, Pins, Tabs }
+
+priv fn Walk.visit(mut w: Walk, items: Items, id: str, parent: str, place: InArc, depth: u64) {
+    if depth > 64 { return }
+    let .Some(i) = items.by_id.get_cloned(id) else { return }
+    let entry = items.entries[i]
+    if !entry.parent.is_empty() && entry.parent != parent { return }
+    if !entry.space.is_empty() && entry.space != w.space { return }
+    if !w.seen.insert(id.clone()) { return }
+    if entry.page {
+        if depth == 0 { return }
+        let bad = entry.address.is_empty() || entry.address.len() > 65536 || entry.title.len() > 65536 ||
+                  entry.address.contains("\0") || entry.title.contains("\0")
+        if place == .Tabs {
+            if bad || w.out.tabs.tabs.len() >= 50000 { w.out.tabs.skipped += 1; return }
+            w.out.tabs.tabs.push(OpenTab { window: w.window, group: w.space.clone(), pinned: false, title: entry.title.clone(), address: entry.address.clone() })
+        } else if bad { w.out.bookmarks.left += 1 }
+        else {
+            let mark = app.SavedBookmark { depth: if place == .Bar { 0 } else { depth }, title: entry.title.clone(), address: entry.address.clone(), added: 0 }
+            if place == .Bar { w.out.bookmarks.tree.bar.push(move mark) }
+            else { w.out.bookmarks.tree.other.push(move mark) }
+        }
+        return
+    }
+    if depth > 0 && place == .Pins {
+        w.out.bookmarks.tree.other.push(app.SavedBookmark { depth, title: name_of(entry.title, "Folder"), address: "", added: 0 })
+    }
+    for child in entry.listed { w.visit(items, child, id, place, depth + 1) }
+    if place == .Pins {
+        for child in entry.adopted { w.visit(items, child, id, place, depth + 1) }
+    }
+}
+
+priv fn Walk.roots(mut w: Walk, space: std.json.Cursor, items: Items, place: InArc) fails { std.json.Bad } {
+    let key = if place == .Pins { "pinned" } else { "unpinned" }
+    for name in ["newContainerIDs", "containerIDs"] {
+        let .Some(ids) = space.opt_field(name)? else { continue }
+        let pairs = ids
+        while pairs.next_elem()? is .Some(label) {
+            let matches = if label.kind()? == .Object { label.get_field(key)?.is_some() } else { label.as_str()? == key }
+            let .Some(id) = pairs.next_elem()? else { break }
+            if matches { w.visit(items, id.as_str()?, "", place, 0) }
+        }
+    }
+}
+
+priv fn spaces(main: std.json.Cursor, profile: str) -> ArcSidebar fails { ReadError, std.json.Bad } {
+    let items = index_arc(main, profile)?
+    let w = Walk { seen: Set.new() }
+    if main.opt_field("topAppsContainerIDs")? is .Some(ids) {
+        let pairs = ids
+        while pairs.next_elem()? is .Some(owner) {
+            let mine = owns(owner, profile)?
+            let .Some(id) = pairs.next_elem()? else { break }
+            if mine { w.visit(items, id.as_str()?, "", .Bar, 0) }
+        }
+    }
+    let all = main.field("spaces")?
+    while all.next_elem()? is .Some(space) {
+        if space.kind()? != .Object || private_arc(space)? { continue }
+        if space.get_field("profile")? is .Some(owner) {
+            if !owns(owner, profile)? { continue }
+        } else if profile != "Default" { continue }
+        w.space = string_in(space, "id")
+        if w.space.is_empty() || w.space.len() > 256 { continue }
+        if w.window >= 1024 { fail .Damaged }
+        let title = name_of(string_in(space, "title"), "Space ${w.window + 1}")
+        let at = w.out.bookmarks.tree.other.len()
+        w.out.bookmarks.tree.other.push(app.SavedBookmark { depth: 0, title: title.clone(), address: "", added: 0 })
+        w.roots(space, items, .Pins)?
+        if w.out.bookmarks.tree.other.len() == at + 1 { w.out.bookmarks.tree.other.truncate(at) }
+        let before = w.out.tabs.tabs.len()
+        w.roots(space, items, .Tabs)?
+        if w.out.tabs.tabs.len() > before { w.out.tabs.groups.push(TabGroup { id: w.space.clone(), title }) }
+        w.window += 1
+    }
+    let Walk { out, .. } = move w
+    out
+}
+
+fn read_arc(bytes: [u8], profile: str) -> ArcSidebar fails { ReadError } {
+    try {
+        let top = std.json.Cursor.new(without_mark(bytes))
+        let check = top
+        check.skip_value()?
+        if !check.at_end() { fail .Damaged }
+        let sidebar = top.field("sidebar")?
+        if private_arc(top)? || private_arc(sidebar)? { return ArcSidebar {} }
+        let list = sidebar.field("containers")?
+        let global = false
+        let first = true
+        while list.next_elem()? is .Some(entry) {
+            if entry.kind()? == .Object && !private_arc(entry)? {
+                if (first || global) && entry.get_field("items")?.is_some() { return spaces(entry, profile)? }
+                global = entry.get_field("global")?.is_some()
+            } else { global = false }
+            first = false
+        }
+        ArcSidebar {}
+    } catch { std.json.Bad { .. } => fail .Damaged, _ => ? }
+}

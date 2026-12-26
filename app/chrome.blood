@@ -2,6 +2,8 @@
 namespace app
 
 struct Chrome {
+    /// The person used the pointer last, not a key.
+    by_pointer: bool = false
     side_shown: bool = true
     /// The hidden sidebar is out over the page.
     peek: bool = false
@@ -23,12 +25,15 @@ struct Chrome {
     offer: OfferPanel = OfferPanel {}
     /// The saved passwords, while the settings page shows them here.
     logins: Option<Logins> = .None
+    extension_settings: ExtensionSettings = ExtensionSettings {}
     /// Counts the openings of that section.
     openings: u64 = 0
     /// When the password that is in sight there goes.
     logins_due: Option<u64> = .None
     /// The extension's popup that hangs in the window, from the press on.
     popup: Option<ViewId> = .None
+    /// As the desktop last said.
+    maximized: bool = false
     notice: str = ""
     notice_gone: Option<u64> = .None
     home: Home = Home {}
@@ -42,6 +47,16 @@ struct Chrome {
     sites_open: Vec<str> = []
     /// The answer whose choices are open.
     answer_at: Option<AnswerAt> = .None
+    /// The list of extensions, while it is open.
+    extensions: Option<ExtensionList> = .None
+    /// The number of the question about an extension that is on the panel, and how far that has scrolled.
+    asking: Option<u64> = .None
+    asking_scroll: f32 = 0.0
+    /// The extension whose menu is open.
+    extension_at: Option<str> = .None
+    button_drag: Option<ButtonDrag> = .None
+    /// The extension whose page the settings show, in place of the list of them.
+    extension_page: Option<ExtensionPage> = .None
     /// The site that comes into sight once the engine has named it.
     site_wanted: Option<str> = .None
     /// The tab the list was last scrolled to.
@@ -72,7 +87,10 @@ fn Browser.holds_keyboard(b: Browser, s: u64) -> bool {
     c.has_panel() || c.finding || c.strip.keys || (c.home.editing && b.leaves_home(s))
 }
 
-fn Chrome.has_panel(c: Chrome) -> bool { c.bar.open || c.menu.is_some() || c.controls.is_some() || c.popup.is_some() || c.downloads == .Some(.Asked) }
+fn Chrome.has_panel(c: Chrome) -> bool { c.bar.open || c.menu.is_some() || c.controls.is_some() || c.popup.is_some() || c.extensions.is_some() || c.asking.is_some() || c.downloads == .Some(.Asked) }
+
+/// Whether something hangs from the sidebar that keeps it out while it is hidden.
+fn Chrome.holds_side(c: Chrome) -> bool { c.menu.is_some() || c.controls.is_some() || c.popup.is_some() || c.extensions.is_some() || c.asking.is_some() }
 
 /// How the downloads list came to be open.
 @derive(Copy, Eq, Show)
@@ -85,7 +103,7 @@ enum Listed {
 
 /// What in Bloodia's own window has the keyboard.
 @derive(Copy, Eq, Show)
-enum Hold { Nowhere, Bar { n: u64 }, Menu { active: Option<u64> }, Controls { clearing: bool }, Find, Strip { n: u64, ready: bool, at: skin.Reply }, Home { tab: TabId }, Settings { tab: TabId, section: skin.Section, sent: u64 }, KeepLogin { n: u64 } }
+enum Hold { Nowhere, Bar { n: u64 }, Menu { active: Option<u64> }, Extensions { row: Option<u64> }, Question { n: u64, ready: bool, failed: bool }, Controls { clearing: bool }, Find, Strip { n: u64, ready: bool, at: skin.Reply }, Home { tab: TabId }, Settings { tab: TabId, section: skin.Section, sent: u64 }, KeepLogin { n: u64 } }
 
 /// What a page wanted and Bloodia refused.
 @derive(Copy, Eq, Show)
@@ -116,7 +134,8 @@ pub fn Browser.wake_at(b: Browser) -> Option<u64> {
     for s in b.screens {
         for due in [s.chrome.peek_due, s.chrome.bar_gone, s.chrome.notice_gone, s.chrome.strip.due, s.chrome.offer.due, s.chrome.logins_due] { if due is .Some(at) { next = .Some(std.num.min(at, next ?? at)) } }
     }
-    for due in [b.extensions_due(), b.buttons_due(), b.popup_due()] { if due is .Some(at) { next = .Some(std.num.min(at, next ?? at)) } }
+    for due in [b.extensions_due(), b.buttons_due(), b.popup_due(), b.asking_due(), b.engine_panel_due()] { if due is .Some(at) { next = .Some(std.num.min(at, next ?? at)) } }
+    for e in b.extended { if e.until is .Some(at) { next = .Some(std.num.min(at, next ?? at)) } }
     next
 }
 
@@ -131,13 +150,15 @@ fn Browser.turn_back(mut b: Browser, by: u64) {
         s.chrome.offer.due = earlier(s.chrome.offer.due, by)
         s.chrome.logins_due = earlier(s.chrome.logins_due, by)
     }
-    for s in mut b.ext.shelves { s.due = earlier(s.due, by) }
+    for s in mut b.ext.shelves { s.turn_back(by) }
     for s in mut b.ext.rows { s.due = earlier(s.due, by) }
     for v in mut b.ext.views { v.due = earlier(v.due, by) }
     b.turn_question_back(by)
+    b.turn_looks_back(by)
+    for e in mut b.extended { e.until = earlier(e.until, by) }
 }
 
-priv fn earlier(due: Option<u64>, by: u64) -> Option<u64> { if due is .Some(at) { .Some(at - std.num.min(at, by)) } else { .None } }
+fn earlier(due: Option<u64>, by: u64) -> Option<u64> { if due is .Some(at) { .Some(at - std.num.min(at, by)) } else { .None } }
 
 fn Browser.time_passed(mut b: Browser) {
     let now = b.clock
@@ -151,7 +172,10 @@ fn Browser.time_passed(mut b: Browser) {
     }
     b.ask_late_extensions()
     b.ask_late_buttons()
+    b.give_up_adding()
     b.open_late_popup()
+    b.look_for_engine_panel()
+    b.stop_waiting()
 }
 
 /// The pointer came to the window's edge, or left it or the sidebar that is out.
@@ -162,7 +186,7 @@ fn Browser.at_edge(mut b: Browser, s: u64, on: bool) {
         return
     }
     b.screens[s].chrome.peek_due = .None
-    if b.screens[s].chrome.menu.is_some() || b.screens[s].chrome.controls.is_some() || b.screens[s].chrome.popup.is_some() { b.screens[s].chrome.peek_over = true } else { b.screens[s].chrome.peek = false }
+    if b.screens[s].chrome.holds_side() { b.screens[s].chrome.peek_over = true } else { b.screens[s].chrome.peek = false }
 }
 
 fn Browser.show_side(mut b: Browser, s: u64, shown: bool) {
@@ -173,16 +197,23 @@ fn Browser.show_side(mut b: Browser, s: u64, shown: bool) {
 
 /// Puts away every panel over the page, ends what is typed over it, and calls off a drag.
 fn Browser.close_panels(mut b: Browser, s: u64) {
+    b.drop_question(b.screens[s].id)
+    b.close_other_panels(s)
+}
+
+/// All but the question about an extension.
+fn Browser.close_other_panels(mut b: Browser, s: u64) {
     // A shortcut can take the slider away while the pointer still holds it.
     b.save_settings()
     b.close_menu(s)
     b.close_controls(s)
     b.close_bar(s)
     b.close_downloads(s)
+    b.close_extensions(s)
     b.close_popup(b.screens[s].id)
-    b.drop_question(b.screens[s].id)
     b.screens[s].chrome.home.editing = false
     b.screens[s].chrome.drag = .None
+    b.screens[s].chrome.button_drag = .None
 }
 
 /// Keeps the list's scroll inside its range, and brings a newly selected tab into sight.
@@ -222,18 +253,22 @@ fn Browser.arrange(mut b: Browser) {
         b.keep_scroll(s)
         b.keep_setting_search(s)
         b.watch_sites(s)
+        b.watch_extensions(s)
+        b.keep_extension_page(s)
         b.find_wanted_site(s)
         b.keep_logins(s)
         b.keep_settings_scroll(s)
         b.learn_downloads_folder(s)
-        b.put_strip(s)
+        // A popup that has to go does so first: a question waits behind it.
         b.fit_popup(s)
+        b.put_strip(s)
         b.put_offer(s)
         let v = b.view(window)
         b.bleed(s, v)
         b.pour(s, v)
         let (w, h) = (b.screens[s].width, b.screens[s].height)
         if v.downloads is .Some(d) { b.screens[s].chrome.downloads_scroll = std.num.clamp(d.scroll, 0.0, skin.downloads_room(v.frame, w, h, SIDEBAR, d)) }
+        b.keep_extension_scroll(s, v)
         let room = b.page_room(s)
         // A pair's pages have places of their own.
         if b.screens[s].shown is .Some(page) && b.screens[s].beside.is_none() { room = b.below_strip(s, page, room) }
@@ -244,6 +279,7 @@ fn Browser.arrange(mut b: Browser) {
         }
         for page in [b.screens[s].shown, b.screens[s].beside] { if page is .Some(p) { b.place_pane(s, p) } }
         b.cover(s, v)
+        b.place_panels(s, v)
         b.place_popup(s, v)
     }
 }

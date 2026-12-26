@@ -1,0 +1,82 @@
+namespace importer
+
+@repr(C) @derive(Copy)
+struct PlistInfo {
+    position: u64 = 0
+    bar: u64 = 0
+    added: u64 = 0
+    title: u64 = 0
+    address: u64 = 0
+}
+
+pub fn safari_bookmarks(profile: str) -> ReadBookmarks needs { Source } fails { ReadError } {
+    let marks = ReadBookmarks { tree: app.SavedBookmarks { bar: [], other: [] } }
+    let unused = OpenTabs {}
+    plist(read_file(profile, "Bookmarks.plist", 32 * 1024 * 1024)?, false, mut marks, mut unused)?
+    marks
+}
+
+const SAFARI_CONTAINER: str = "Containers/com.apple.Safari/Data/Library/Safari"
+
+fn safari_library(profile: str) -> Option<str> {
+    if !profile.ends_with("/Library/Safari") { return .None }
+    (try std.path.parent(profile)).ok()
+}
+
+/// Pass the resolved Safari profile from discovery. Its container is a fixed
+/// path under the same Library. Only a missing database permits the older file.
+pub fn safari_tabs(scratch: str, profile: str) -> OpenTabs needs { Source, SQLite } fails { ReadError } {
+    if safari_library(profile) is .Some(library) {
+        let container = std.path.join(library, SAFARI_CONTAINER)
+        let result = try once_more() { try current_tabs(scratch, container) }
+        if !(result is .Err(.Missing)) { return result? }
+    }
+    let tabs = OpenTabs {}
+    let unused = ReadBookmarks { tree: app.SavedBookmarks { bar: [], other: [] } }
+    plist(read_file(profile, "LastSession.plist", 32 * 1024 * 1024)?, true, mut unused, mut tabs)?
+    tabs
+}
+
+priv fn current_tabs(scratch: str, container: str) -> OpenTabs needs { SQLite } fails { ReadError } {
+    let rows = Rows.open(scratch, container, .SafariTabs)?
+    defer rows.close()
+    let tabs = OpenTabs {}
+    let last: i64 = 0
+    let window: u64 = 0
+    while rows.next()? {
+        let row = try { (rows.integer(0)?, rows.text(1)?, rows.text(2)?) }
+        let .Ok((id, address, title)) = row else { continue }
+        if !address.starts_with("https://") && !address.starts_with("http://") { continue }
+        if last != 0 && last != id { window += 1 }
+        last = id
+        tabs.tabs.push(OpenTab { window, title, address, pinned: false, group: "" })
+    }
+    tabs.skipped = rows.total() - std.num.min(rows.total(), tabs.tabs.len())
+    tabs
+}
+
+priv fn plist(bytes: [u8], session: bool, mut marks: ReadBookmarks, mut tabs: OpenTabs) needs { Source } fails { ReadError } {
+    let handle: u64 = 0
+    let count = Source.plist(bytes, if session { 1 } else { 0 }, mut handle)
+    checked(count)?
+    defer Source.plist_close(handle)
+    let data = std.bytes.Bytes.zeroed(131072)
+    for i in 0..count.to_u64() {
+        let row = PlistInfo {}
+        let status = Source.plist_entry(handle, i, mut row, mut data.slice_mut(0, 131072))
+        checked(status)?
+        if status == 0 {
+            if session { tabs.skipped += 1 } else { marks.left += 1 }
+            continue
+        }
+        let title = std.text.from_utf8_slice(data.view_range(0, row.title)) catch { std.Malformed { .. } => fail .Damaged }
+        let address = std.text.from_utf8_slice(data.view_range(row.title, row.title + row.address)) catch { std.Malformed { .. } => fail .Damaged }
+        if session {
+            if !address.starts_with("https://") && !address.starts_with("http://") { tabs.skipped += 1; continue }
+            tabs.tabs.push(OpenTab { window: row.position, title, address, pinned: false, group: "" })
+        } else {
+            let item = app.SavedBookmark { depth: row.position, title, address, added: row.added }
+            if row.bar == 1 { marks.tree.bar.push(move item) } else { marks.tree.other.push(move item) }
+        }
+    }
+}

@@ -1,0 +1,47 @@
+/// The engine's sentences in plain words.
+namespace app
+
+/// As they stand in the pinned engine's own list.
+priv const SENTENCES: [str; 34] = [
+    "Read and change all your data on your computer and all websites", "Read and change all your data on all websites", "Read all your data on all websites", "Use your microphone"
+    "Read and change your bookmarks", "Read and change entries in the reading list", "Read data you copy and paste", "Read and modify data you copy and paste", "Modify data you copy and paste"
+    "Access the page debugger backend", "Block parts of web pages", "Block content on any page", "Read the icons of the websites you visit", "Detect your physical location"
+    "Read your browsing history", "Read your browsing history on all your signed-in devices", "Read and change your browsing history on all your signed-in devices"
+    "Read and change your data on a.test", "Read your data on a.test", "Read and change your data on a.test, b.test, and all c.test sites", "Read and change your data on a number of websites", "Read your data on a number of websites"
+    "Read and change anything you type", "Manage your apps, extensions, and themes", "View and manage your tab groups", "Read a list of your most frequently visited websites", "Display notifications"
+    "Change your privacy-related settings", "Manage your downloads", "Open downloaded files", "Communicate with cooperating native applications", "Capture content of your screen", "Replace the page you see when opening a new tab"
+    "A sentence nobody has seen before"
+]
+
+test "nothing the engine says is left out, and what has no plain words stands as it is" {
+    let all = in_plain_words([s.clone() for s in SENTENCES])
+    assert all.wide.is_some() && all.rows.len() == SENTENCES.len - 1
+    for s in SENTENCES {
+        let one = in_plain_words([s.clone()])
+        if one.wide is .Some(w) { assert one.rows.is_empty() && w.0.contains("website"); continue }
+        assert one.rows.len() == 1 && !one.rows[0].words.is_empty()
+        // Ours, or the engine's own.
+        assert one.rows[0].words == s || PLAIN.any({ p => p.0 == s && p.1 == one.rows[0].words }) || s.starts_with(SOME_SITES)
+    }
+    assert in_plain_words([]).rows.is_empty()
+}
+
+test "every website comes first, and only the engine's exact sentence gets our words for it" {
+    let both = in_plain_words(["Display notifications", EVERY_SITE.clone()])
+    assert both.wide is .Some(w) && w.0 == "Read and change everything on every website" && both.rows.len() == 1
+    let more = "Read and change all your data on your computer and all websites"
+    assert in_plain_words([more.clone()]).wide is .Some(w) && w.0 == more
+    // A second one is a row like any other.
+    assert in_plain_words([EVERY_SITE.clone(), more.clone()]).rows == [skin.AskedRow { sign: skin.icons.PUZZLE, words: more }]
+}
+
+test "the names of sites stay as the engine gives them" {
+    assert plain_row("Read and change your data on a.test, b.test, and all c.test sites").words == "Read and change pages on a.test, b.test, and all c.test sites"
+    assert plain_row("Read and change your data on a number of websites").words == "Read and change your data on a number of websites"
+    assert plain_row("Read your data on a.test").words == "Read your data on a.test"
+}
+
+test "managing other extensions keeps the engine's words, for it takes in apps and themes too" {
+    let whole = "Manage your apps, extensions, and themes"
+    assert plain_row(whole) == skin.AskedRow { sign: skin.icons.PUZZLE, words: whole }
+}

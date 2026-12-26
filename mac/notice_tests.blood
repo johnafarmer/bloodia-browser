@@ -58,3 +58,7 @@ test "how a page came is one of the engine's words, and any other is not known" 
         assert event_of(Notice { kind: 34, page: 7, flags }, "https://a.test/\nTest CA") is .Some(.PageChanged { change: .Linked { link: l, url }, .. }) && l == link && url == "https://a.test/"
     }
 }
+
+test "an extension's answer names its profile" {
+    assert event_of(Notice { kind: 45, value: 7 }, "") is .Some(.Extended { profile }) && profile.n == 7
+}

@@ -36,8 +36,47 @@ test "whole pixels, and never less than 7 between the page and the frame, whatev
 test "a page larger than the room gets the room, and one that would not show is refused" {
     let win = popped(800.0, 600.0)
     let (panel, .Some(page)) = boxes(win, 700.0, 500.0) else { assert false; return }
-    assert panel == ui.Rect.new(12.0, 133.0, 673.0, 352.0) && page == ui.Rect.new(20.0, 173.0, 657.0, 304.0)
-    assert boxes(win, 700.0, 215.0).1.is_none() && boxes(win, 60.0, 700.0).1.is_none()
+    assert panel == ui.Rect.new(12.0, 38.0, 673.0, 447.0) && page == ui.Rect.new(20.0, 78.0, 657.0, 399.0)
+    assert boxes(win, 700.0, 125.0).1.is_none() && boxes(win, 60.0, 700.0).1.is_none()
+}
+
+test "a page that wants more height moves its panel up as far as it needs, and never over the window's buttons" {
+    // The page's width and height, the window's width, and where the panel and the page then are. The window is 675 high.
+    for (frame, pw, ph, w, top, tall) in [
+        // There is room below the address line, just so, and then one more is asked for.
+        (Frame.Mac, 276.0f32, 479.0f32, 1024.0f32, 133.0f32, 479.0f32)
+        (.Mac, 276.0, 480.0, 1024.0, 132.0, 480.0)
+        (.Mac, 276.0, 516.0, 1024.0, 96.0, 516.0)
+        (.Mac, 276.0, 574.0, 1024.0, 38.0, 574.0)
+        (.Mac, 276.0, 580.0, 1024.0, 38.0, 574.0)
+        (.Linux, 276.0, 580.0, 1024.0, 32.0, 580.0)
+        (.Linux, 276.0, 600.0, 1024.0, 15.0, 597.0)
+        // This one reaches the window's buttons at the right.
+        (.Linux, 800.0, 600.0, 900.0, 40.0, 572.0)
+        (.LinuxFramed, 800.0, 600.0, 900.0, 15.0, 597.0)
+    ] {
+        let win = popped(pw, ph, frame)
+        let (panel, .Some(page)) = boxes(win, w, 675.0) else { assert false; return }
+        assert (frame, ph, panel.y, page.h) == (frame, ph, top, tall)
+        assert page.y == top + 40.0 && page.bottom() < panel.bottom() && panel.bottom() <= 660.0
+        assert covers(win, w, 675.0) == [panel]
+        if mac_buttons(win) is .Some(b) { assert panel.y >= b.bottom() + 4.0 }
+    }
+}
+
+test "a row that a panel's top cuts through is covered up to it, and no other is" {
+    let mac = popped(276.0, 516.0)
+    for y in [38.0f32, 52.0, 91.0, 96.0, 98.0, 133.0] { assert (y, cut_head(mac, y)) == (y, .None) }
+    assert cut_head(mac, 72.0) == .Some(ui.Rect.new(0.0, 52.0, mac.side, 20.0))
+    assert cut_head(mac, 112.0) == .Some(ui.Rect.new(0.0, 98.0, mac.side, 14.0))
+    let linux = popped(276.0, 580.0, .Linux)
+    assert cut_head(linux, 60.0) == .Some(ui.Rect.new(0.0, 36.0, linux.side, 24.0)) && cut_head(linux, 32.0).is_none()
+    // Those that hang where they always did cut through none.
+    for frame in [Frame.Mac, .Linux, .LinuxFramed] {
+        let win = popped(276.0, 176.0, frame)
+        let at = parts(frame, win.side, 0)
+        assert cut_head(win, at.pins - 1.0).is_none() && cut_head(win, at.profile + 40.0).is_none()
+    }
 }
 
 test "a press outside and Escape close it, the gear says so, and a press on the frame does nothing" {

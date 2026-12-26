@@ -1,0 +1,147 @@
+/// Bookmarks of another browser, put beside the person's own. Theirs are never changed, moved or removed.
+namespace app
+
+/// How it went with one kind. Numbers only, so that it can be shown and logged.
+@derive(Copy, Eq, Show)
+pub struct Brought {
+    pub came: u64 = 0
+    pub here_already: u64 = 0
+    /// Bloodia can't keep its address: it is no web page, or too long.
+    pub unfit: u64 = 0
+    /// Bloodia keeps no more of these.
+    pub no_room: u64 = 0
+}
+
+/// Everything that is brought goes in under this name, unless there was nothing here yet.
+fn import_name(browser: str) -> str { "From $browser" }
+
+/// The folders of a tree by the names on the way to them, and the pages in them. Folders of one name in one place share a number.
+priv struct Index { numbers: Map<str, u64>, folders: Vec<Vec<BookmarkId>>, pages: Set<str> }
+
+priv fn Index.new() -> Index { Index { numbers: Map.new(), folders: [[], []], pages: Set.new() } }
+
+priv const BAR: u64 = 0
+priv const REST: u64 = 1
+
+priv fn Index.number(mut x: Index, above: u64, title: str) -> u64 {
+    let key = "$above/$title"
+    if x.numbers.get_cloned(key) is .Some(n) { return n }
+    x.folders.push([])
+    x.numbers.insert(key, x.folders.len() - 1)
+    x.folders.len() - 1
+}
+
+/// Takes in what lies in `top`, which has the number `number`.
+priv fn Index.read(mut x: Index, b: Bookmarks, top: BookmarkId, number: u64) {
+    let waiting = [(top, number)].to_vec()
+    while waiting.try_pop() is .Some((folder, n)) {
+        x.folders[n].push(folder)
+        let .Some(f) = b.get(folder) else { continue }
+        for id in f.inside {
+            let .Some(m) = b.get(id) else { continue }
+            if m.is_folder() { waiting.push((id, x.number(n, m.title))) } else { let _ = x.pages.insert("$n ${m.address}") }
+        }
+    }
+}
+
+/// A folder on the way to the next bookmark. `id` is `None` as long as Bloodia has no such folder.
+priv struct Step { number: u64, id: Option<BookmarkId>, title: str, added: u64 }
+
+/// One of the two places a bookmark can be: where the other browser has it, or the same below "From Chrome".
+priv struct Way {
+    index: Index
+    steps: Vec<Step> = []
+    /// So many of `steps` are there for every bookmark.
+    fixed: u64 = 1
+    /// How many of the folders with a number were met in the other browser.
+    met: Map<u64, u64>
+}
+
+/// Goes to where the next bookmark lies. What a folder beyond the bound holds goes into the last one that may be there.
+priv fn Way.go(mut w: Way, depth: u64) { w.steps.truncate(w.fixed + std.num.min(depth, w.steps.len() - w.fixed)) }
+
+/// Goes into a folder, if there may be one so deep. The second of two with the same name is the second here too.
+priv fn Way.enter(mut w: Way, title: str, added: u64, above: u64) {
+    if w.steps.len() + above >= MAX_BOOKMARK_DEPTH { return }
+    let number = w.index.number(w.steps[w.steps.len() - 1].number, title)
+    let nth = w.met.get_cloned(number) ?? 0
+    w.met.insert(number, nth + 1)
+    w.steps.push(Step { number, id: w.index.folders[number].get_cloned(nth), title: title.clone(), added })
+}
+
+/// Whether a folder of this name was here before.
+priv fn Way.knows_folder(w: Way) -> bool { !w.index.folders[w.steps[w.steps.len() - 1].number].is_empty() }
+
+priv fn Way.has(w: Way, address: str) -> bool { w.index.pages.contains("${w.steps[w.steps.len() - 1].number} $address") }
+
+/// Brings the bookmarks of `browser` in. Into an empty tree they go as they are, otherwise into a folder of their own, which a
+/// later run finds again. A page that is in the same folder already, here or there, is not brought twice.
+pub fn Bookmarks.bring(mut b: Bookmarks, from: SavedBookmarks, browser: str, now: u64) -> Brought {
+    let direct = Way { index: Index.new(), met: Map.new() }
+    direct.index.read(b, BOOKMARKS_BAR, BAR)
+    direct.index.read(b, OTHER_BOOKMARKS, REST)
+    let own = Way { index: Index.new(), met: Map.new() }
+    let name = import_name(browser)
+    let bar_name = "Bookmarks bar"
+    own.index.numbers.insert("$REST/$bar_name", BAR)
+    let home = b.folder_named(name)
+    if home is .Some(id) { own.index.read(b, id, REST) }
+    let empty = b.count() == 0
+    let out = Brought {}
+    // What was put into each folder in this run.
+    let put: Set<str> = Set.new()
+    for number in [BAR, REST] {
+        let list: [SavedBookmark] = if number == BAR { from.bar } else { from.other }
+        direct.fixed = 1
+        direct.steps = [Step { number, id: .Some(if number == BAR { BOOKMARKS_BAR } else { OTHER_BOOKMARKS }), title: "", added: 0 }]
+        if !own.steps.is_empty() { home = own.steps[0].id }
+        own.steps = [Step { number: REST, id: home, title: name.clone(), added: now }]
+        if number == BAR { own.steps.push(Step { number: BAR, id: own.index.folders[BAR].get_cloned(0), title: bar_name.clone(), added: now }) }
+        own.fixed = own.steps.len()
+        for i in 0..list.len() {
+            let s = list[i]
+            direct.go(s.depth)
+            own.go(s.depth)
+            let added = std.num.min(s.added, now)
+            if s.address.is_empty() {
+                let title = bookmark_title(s.title)
+                direct.enter(title, added, 0)
+                own.enter(title, added, 1)
+                // One that holds something is made with the first page that comes, and an empty one only where there was none.
+                if i + 1 < list.len() { if list[i + 1].depth > s.depth { continue } }
+                if direct.knows_folder() || own.knows_folder() { continue }
+                let _ = if empty { b.make_way(mut direct) } else { b.make_way(mut own) }
+                continue
+            }
+            let .Some(address) = savable(s.address) else { out.unfit += 1; continue }
+            if direct.has(address) || own.has(address) { out.here_already += 1; continue }
+            let folder = if empty { b.make_way(mut direct) } else { b.make_way(mut own) }
+            let .Some(f) = folder else { out.no_room += 1; continue }
+            if !put.insert("${f.n} $address") { out.here_already += 1; continue }
+            if b.add(address, s.title, .Into { folder: f }, added).is_some() { out.came += 1 } else { out.no_room += 1 }
+        }
+    }
+    out
+}
+
+/// The folder of this name that lies in one of the two fixed places.
+fn Bookmarks.folder_named(b: Bookmarks, name: str) -> Option<BookmarkId> {
+    for place in [OTHER_BOOKMARKS, BOOKMARKS_BAR] {
+        let .Some(p) = b.get(place) else { continue }
+        for id in p.inside { if b.get(id) is .Some(m) { if m.is_folder() && m.title == name { return .Some(id) } } }
+    }
+    .None
+}
+
+/// Makes the folders on the way that are missing, and returns the last. `None` when there is no room for one.
+priv fn Bookmarks.make_way(mut b: Bookmarks, mut w: Way) -> Option<BookmarkId> {
+    let at = OTHER_BOOKMARKS
+    for i in 0..w.steps.len() {
+        if w.steps[i].id == .None {
+            let made = b.add("", w.steps[i].title, .Into { folder: at }, w.steps[i].added)
+            w.steps[i].id = made
+        }
+        at = w.steps[i].id?
+    }
+    .Some(at)
+}

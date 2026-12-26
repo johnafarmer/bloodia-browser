@@ -41,6 +41,8 @@ enum Asked {
     FolderOf { profile: app.ProfileId }
     AboutExtensions { what: ExtensionAnswer }
     Sites { profile: app.ProfileId, call: app.SiteCall }
+    Clear { profile: app.ProfileId, call: app.ClearCall }
+    Extension { turn: u64, step: Step }
     Watch
 }
 
@@ -124,7 +126,7 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         .CoverPage { window, areas } => {
             let covers = areas.clone()
             with_window(handle, window, { mut w => w.covers = covers.clone() })
-            if is_x11(handle) { place_pages(handle, window) } else { cover_wayland(handle, window) }
+            if is_x11(handle) { place_pages(handle, window); cut_panel(handle, window) } else { cover_wayland(handle, window) }
         }
         .FocusPage { window, page } => {
             if std.hot.with_box<App, bool>(handle, { a => a.browser.keyboard_pending(window, [page]) }) { return }
@@ -159,6 +161,17 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
             let (name, args) = call.service()
             service(handle, name, profile.engine_name(), args, .Sites { profile, call: call.clone() })
         }
+        .KeepClearing { n, body } => {
+            let ok = keep_clearing(handle, body)
+            handle_events(handle, [app.Event.ClearingKept { n, ok }])
+        }
+        .SaveWithoutTrace { profile, what } => handle_events(handle, [app.Event.SavedWithoutTrace { profile, what, ok: save_without_trace(handle, profile, what) }])
+        .CallClear { profile, call } => {
+            let (name, args) = call.service()
+            open_profile(handle, profile)
+            service(handle, name, profile.engine_name(), args, .Clear { profile, call: call.clone() })
+        }
+        .AskZone { from, to } => handle_events(handle, [app.Event.ZoneTold { zone: app.Zone.read(from, to, { at => utc_offset(at) }) }])
         .RefuseOffer { adopt } => request(handle, "tab.discard", "{\"adopt\":${quoted(adopt)}}", 0, .Nothing)
         // The engine tells an app on Linux of no question (see `README.md`).
         // The engine on Linux says nothing after a sign-in, so there is no offer to answer.
@@ -171,10 +184,12 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
             request(handle, "tab.op", "{\"key\":\"${page_key(page)}\",\"op\":\"exitFullscreen\"}", parent_of(handle, page), .Nothing)
         }
         .AskFile { window, kind } => ask_file(handle, window, kind)
+        .Import { work } => read_for_import(handle, work)
         .UsePicture { file, whole } => use_picture(handle, file, whole)
         .DropPicture => drop_picture(handle)
         .KeepSettings { body } => keep_settings(handle, body)
         .Extension { op: what } => ask_about_extensions(handle, what)
+        .Extend { profile, extension, on } => extend(handle, profile, extension, on)
         .Quit => request(handle, "app.quit", "{}", 0, .Nothing)
     }
 }
@@ -207,6 +222,9 @@ priv fn carry_out_page(handle: u64, op: app.PageOp) needs { Live } {
             let name = profile.engine_name()
             let rest = if adopt.is_empty() { "\"url\":${quoted(url)},\"profile\":${quoted(name)}" } else { "\"adopt\":${quoted(adopt)}" }
             open_profile(handle, profile)
+            // The engine leaves a tab that no page opened on the surface of the tab beside it, and hiding one of them then
+            // takes the other away. Taken in for no window first, it gets a surface of its own.
+            if !adopt.is_empty() && opened_by_none(handle, page) { request(handle, "tab.create", "{\"key\":\"${page_key(page)}\",$rest}", 0, .Nothing) }
             request(handle, "tab.create", "{\"key\":\"${page_key(page)}\",$rest}", parent_of(handle, page), .Open { page })
         }
         .Load { page, url } => {
@@ -225,6 +243,10 @@ priv fn carry_out_page(handle: u64, op: app.PageOp) needs { Live } {
             if !waits { close_page(handle, page) }
         }
     }
+}
+
+priv fn opened_by_none(handle: u64, page: app.PageId) -> bool {
+    std.hot.with_box<App, bool>(handle) { a => if a.browser.model.tab_of_page(page) is .Some(t) && a.browser.model.tab(t) is .Some(tab) { tab.opener.is_none() } else { false } }
 }
 
 fn close_page(handle: u64, page: app.PageId) needs { Live } {
@@ -332,6 +354,8 @@ fn answered(move r: Request, text: str) needs { Live } {
         .FolderOf { profile } => if !refused(text) { if app.downloads_folder(profile, text) is .Some(folder) { handle_events(handle, [folder]) } }
         .AboutExtensions { what } => extensions_answered(handle, what, text)
         .Sites { profile, call } => handle_events(handle, [app.Event.SitesReplied { profile, call, reply: text.clone() }])
+        .Clear { profile, call } => handle_events(handle, [app.Event.ClearReplied { profile, call, reply: text.clone() }])
+        .Extension { turn, step } => extension_answered(handle, turn, step, text)
         .Watch => page_notice(handle, text)
     }
 }

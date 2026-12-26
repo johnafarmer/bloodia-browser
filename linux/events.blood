@@ -1,18 +1,23 @@
 /// What the engine reports, turned into the browser's events.
 namespace linux
 
-/// Keeps the news for the next turn. Only a page's end can not wait: the engine destroys its surface next.
+/// Keeps the news for the next turn. Only the end of a page or a popup can not wait: the engine destroys its surface next.
 fn hear(handle: u64, topic: str, json: str) needs { Live } {
     std.hot.with_box_mut<App, ()>(handle) { mut a => a.news.push((topic.clone(), json.clone())) }
-    if topic == "tab" { if closed_page(json) is .Some(page) { drop_surface(handle, page) } }
+    if topic == "tab" {
+        if closed_key(json) is .Some(key) {
+            if page_of_key(key) is .Some(page) { drop_surface(handle, page) }
+            if view_of_key(key) is .Some(view) { let_view_go(handle, view) }
+        }
+    }
     wake(handle)
 }
 
-priv fn closed_page(json: str) -> Option<app.PageId> {
+priv fn closed_key(json: str) -> Option<str> {
     // Most news is not this, and is read once, later.
     if !json.contains("\"windowClose\"") { return .None }
     let at = std.json.Cursor.new(json)
-    try { if at.str_or("name", "")? == "windowClose" { page_of_key(at.str_or("key", "")?) } else { .None } } catch { std.json.Bad { .. } => .None }
+    try { if at.str_or("name", "")? == "windowClose" { .Some(at.str_or("key", "")?) } else { .None } } catch { std.json.Bad { .. } => .None }
 }
 
 /// `json` comes from the engine and holds text from web pages. News that does not read as expected is dropped.
@@ -21,7 +26,9 @@ fn engine_event(handle: u64, topic: str, json: str) needs { Live } {
         let at = std.json.Cursor.new(json)
         match topic {
             "tab" => {
-                let .Some(page) = page_of_key(at.str_or("key", "")?) else { return }
+                let key = at.str_or("key", "")?
+                if view_of_key(key) is .Some(view) { if at.str_or("name", "")? == "windowClose" { view_gone(handle, view) }; return }
+                let .Some(page) = page_of_key(key) else { return }
                 page_event(handle, page, at.str_or("name", "")?, at.field("data")?)?
             }
             "tab.opened" => handle_events(handle, [offer(handle, at)?])
@@ -45,7 +52,7 @@ priv fn offer(handle: u64, at: std.json.Cursor) -> app.Event fails { std.json.Ba
         // An extension opened it. The engine names the window it is for, and the one it was made in when it is for none.
         let name = at.opt_str("targetWindow")? ?? at.opt_str("parent")? ?? ""
         let profile = app.ProfileId.from_folder(at.opt_str("profile")? ?? "?")
-        if window_named(handle, name) is .Some(window) && profile is .Some(p) { return .PageArrived { window: .Some(window), profile: p, adopt, url, background } }
+        if window_named(handle, name) is .Some(window) && profile is .Some(p) { return .PageArrived { window: .Some(window), profile: p, adopt, url, background, before: page_of_key(at.opt_str("before")? ?? "") } }
     }
     .PageOffered { opener: page_of_key(opener), adopt, url, background }
 }
@@ -133,6 +140,7 @@ priv fn bridge_event(handle: u64, event: str, at: std.json.Cursor) needs { Live 
         }
         "willShutDown" => handle_events(handle, [app.Event.Quitting])
         "quitCancelled" => handle_events(handle, [app.Event.QuitCancelled])
+        "preferredSize" => view_sized(handle, at)?
         "extensionInstallPrompt" => extension_question(handle, at)?
         "extensionInstallDismissed" => handle_events(handle, [app.Event.Extension { news: .Withdrawn { request: at.str_or("requestId", "")? } }])
         _ => {}

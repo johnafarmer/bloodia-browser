@@ -1,0 +1,94 @@
+/// The engine's own side panel, and Bloodia's making way for it.
+namespace app
+
+priv const PAD: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+
+priv fn with_pad() -> Browser {
+    let b = browsing(1)
+    b.ext.engine_panels = true
+    let _ = b.on(.WindowResized { window: b.window(0), width: 1200.0, height: 700.0 })
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(PAD)])
+    let _ = b.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: PAD, has_button: true, has_panel: true }] } })
+    while b.wake_at() is .Some(at) { b.set_clock(at); let _ = b.on(.Tick) }
+    let _ = b.on(.Extension { news: .Buttons { page: b.page_at(0), buttons: [ExtensionButton { id: PAD }] } })
+    b
+}
+
+priv fn Browser.pad(mut b: Browser, opens: Option<ViewKind>) -> str { brief(b.on(.Extension { news: .Pressed { page: b.page_at(0), extension: PAD, opens } })) }
+
+priv fn Browser.engine_has(mut b: Browser, there: bool) -> str { brief(b.on(.Extension { news: .EnginePanel { page: b.page_at(0), there } })) }
+
+/// Bloodia's panel is open.
+priv fn padded() -> Browser {
+    let b = with_pad()
+    let _ = b.pad(.Some(.Panel))
+    let _ = b.engine_has(false)
+    let _ = b.on(.Extension { news: .PanelFound { page: b.page_at(0), extension: PAD, address: "chrome-extension://$PAD/p.html" } })
+    let _ = b.on(.Tick)
+    b
+}
+
+/// Time passes until Bloodia wants something.
+priv fn Browser.waits(mut b: Browser) -> str {
+    let .Some(at) = b.wake_at() else { return "nothing" }
+    b.set_clock(at)
+    brief(b.on(.Tick))
+}
+
+test "a panel opens once the engine has none of its own there, and otherwise a line says why not" {
+    let b = with_pad()
+    let n = b.page_at(0).n
+    assert b.pad(.Some(.Panel)) == "find-engine-panel $n" && b.engine_has(false) == "find-panel $n $PAD"
+    assert b.wake_at().is_none()
+    let _ = b.pad(.Some(.Panel))
+    assert !b.engine_has(true).contains("find-panel") && b.ext.views.is_empty()
+    assert b.screens[0].chrome.notice == "Another side panel is open here. Close it first."
+    // A page that never answers does not make the press do nothing.
+    let c = with_pad()
+    let _ = c.pad(.Some(.Panel))
+    assert c.waits() == "find-panel $n $PAD"
+    assert c.engine_has(true) == ""
+    // Where the engine draws none, nobody asks.
+    let d = with_pad()
+    d.ext.engine_panels = false
+    assert d.pad(.Some(.Panel)) == "find-panel $n $PAD"
+}
+
+test "with a panel open, a press that can open the engine's is followed by one question" {
+    let n = with_pad().page_at(0).n
+    for way in 0..3 {
+        let b = padded()
+        assert b.wake_at().is_none()
+        match way {
+            0 => { let _ = b.pad(.None) }
+            1 => { let _ = b.on(.Extension { news: .ViewPressed { view: ViewId { n: 1 } } }) }
+            _ => { let _ = b.on(.PagePressed { window: b.window(0), page: .Some(b.page_at(0)) }) }
+        }
+        assert b.waits() == "find-engine-panel $n"
+        if way == 0 { assert b.engine_has(false) == "" && b.ext.views.len() == 1 && b.wake_at().is_none() }
+        else { assert b.engine_has(true).contains("close-view 1") && b.ext.views.is_empty() }
+    }
+    // Without one there is nothing to ask.
+    let c = with_pad()
+    let _ = c.pad(.None)
+    let _ = c.on(.PagePressed { window: c.window(0), page: .Some(c.page_at(0)) })
+    assert c.wake_at().is_none()
+}
+
+test "a popup that closes is a press too, and a clock set back does not stretch the wait" {
+    let b = padded()
+    let n = b.page_at(0).n
+    let _ = b.on(.Extension { news: .Buttons { page: b.page_at(0), buttons: [ExtensionButton { id: PAD, popup: "chrome-extension://$PAD/q.html" }] } })
+    let _ = b.pad(.Some(.Popup))
+    let _ = b.on(.Extension { news: .ViewSized { view: ViewId { n: 2 }, width: 240, height: 176 } })
+    while b.wake_at() is .Some(at) { b.set_clock(at); let _ = b.on(.Tick); let _ = b.engine_has(false) }
+    let _ = b.act_on(.ClosePopup)
+    b.set_clock(5)
+    // Other things may want something before.
+    let asked = false
+    while !asked && b.wake_at() is .Some(at) {
+        assert at <= 5 + LOOK_MS
+        asked = b.waits().contains("find-engine-panel $n")
+    }
+    assert asked
+}

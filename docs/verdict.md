@@ -1,7 +1,7 @@
 # Can a Blood app drive Ardia's engine?
 
 **Yes, on Linux and macOS.** Bloodia takes the place of Ardia's own app inside the unmodified engine of Ardia 0.2.53. It opens
-its own window, drawn by Blood's `ui`, with real web pages in it. Checked on December 25, 2026, in throwaway computers.
+its own window, drawn by Blood's `ui`, with real web pages in it. Checked on December 25 and 26, 2026, in throwaway computers.
 
 | | Linux, X11 | Linux, Wayland | macOS, Apple Silicon |
 |---|---|---|---|
@@ -15,6 +15,14 @@ its own window, drawn by Blood's `ui`, with real web pages in it. Checked on Dec
 | Left, right and middle button, sideways wheel | Works | Works | Works |
 | Processor use while nothing happens | 0% | 0% | Under 1% of a core for Bloodia itself |
 | Full screen: a film or a game in a page, and the window itself | Works | Works | Works |
+| Two pages side by side, and changing their share | Works. Without a graphics card a growing page can show torn bits at its edge for a moment | Works | Works |
+| Find in a page | Works | Works | Works |
+| Downloads: list, pause, Keep or Discard, the folder they go to | Works | Works | Works |
+| A site asks for the camera, the location and the like | The engine's own bubble | The engine's own bubble | A strip across the page |
+| What each site may do: seen, changed and taken back | Works | Works | Works |
+| Saved passwords | None: the engine never offers to save one | None, for the same reason | Works. No form fills in before a person picks an account |
+| Settings, and finding one by typing | Works | Works | Works |
+| uBlock Origin: on in every profile, off and on without a restart | Works | Works | Works |
 | Every shortcut in the table | 60 of 62 checks. Xfwm4 takes Ctrl+Alt+arrows for itself | 62 of 62 checks | Works |
 
 `tools/run` builds and starts Bloodia on each.
@@ -30,6 +38,15 @@ its own window, drawn by Blood's `ui`, with real web pages in it. Checked on Dec
 - **Linux:** a page's first load in a new tab can show white for 0.1 to 0.2 seconds in the dark theme. The engine gives no clear
   sign that the page has drawn.
 - **Wayland:** closing the shown tab lets the desktop through for one frame.
+- **Every system:** the first page after a start comes clearly later with uBlock Origin than without, because it waits until uBlock
+  Origin filters. The window comes as soon as ever. Nearly all of the time is uBlock Origin's own start: its process, its 96 script
+  files and its saved filters. At the very first start, and when Bloodia was open only briefly before, it has none
+  saved and builds them first, which takes longest.
+- **Every system:** if uBlock Origin takes too long to get ready, the pages that waited open without it. Load them
+  again once it is.
+- **Every system:** if uBlock Origin cannot be loaded, Bloodia works without it and says so in its log at most. The switch in the
+  settings still shows it as on.
+- **macOS:** when macOS asks for the login before it shows saved passwords, its box says "Ardia". The words are the engine's.
 - **macOS:** at the first start macOS asks about notifications for "Bloodia" and "Chromium".
 
 ## The Mac cookie key
@@ -87,6 +104,8 @@ The patches against v0.0.22, in `patches/blood-ui/`, applied in this order. Each
 | 0029, every system | 28 / 0 | Whether the window can draw the pool yet |
 | 0030, X11 | 32 / 0 | How far the desktop moved the window |
 | 0031, every system | 22 / 12 | A press that leaves the keyboard where it is |
+| 0032, X11 | 19 / 0 | A plain ground where a page grows, until it has drawn there |
+| 0033, Wayland | 96 / 3 | The same, as a layer that always lies below the pages |
 
 ## What Blood's `ui` lacks, and what it costs
 
@@ -105,8 +124,8 @@ Extension installs. On macOS also links that open another app.
 
 ## Not tested
 
-Real graphics cards, macOS 15, a real Mac screen, GNOME and KDE, several monitors, long sessions, input methods and screen
-readers in use.
+Real graphics cards, macOS 15, a real Mac screen, GNOME and KDE, several monitors, long sessions, a real camera or microphone,
+Touch ID, input methods and screen readers in use.
 
 ## What this means
 

@@ -1,0 +1,151 @@
+namespace importer
+
+// Tiny binary lists with one-byte object references and two-byte offsets.
+priv struct SamplePlist { objects: Vec<Vec<u8>> = [] }
+
+priv fn SamplePlist.add(mut p: SamplePlist, move bytes: Vec<u8>) -> u8 {
+    p.objects.push(move bytes)
+    (p.objects.len() - 1).to_u8()
+}
+
+priv fn SamplePlist.word(mut p: SamplePlist, s: str) -> u8 {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([0x5f, 0x10, s.len().to_u8()])
+    b.push_str(s)
+    p.add(std.bytes.Bytes.into_vec(move b))
+}
+
+priv fn SamplePlist.dict(mut p: SamplePlist, pairs: Vec<(str, u8)>) -> u8 {
+    let b: Vec<u8> = [0xd0 + pairs.len().to_u8()]
+    for (name, _) in pairs { b.push(p.word(name)) }
+    for (_, value) in pairs { b.push(value) }
+    p.add(move b)
+}
+
+priv fn SamplePlist.finish(mut p: SamplePlist, name: str, children: Vec<u8>) -> Vec<u8> {
+    let array: Vec<u8> = [0xa0 + children.len().to_u8()]
+    for v in children { array.push(v) }
+    let list = p.add(move array)
+    let top = p.dict([(name.clone(), list)])
+    let data = std.bytes.Bytes.new()
+    data.push_str("bplist00")
+    let offsets: Vec<u16> = []
+    for obj in p.objects { offsets.push(data.len().to_u16()); data.push_bytes(obj) }
+    let at = data.len()
+    for offset in offsets { data.push_u16_be(offset) }
+    data.push_u64_be(0x0201)
+    data.push_u64_be(offsets.len())
+    data.push_u64_be(top.to_u64())
+    data.push_u64_be(at)
+    std.bytes.Bytes.into_vec(move data)
+}
+
+priv fn SamplePlist.folder(mut p: SamplePlist, name: str, child: u8) -> u8 {
+    let kind = p.word("WebBookmarkTypeList")
+    let title = p.word(name)
+    let kids = p.add([0xa1, child])
+    p.dict([("WebBookmarkType", kind), ("Title", title), ("Children", kids)])
+}
+
+test "Safari reads the bar, menu and Reading List and rejects a cut file" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("marks")?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        let p = SamplePlist {}
+        let kind = p.word("WebBookmarkTypeLeaf")
+        let page = p.word("https://a.test/")
+        let title = p.add([0x62, 0x4e, 0xac, 0x90, 0xfd])
+        let uri = p.dict([("title", title)])
+        let added = p.add([0x33, 0x41, 0x7e, 0x13, 0x38, 0, 0, 0, 0])
+        let date = p.add([0x33, 0, 0, 0, 0, 0, 0, 0, 0])
+        let info = p.dict([("DateAdded", date)])
+        let leaf = p.dict([("WebBookmarkType", kind), ("URLString", page), ("URIDictionary", uri), ("dateAdded", added)])
+        let read = p.dict([("WebBookmarkType", kind), ("URLString", page), ("ReadingList", info)])
+        let nested = p.folder("Travel", leaf)
+        let bar = p.folder("BookmarksBar", nested)
+        let menu = p.folder("BookmarksMenu", leaf)
+        let list = p.word("WebBookmarkTypeList")
+        let name = p.word("BookmarksMenu")
+        let empty = p.dict([("WebBookmarkType", list), ("Title", name)])
+        let reading = p.folder("com.apple.ReadingList", read)
+        let path = "$root/Bookmarks.plist"
+        let bytes = p.finish("Children", [bar, menu, empty, reading])
+        std.sys.Fs.write(path, bytes)?
+        let result = try safari_bookmarks(root)
+        assert result.is_ok() == (std.os.target() is .MacOs)
+        if result is .Ok(marks) {
+            assert marks.tree.bar.len() == 2 && marks.tree.bar[0].title == "Travel"
+            assert marks.tree.bar[1].depth == 1 && marks.tree.bar[1].title == "京都"
+            assert marks.tree.bar[1].added == 1009843200000
+            assert marks.tree.other.len() == 4 && marks.tree.other[0].title == "Bookmarks Menu"
+            assert marks.tree.other[2].title == "Reading List" && marks.tree.other[3].added == 978307200000
+        }
+        let _ = bytes.try_pop()
+        std.sys.Fs.write(path, bytes)?
+        assert (try safari_bookmarks(root)).err() == .Some(.Damaged)
+        put(path, "<plist><dict><key>Children</key><array/></dict></plist>")?
+        assert (try safari_bookmarks(root)).err() == .Some(.Damaged)
+    } }
+}
+
+test "only current pages of explicitly public Safari windows" {
+    provide { std.Unsafe } { provide { Source, SQLite, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("windows")?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        let p = SamplePlist {}
+        let yes = p.add([9])
+        let no = p.add([8])
+        let number = p.add([0x10, 0])
+        let link = p.word("https://a.test/")
+        let title = p.word("A")
+        let page = p.dict([("TabURL", link), ("TITLE", title)])
+        let bad = p.dict([("TabURL", number)])
+        let hidden = p.dict([("IsPrivate", yes), ("TabURL", link)])
+        let tabs = p.add([0xa3, page, bad, hidden])
+        let unknown = p.dict([("TabStates", tabs)])
+        let secret = p.dict([("TabStates", tabs), ("IsPrivate", yes)])
+        let wrong = p.dict([("TabStates", tabs), ("IsPrivate", number)])
+        let both = p.dict([("TabStates", tabs), ("IsPrivate", no), ("PrivateBrowsingEnabled", yes)])
+        let normal = p.dict([("TabStates", tabs), ("IsPrivate", no)])
+        std.sys.Fs.write("$root/LastSession.plist", p.finish("SessionWindows", [unknown, secret, wrong, both, normal]))?
+        let result = try safari_tabs(root, root)
+        assert result.is_ok() == (std.os.target() is .MacOs)
+        if result is .Ok(session) {
+            assert session.tabs.len() == 1 && session.skipped == 5 && session.tabs[0].window == 0
+            assert session.tabs[0].title == "A" && session.tabs[0].address == "https://a.test/"
+        }
+    } }
+}
+
+test "Safari finds the container and never falls back from a broken database to stale tabs" {
+    provide { std.Unsafe } { provide { Source, SQLite, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("safari")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        let profile = "$h/Library/Safari"
+        std.sys.Fs.make_dir_all(profile)?
+        put("$h/Library/Containers/com.apple.Safari/Data/Library/Safari/SafariTabs.db", "broken")?
+        let found = find_browsers(on(.Mac, h))
+        assert found.len() == 1 && found[0].profiles[0].kinds == [.Tabs]
+        let p = SamplePlist {}
+        std.sys.Fs.write("$profile/LastSession.plist", p.finish("SessionWindows", []))?
+        assert (try safari_tabs(h, profile)).err() == .Some(.Damaged)
+    } }
+}
+
+test "a closed Safari file is refused, a missing one is missing" {
+    provide { std.Unsafe } { provide { Source, SQLite, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("closed")?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        put("$root/Safari/Bookmarks.plist", "x")?
+        let file = std.sys.Fs.open("$root/Safari/Bookmarks.plist", .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.set_file_mode(file, 0)?
+        assert (try safari_bookmarks("$root/Safari")).err() == .Some(.Refused)
+        assert (try safari_tabs(root, "$root/Safari")).err() == .Some(.Missing)
+        assert (try safari_history(root, "$root/Safari")).err() == .Some(.Missing)
+    } }
+}

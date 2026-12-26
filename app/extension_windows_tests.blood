@@ -19,7 +19,7 @@ test "windows are reported only while an extension is on, and only when somethin
     let b = browsing(2)
     let (w, one, two) = (b.window(0), b.page_at(0).n, b.page_at(1).n)
     assert reports(b.on(.Tick)).is_empty()
-    let first = reports(b.on(.Extension { news: .Listed { profile: DEFAULT_PROFILE, items: [plain_extension("aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb")] } }))
+    let first = reports(b.on(.Extension { news: .Listed { profile: DEFAULT_PROFILE, number: 1, items: [plain_extension("aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb")] } }))
     assert first == ["report ${w.n} [$one $two] pinned 0 active $two focused"]
     assert reports(b.on(.Tick)).is_empty()
     assert reports(b.on(.PageChanged { page: b.page_at(0), change: .Titled { title: "x" } })).is_empty()
@@ -28,7 +28,7 @@ test "windows are reported only while an extension is on, and only when somethin
     assert reports(b.on(.Message { window: w, msg: .Do { command: .MoveTabDown } })) == ["report ${w.n} [$two $one] pinned 0 active $one focused"]
     assert reports(b.on(.Message { window: w, msg: .Do { command: .TogglePin } })) == ["report ${w.n} [$one $two] pinned 1 active $one focused"]
     assert reports(b.on(.WindowBlurred { window: w })) == ["report ${w.n} [$one $two] pinned 1 active $one"]
-    assert reports(b.on(.WindowFilled { window: w, on: true })) == ["report ${w.n} [$one $two] pinned 1 active $one filled"]
+    assert reports(b.on(.WindowFilled { window: w, on: true })) == ["report ${w.n} [$one $two] pinned 1 active $one fullscreen"]
 }
 
 test "a new tab page has no page to name, and a tab that opens is named once it is there" {
@@ -85,4 +85,130 @@ test "a window that does not come up, and what Bloodia does not do, is turned do
     }
     assert b.model.windows.len() == 1
     assert extension_window_asked("extensionCreateWindow", "{\"tabs\":[]}").is_none()
+}
+
+priv fn Browser.asks_window(mut b: Browser, more: str, addresses: str = "\"https://a.test/\"") -> Vec<str> {
+    let json = "{\"request\":\"r1\",\"tabs\":[],\"urls\":[$addresses],\"type\":\"normal\",\"profile\":\"\",\"incognito\":false$more}"
+    [op.brief() for op in b.on(extension_window_asked("extensionCreateWindow", json) ?? .Tick)]
+}
+
+test "a window that can not be had as it was asked for is turned down, not opened in another way" {
+    for more in [",\"focused\":false", ",\"state\":\"minimized\"", ",\"state\":\"fullscreen\"", ",\"focused\":7"] {
+        let b = watched()
+        assert b.asks_window(more) == ["refuse-window r1"] && b.model.windows.len() == 1
+    }
+    let many = std.text.join(["\"https://$i.test/\"" for i in 0..51], ",")
+    let b = watched()
+    assert b.asks_window("", many) == ["refuse-window r1"] && b.model.windows.len() == 1
+    let all = std.text.join(["\"https://$i.test/\"" for i in 0..50], ",")
+    let _ = b.asks_window("", all)
+    assert b.model.windows[1].lists[0].tabs.len() == 50
+}
+
+test "a window that is to be maximized is, once it is up, and extensions hear of every change" {
+    let b = watched()
+    let _ = b.asks_window(",\"state\":\"maximized\"")
+    let w = b.window(1)
+    assert brief(b.on(.WindowReady { window: w, width: 800.0, height: 600.0 })).contains("maximize")
+    assert reports(b.on(.WindowMaximized { window: w, on: true })) == ["report ${w.n} [] pinned 0 active 0 focused maximized"]
+    assert reports(b.on(.WindowFilled { window: w, on: true })) == ["report ${w.n} [] pinned 0 active 0 focused fullscreen"]
+    let _ = b.on(.WindowFilled { window: w, on: false })
+    assert reports(b.on(.WindowMaximized { window: w, on: false })) == ["report ${w.n} [] pinned 0 active 0 focused"]
+    // Any other is left as it comes.
+    let c = watched()
+    let _ = c.asks_window("")
+    assert !brief(c.on(.WindowReady { window: c.window(1), width: 800.0, height: 600.0 })).contains("maximize")
+}
+
+test "a window that closes is told before its pages close, and one tab is not" {
+    let b = watched()
+    let w = b.window(0)
+    let _ = b.on(.Tick)
+    let _ = b.send(.Do { command: .NewWindow })
+    let ops = [op.brief() for op in b.on(.WindowClosed { window: w })]
+    let told = ops.find_index { o => o == "closing ${w.n}" }
+    let first = ops.find_index { o => o.starts_with("close ") || o.starts_with("ask ") || o.starts_with("close-window") }
+    assert told.is_some() && first.is_some() && (told ?? 9) < (first ?? 0)
+    // Once for the window, however many pages are asked.
+    assert !brief(b.on(.PageClosed { page: b.page_at(0) })).contains("closing")
+    let c = watched()
+    assert !c.send(.CloseTab { tab: c.tab_at(0) }).contains("closing")
+    // Without extensions there is nobody to tell.
+    let d = browsing(1)
+    let _ = d.send(.Do { command: .NewWindow })
+    assert !brief(d.on(.WindowClosed { window: d.window(0) })).contains("closing")
+}
+
+priv fn Browser.arrives(mut b: Browser, adopt: str, before: Option<PageId> = .None, window: Option<WindowId> = .None) -> str {
+    brief(b.on(.PageArrived { window: .Some(window ?? b.window(0)), profile: DEFAULT_PROFILE, adopt: adopt.clone(), url: "https://$adopt.test/", background: true, before }))
+}
+
+test "a tab an extension opens at a place goes there" {
+    let b = watched()
+    let _ = b.arrives("a", .Some(b.page_at(1)))
+    assert b.addresses() == ["https://1.test/", "https://a.test/", "https://2.test/"]
+    // A page that is gone, and none, are the end.
+    let _ = b.arrives("b", .Some(PageId { n: 999 }))
+    let _ = b.arrives("c")
+    assert b.addresses() == ["https://1.test/", "https://a.test/", "https://2.test/", "https://b.test/", "https://c.test/"]
+    // Not among the pins.
+    let _ = b.model.pin(b.tab_at(0))
+    let _ = b.arrives("d", .Some(b.page_at(0)))
+    assert b.addresses()[0] == "https://1.test/" && b.addresses()[1] == "https://d.test/"
+}
+
+test "a tab that goes inside a group joins it, at its edge it does not, and a pair stays whole" {
+    let b = browsing(4)
+    let _ = b.model.make_group([b.tab_at(1), b.tab_at(2)], "Two")
+    let _ = b.arrives("a", .Some(b.page_at(2)))
+    assert b.model.windows[0].lists[0].tabs[2].address() == "https://a.test/" && b.model.windows[0].lists[0].tabs[2].group.is_some()
+    let _ = b.arrives("b", .Some(b.page_at(1)))
+    assert b.model.windows[0].lists[0].tabs[1].address() == "https://b.test/" && b.model.windows[0].lists[0].tabs[1].group.is_none()
+    let c = browsing_split()
+    let _ = c.arrives("a", .Some(c.page_at(2)))
+    assert c.addresses()[1] == "https://a.test/" && c.model.windows[0].lists[0].tabs[2].split.is_some() && c.model.windows[0].lists[0].tabs[3].split.is_some()
+}
+
+/// The page opens another.
+priv fn Browser.pops_up(mut b: Browser, opener: PageId, adopt: str) -> str {
+    brief(b.on(.PageOffered { opener: .Some(opener), adopt: adopt.clone(), url: "https://p.test/", background: true }))
+}
+
+test "pages open only so many tabs in a short time, whoever they belong to, and the person as many as they like" {
+    for owner in ["https://1.test/", "chrome-extension://aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb/p.html"] {
+        let b = watched()
+        b.set_clock(50000)
+        let page = b.page_at(0)
+        let _ = b.on(.PageChanged { page, change: .Committed { url: owner.clone(), failed: false } })
+        for i in 0..200 { assert !b.pops_up(page, "p$i").contains("refuse") }
+        // Any other page adds to the same.
+        assert b.pops_up(page, "late") == "refuse late" && b.pops_up(b.page_at(1), "other") == "refuse other"
+        let tabs = b.count()
+        let _ = b.do(.NewTab)
+        let _ = b.send(.Go { address: "https://mine.test/" })
+        let _ = b.do(.ReopenClosedTab)
+        assert b.count() == tabs + 1
+        // Extensions have their own.
+        assert !b.arrives("mine").contains("refuse") && b.asks_window("") != ["refuse-window r1"]
+        b.set_clock(60000)
+        assert !b.pops_up(page, "later").contains("refuse")
+    }
+}
+
+test "extensions open only so many windows and tabs in a short time" {
+    let b = watched()
+    b.set_clock(50000)
+    for i in 0..10 { let _ = b.asks_window("") }
+    assert b.model.windows.len() == 11 && b.asks_window("") == ["refuse-window r1"]
+    for i in 0..190 { assert !b.arrives("t$i").contains("refuse") }
+    assert b.arrives("late") == "refuse late"
+    // Pages have their own.
+    assert !b.pops_up(b.page_at(0), "p").contains("refuse")
+    // Later there is room again, also when the clock was set back.
+    b.set_clock(60000)
+    assert !b.arrives("later").contains("refuse") && b.asks_window("") != ["refuse-window r1"]
+    for i in 0..9 { let _ = b.asks_window("") }
+    assert b.asks_window("") == ["refuse-window r1"]
+    b.set_clock(1000)
+    assert b.asks_window("") != ["refuse-window r1"]
 }

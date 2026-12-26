@@ -1,0 +1,22 @@
+/// How much may open by itself in a short time. It is more than any person asks for by pressing links, and whoever never stops can
+/// not bury the person's tabs. What the person opens with Bloodia's own commands is not counted, and never refused.
+///
+/// What pages open and what extensions ask for are counted apart, so a flood of one kind does not use up the other's. A page's
+/// owner makes no difference: an extension's page in a frame of a web page opens tabs in that page's name.
+namespace app
+
+/// What has opened since `since`.
+struct Burst { since: u64 = 0, windows: u64 = 0, tabs: u64 = 0 }
+
+priv const BURST_MS: u64 = 10000
+priv const MOST_WINDOWS: u64 = 10
+priv const MOST_TABS: u64 = 200
+
+/// Counts what is about to open. False when it is too much.
+fn Burst.takes(mut b: Burst, now: u64, windows: u64, tabs: u64) -> bool {
+    if now < b.since || now - b.since >= BURST_MS { b = Burst { since: now } }
+    if b.windows + windows > MOST_WINDOWS || b.tabs + tabs > MOST_TABS { return false }
+    b.windows += windows
+    b.tabs += tabs
+    true
+}

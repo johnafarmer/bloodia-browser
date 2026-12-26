@@ -1,0 +1,181 @@
+namespace app
+
+test "a move takes everything along, in the order asked, and counts from what stays" {
+    let (b, ids) = planted()
+    assert b.move_to([ids[4]], .Before { id: ids[0] }) && both(b) == "d a f(b c) | e"
+    assert b.move_to([ids[4]], .After { id: ids[0] }) && both(b) == "a d f(b c) | e"
+    assert b.move_to([ids[5], ids[0]], into(ids[1])) && both(b) == "d f(b c e a) | "
+    assert b.move_to([ids[1], ids[2]], into(OTHER_BOOKMARKS)) && both(b) == "d | f(b c e a)"
+    assert b.move_to([ids[3], ids[2]], .Before { id: ids[2] }) && both(b) == "d | f(c b e a)"
+    check_sound(b)
+}
+
+test "several moved within their own folder land together at the place asked for" {
+    let b = Bookmarks.new()
+    let ids = [page_in(mut b, name, BOOKMARKS_BAR) for name in ["a", "b", "c", "d"]]
+    assert b.move_to([ids[1], ids[2]], into(BOOKMARKS_BAR)) && drawn(b, BOOKMARKS_BAR) == "a d b c"
+    assert b.move_to([ids[0], ids[3]], .After { id: ids[1] }) && drawn(b, BOOKMARKS_BAR) == "b a d c"
+    assert b.move_to([ids[3], ids[2]], .Before { id: ids[1] }) && drawn(b, BOOKMARKS_BAR) == "d c b a"
+}
+
+test "a folder never goes into itself or what it holds" {
+    let (b, ids) = planted()
+    let inner = new_folder(mut b, "g", ids[1])
+    let was = b.revision
+    assert !b.move_to([ids[1]], into(ids[1])) && !b.move_to([ids[1]], into(inner)) && !b.move_to([ids[1]], .Before { id: ids[2] })
+    assert !b.move_to([ids[0], ids[1]], into(inner)) && !b.move_to([], into(inner))
+    assert b.revision == was && both(b) == "a f(b c g()) d | e"
+}
+
+test "folders go only so deep, also when they are moved or put back" {
+    let b = Bookmarks.new()
+    let chain = [BOOKMARKS_BAR].to_vec()
+    for _ in 0..MAX_BOOKMARK_DEPTH + 3 {
+        if b.make_folder("n", into(chain[chain.len() - 1]), 1) is .Some(id) { chain.push(id) }
+    }
+    assert chain.len() == MAX_BOOKMARK_DEPTH
+    let last = chain[chain.len() - 1]
+    assert b.save("https://deep.test/", "deep", into(last), 1).is_some()
+    let pair = new_folder(mut b, "p", OTHER_BOOKMARKS)
+    let _ = new_folder(mut b, "q", pair)
+    assert !b.move_to([pair], into(last)) && !b.move_to([pair], into(chain[chain.len() - 2]))
+    assert b.move_to([pair], into(chain[chain.len() - 3]))
+    check_sound(b)
+    // What held it has gone deeper since it was removed.
+    let (t, ids) = planted()
+    let inner = new_folder(mut t, "g", ids[1])
+    assert t.remove([inner])
+    let at = OTHER_BOOKMARKS
+    for _ in 0..MAX_BOOKMARK_DEPTH - 2 { at = new_folder(mut t, "n", at) }
+    assert t.move_to([ids[1]], into(at)) && t.put_back()
+    assert t.get(inner) is .Some(g) && g.parent == OTHER_BOOKMARKS
+    check_sound(t)
+}
+
+test "the bar and the rest never move or leave" {
+    let (b, ids) = planted()
+    assert !b.remove([BOOKMARKS_BAR, OTHER_BOOKMARKS]) && !b.move_to([BOOKMARKS_BAR], into(OTHER_BOOKMARKS))
+    assert b.remove([OTHER_BOOKMARKS, ids[0]]) && both(b) == "f(b c) d | e"
+}
+
+test "what was removed stays away while something else has its room" {
+    let b = Bookmarks.new()
+    let id = page_in(mut b, "a", BOOKMARKS_BAR)
+    assert b.remove([id])
+    b.text = MAX_BOOKMARK_TEXT
+    assert !b.put_back() && b.can_put_back()
+}
+
+test "what was removed comes back whole and in its place" {
+    let (b, ids) = planted()
+    assert !b.can_put_back() && !b.put_back()
+    assert b.remove([ids[1]]) && both(b) == "a d | e" && b.saved("https://b.test/").is_none()
+    check_sound(b)
+    assert b.can_put_back() && b.put_back() && both(b) == "a f(b c) d | e" && b.saved("https://b.test/") == .Some(ids[2])
+    assert !b.put_back()
+    // Several at once, one of them in another.
+    assert b.remove([ids[2], ids[0], ids[1], ids[5], ids[0]]) && both(b) == "d | "
+    assert b.put_back() && both(b) == "a f(b c) d | e"
+    check_sound(b)
+    // Only the last removal.
+    assert b.remove([ids[0]]) && b.remove([ids[4]]) && b.put_back() && both(b) == "f(b c) d | e"
+}
+
+/// One change of any kind, on anything there is.
+fn stir(mut b: Bookmarks, mut t: std.Tape, now: u64) {
+    let some = [b.all[t.pick(b.all.len())].id, b.all[t.pick(b.all.len())].id, BookmarkId { n: t.pick(300) }]
+    let place = match t.pick(4) { 0 => BookmarkPlace.Before { id: some[1] }, 1 => BookmarkPlace.After { id: some[1] }, 2 => into(some[1]), _ => into(BOOKMARKS_BAR) }
+    match t.pick(12) {
+        0 | 1 | 2 => { let _ = b.save("https://${t.pick(20)}.test/", "p${t.pick(9)}", place, now) }
+        3 | 4 => { let _ = b.make_folder("f${t.pick(9)}", place, now) }
+        5 => { let _ = b.rename(some[0], "r${t.pick(9)}") }
+        6 => { let _ = b.point(some[0], "https://${t.pick(20)}.test/#x") }
+        7 | 8 | 9 => { let _ = b.move_to([some[0], some[2]], place) }
+        10 => { let _ = b.remove([some[0], some[2]]) }
+        _ => { let _ = b.put_back() }
+    }
+}
+
+test "any sequence of changes leaves a sound tree, and a removal is undone exactly" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let b = Bookmarks.new()
+    for now in 1..400 {
+        stir(mut b, mut t, now)
+        check_sound(b)
+        let was = both(b)
+        if b.remove([b.all[t.pick(b.all.len())].id, b.all[t.pick(b.all.len())].id]) { assert b.put_back() && both(b) == was }
+    }
+}
+
+/// What each folder holds, by the number of the folder.
+fn lists_of(b: Bookmarks) -> Map<u64, Vec<BookmarkId>> {
+    let out: Map<u64, Vec<BookmarkId>> = Map.new()
+    for m in b.all { if m.is_folder() { out.insert(m.id.n, m.inside.clone()) } }
+    out
+}
+
+fn is_in(b: Bookmarks, id: BookmarkId, top: BookmarkId) -> bool { b.under(top).contains(id) }
+
+/// The lists after a move, worked out with a mark at the place and no counting. `None` for a move that has to be refused.
+fn lists_after(b: Bookmarks, ids: Vec<BookmarkId>, place: BookmarkPlace) -> Option<Map<u64, Vec<BookmarkId>>> {
+    let mark = BookmarkId { n: 0 }
+    let moving: Vec<BookmarkId> = []
+    for id in ids {
+        if b.get(id).is_none() || id == BOOKMARKS_BAR || id == OTHER_BOOKMARKS || moving.contains(id) { continue }
+        if ids.find_index({ other => other != id && is_in(b, id, other) }).is_none() { moving.push(id) }
+    }
+    let marked = false
+    let out: Map<u64, Vec<BookmarkId>> = Map.new()
+    for m in b.all {
+        if !m.is_folder() { continue }
+        let list: Vec<BookmarkId> = []
+        let here = false
+        for id in m.inside {
+            if (place == BookmarkPlace.Before { id: id }) { list.push(mark); here = true }
+            list.push(id)
+            if (place == BookmarkPlace.After { id: id }) { list.push(mark); here = true }
+        }
+        if place == into(m.id) { list.push(mark); here = true }
+        if here {
+            marked = true
+            if moving.find_index({ top => is_in(b, m.id, top) }).is_some() { return .None }
+        }
+        let after: Vec<BookmarkId> = []
+        for id in list { if id == mark { after.append_cloned(moving) } else if !moving.contains(id) { after.push(id) } }
+        out.insert(m.id.n, move after)
+    }
+    if marked && !moving.is_empty() { .Some(move out) } else { .None }
+}
+
+test "every move gives the lists that taking out and putting in by hand gives" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let b = Bookmarks.new()
+    // Few folders, so that many moves stay within one.
+    let folders = [BOOKMARKS_BAR, OTHER_BOOKMARKS].to_vec()
+    for i in 0..4 { folders.push(new_folder(mut b, "f$i", folders[t.pick(folders.len())])) }
+    for i in 0..16 { let _ = page_in(mut b, "p$i", folders[t.pick(folders.len())]) }
+    let (within, across, refused): (u64, u64, u64) = (0, 0, 0)
+    for _ in 0..400 {
+        let ids = [b.all[t.pick(b.all.len())].id for _ in 0..1 + t.pick(5)]
+        // Half the time some neighbors, in their order or against it.
+        if t.bool() {
+            let list = lists_of(b).get_cloned(folders[t.pick(folders.len())].n) ?? []
+            if !list.is_empty() {
+                let from = t.pick(list.len())
+                ids = list.slice(from, std.num.min(list.len(), from + 1 + t.pick(4)))
+                if t.pick(3) == 0 { ids.reverse() }
+            }
+        }
+        let at = b.all[t.pick(b.all.len())].id
+        let place = match t.pick(3) { 0 => BookmarkPlace.Before { id: at }, 1 => BookmarkPlace.After { id: at }, _ => into(folders[t.pick(folders.len())]) }
+        let was = lists_of(b)
+        let want = lists_after(b, ids, place)
+        let parent: Option<BookmarkId> = if b.get(ids[0]) is .Some(m) { .Some(m.parent) } else { .None }
+        assert b.move_to(ids, place) == want.is_some()
+        check_sound(b)
+        let now = lists_of(b)
+        for f in folders { assert now.get_cloned(f.n) == (want ?? was).get_cloned(f.n) }
+        if want.is_none() { refused += 1 } else if b.get(ids[0]) is .Some(m) { if parent == .Some(m.parent) { within += 1 } else { across += 1 } }
+    }
+    assert within > 20 && across > 20 && refused > 5
+}

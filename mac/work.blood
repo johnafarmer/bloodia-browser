@@ -1,0 +1,42 @@
+/// Long work on another thread, one piece at a time: the person's picture, or a part of an import. `app` never asks for two.
+namespace mac
+
+/// One of the two.
+struct Task { picture: Option<store.PictureWork> = .None, import: Option<importer.Work> = .None }
+
+fn start_work(handle: u64, move task: Task) needs { Live } {
+    let work = std.hot.box_new_shared<Task>(move task)
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.work = work }
+    Mac.start_work(Mac.work(), work)
+}
+
+/// On the work's own thread.
+fn work_on(work: u64) needs { importer.Source, importer.SQLite, std.sys.Env, std.sys.Fs } {
+    std.hot.with_box_mut<Task, ()>(work) { mut t =>
+        if move std.mem.take(mut t.picture) is .Some(p) { p.run(); t.picture = .Some(move p) }
+        if move std.mem.take(mut t.import) is .Some(i) { i.run(); t.import = .Some(move i) }
+    }
+}
+
+fn work_done(handle: u64) needs { Live } {
+    let .Some(task) = end_work(handle) else { return }
+    let Task { picture, import } = move task
+    if move picture is .Some(p) { picture_done(handle, move p) }
+    if move import is .Some(i) {
+        let importer.Work { news, .. } = move i
+        tell(handle, .Imported { news: move news })
+    }
+}
+
+/// Waits for the work under way, if there is any, and returns it.
+fn end_work(handle: u64) -> Option<Task> needs { Mac } {
+    let work = std.hot.with_box_mut<App, u64>(handle) { mut a => std.mem.replace(mut a.work, 0) }
+    if work == 0 { return .None }
+    Mac.finish_work()
+    .Some(std.hot.box_into_inner<Task>(work))
+}
+
+fn read_for_import(handle: u64, what: app.ImportWork) needs { Live } {
+    let root = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() }
+    start_work(handle, Task { import: .Some(importer.Work { what: what.clone(), root }) })
+}

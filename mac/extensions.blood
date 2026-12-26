@@ -3,11 +3,10 @@ namespace mac
 
 /// What an answer about extensions is to.
 enum ExtensionAnswer {
-    List { profile: app.ProfileId }
+    List { profile: app.ProfileId, number: u64 }
     Parts { profile: app.ProfileId }
-    Waiting { profile: app.ProfileId }
-    /// The engine reports what a change came to by itself.
-    Change
+    Waiting { profile: app.ProfileId, number: u64 }
+    Change { profile: app.ProfileId, extension: str, change: app.ExtensionChange }
     Buttons { page: app.PageId }
     Press { page: app.PageId, extension: str }
     Panel { page: app.PageId, extension: str }
@@ -15,22 +14,25 @@ enum ExtensionAnswer {
 
 fn ask_about_extensions(handle: u64, op: app.ExtensionOp) needs { Live } {
     match op {
-        .List { profile } => {
+        .List { profile, number } => {
             let name = ready_name(handle, profile)
             call_extensions(handle, "ac_extensions_list", name, "{\"summary\":true}", .Parts { profile })
-            call_extensions(handle, "ac_extensions_load_health", name, "{}", .Waiting { profile })
-            call_extensions(handle, "ac_extensions_list", name, "{}", .List { profile })
+            call_extensions(handle, "ac_extensions_load_health", name, "{}", .Waiting { profile, number })
+            call_extensions(handle, "ac_extensions_list", name, "{}", .List { profile, number })
         }
         .Change { profile, extension, change } => {
             let (service, args) = change.call(extension)
-            call_extensions(handle, service, ready_name(handle, profile), args, .Change)
+            call_extensions(handle, service, ready_name(handle, profile), args, .Change { profile, extension: extension.clone(), change: change.clone() })
         }
         .ReadButtons { page, extensions } => ask_page(handle, page, 0, std.json.encode<Vec<str>>(extensions), .Buttons { page })
         .Press { page, extension } => ask_page(handle, page, 1, extension, .Press { page, extension: extension.clone() })
         .FindPanel { page, extension } => ask_page(handle, page, 2, extension, .Panel { page, extension: extension.clone() })
-        // There is no place to show one yet.
-        .OpenView { view, .. } => tell(handle, .Extension { news: .ViewClosed { view } })
-        .PlaceView { .. } | .FocusView { .. } | .CloseView { .. } => {}
+        .OpenView { view, window, page, address, kind, .. } => Mac.open_view(view.n, window.n, page.n, std.bytes.of_str(address).view_of(), kind == .Panel)
+        .PlaceView { view, frame } => Mac.place_view(view.n, frame.x, frame.y, frame.width, frame.height)
+        .HideView { view } => Mac.hide_view(view.n)
+        .FocusView { view } => Mac.focus_view(view.n)
+        .CloseView { view } => Mac.close_view(view.n)
+        .FindEnginePanel { .. } | .ReportClosing { .. } => {}
         .Report { window, report } => Mac.window_active(window.n, report.focused)
         // The engine asks for a window in its own way here, see `PageArrived`.
         .RefuseWindow { .. } => {}
@@ -49,15 +51,15 @@ priv fn ask_page(handle: u64, page: app.PageId, what: u32, args: str, answer: Ex
 
 fn extensions_answered(what: ExtensionAnswer, reply: str) -> Option<app.Event> {
     match what {
-        .List { profile } => .Some(app.extensions_listed(profile, reply))
+        .List { profile, number } => .Some(app.extensions_listed(profile, number, reply))
         .Parts { profile } => .Some(app.extension_parts(profile, reply))
-        .Waiting { profile } => .Some(app.extensions_waiting(profile, reply))
-        .Change => .None
+        .Waiting { profile, number } => .Some(app.extensions_waiting(profile, number, reply))
+        .Change { profile, extension, change } => if reply.starts_with("{\"error\"") { .Some(.Extension { news: .NotChanged { profile, extension: extension.clone(), change: change.clone() } }) } else { .Some(.Extension { news: .ChangeDone { profile, extension: extension.clone(), change: change.clone() } }) }
         .Buttons { page } => .Some(app.extension_buttons_told(page, reply))
         .Press { page, extension } => .Some(app.extension_pressed(page, extension, reply))
         .Panel { page, extension } => {
-            // No panel for this page is nothing.
-            let address = std.json.decode<str>(reply) catch { std.json.Bad { .. } => return .None }
+            // No panel for this page is nothing, and "" for `app`.
+            let address = std.json.decode<str>(reply) ?? ""
             .Some(.Extension { news: .PanelFound { page, extension: extension.clone(), address } })
         }
     }

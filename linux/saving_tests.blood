@@ -117,3 +117,60 @@ test "a dragged setting is on disk once the slider is let go, and not before" {
         close_app(handle)
     } }
 }
+
+test "a removed page is off the disk at once, also when an older write of it still waits" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia")?
+        defer dir.close_quiet()
+        let root = "${dir.path()}/root"
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"ok\":true}"), "https://open.test/")?
+        let kept = store.restore(root, 1)?.store
+        let writes = std.hot.with_box_mut<App, Vec<store.Write>>(handle) { mut a =>
+            a.browser.model.restore_history(app.DEFAULT_PROFILE, [app.Visited { address: "https://gone.test/", title: "", last: 5, count: 1 }], 9)
+            a.browser.model.profiles[0].history.revision += 1
+            let writes = kept.take_all(a.browser.model)
+            a.store = .Some(move kept)
+            writes
+        }
+        assert writes.len() == 2
+        for w in move writes { Writer.add(Callbacks.write(), std.hot.box_new_shared<store.Write>(move w)) }
+        engine.fake.Fake.clear()
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.browser.forget_pages(a.browser.model.windows[0].id, ["https://gone.test/"]) }
+        flush(handle)
+        assert (engine.fake.Fake.log().to_str() ?? "").contains("ac_history_delete_urls {\"urls\":[\"https://gone.test/\"]}")
+        for e in std.sys.Fs.list(store.state_folder(root))? { assert !std.sys.Fs.read_text("${store.state_folder(root)}/${e.name}")?.contains("gone.test") }
+        assert std.sys.Fs.exists("${store.state_folder(root)}/history-0000000000000000")?
+        close_app(handle)
+    } }
+}
+
+test "nothing counts as gone from files that could not be opened at the start" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"ok\":true}"), "https://open.test/")?
+        // A run without a folder saves nothing on purpose.
+        assert save_without_trace(handle, app.DEFAULT_PROFILE, .Pages)
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.root = .Some("/r") }
+        assert !save_without_trace(handle, app.DEFAULT_PROFILE, .Pages)
+        close_app(handle)
+    } }
+}
+
+test "a note of a clearing that can not be written is told, and nothing is asked of the engine" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia")?
+        defer dir.close_quiet()
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"ok\":true}"), "https://open.test/")?
+        std.hot.with_box_mut<App, ()>(handle) { mut a =>
+            a.root = .Some("${dir.path()}/none")
+            a.browser.model.restore_history(app.DEFAULT_PROFILE, [app.Visited { address: "https://kept.test/", title: "", last: 5, count: 1 }], 9)
+        }
+        engine.fake.Fake.clear()
+        assert std.hot.with_box_mut<App, bool>(handle) { mut a => a.browser.clear(a.browser.model.windows[0].id, .All, [.History, .Cache]) }
+        flush(handle)
+        assert !(engine.fake.Fake.log().to_str() ?? "").contains("ac_browsing_data_clear")
+        assert std.hot.with_box<App, bool>(handle) { a =>
+            a.browser.model.profiles[0].history.pages.len() == 1 && (a.browser.clearing is .Some(c) && !c.parts.any { p => p.state != .Failed })
+        }
+        close_app(handle)
+    } }
+}

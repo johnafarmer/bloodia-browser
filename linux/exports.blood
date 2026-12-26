@@ -78,7 +78,7 @@ fn on_save(handle: u64) {
 
 /// This and the next are the only calls that are not on the engine's UI thread. Each runs on one of its own.
 @c_fn("bloodia_on_work")
-fn on_work(work: u64) { provide { std.sys.SystemFs } { work_on(work) } }
+fn on_work(work: u64) { provide { std.Unsafe } { provide { importer.Source, importer.SQLite, std.sys.SystemEnv, std.sys.SystemFs } { work_on(work) } } }
 
 @c_fn("bloodia_on_write")
 fn on_write(write: u64) -> i32 { provide { std.sys.SystemStdio, std.sys.SystemFs } { write_down(write) } }
@@ -87,6 +87,12 @@ fn on_write(write: u64) -> i32 { provide { std.sys.SystemStdio, std.sys.SystemFs
 @c_fn("bloodia_on_retire")
 fn on_retire(handle: u64) {
     provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { for window in window_ids(handle) { retire(handle, window, true) } } }
+}
+
+/// A popup has had its time to draw.
+@c_fn("bloodia_on_views")
+fn on_views(handle: u64) {
+    provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { put_late_views(handle) } }
 }
 
 /// The first task after start, and each Wayland wake.
@@ -107,7 +113,7 @@ fn on_picked(handle: u64, _fd: i32, _ready: u32) { provide { std.Unsafe } { prov
 
 /// The work is done.
 @c_fn("bloodia_on_worked")
-fn on_worked(handle: u64, _fd: i32, _ready: u32) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { picture_done(handle) } } }
+fn on_worked(handle: u64, _fd: i32, _ready: u32) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { work_done(handle) } } }
 
 /// A turn the app asked for itself.
 @c_fn("bloodia_on_turn")
@@ -136,3 +142,7 @@ fn on_reply(context: u64, json: Option<std.ffi.CStr>) {
     let text = match json { .Some(j) => j.to_str() ?? "", .None => "" }
     provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { answered(move r, text) } }
 }
+
+/// An extension's page is due for another try.
+@c_fn("bloodia_on_extension")
+fn on_extension(handle: u64) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { try_again(handle) } } }

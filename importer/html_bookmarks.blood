@@ -1,0 +1,234 @@
+/// The bookmarks file every browser can write and read, as Netscape first wrote it: HTML in name, with a list for each folder.
+/// Follows Ardia 0.2.53. Goes through the text once, whatever is in it.
+namespace importer
+
+/// A folder deeper than this is not made, and what it holds goes into the last one that is.
+priv const MOST_FOLDERS: u64 = 64
+
+/// The bookmarks of a file the person picked. It may be anywhere, and be reached through links: the choice is theirs.
+pub fn bookmarks_file(path: str) -> ReadBookmarks needs { Source, std.sys.Fs } fails { ReadError } {
+    let real = try { std.sys.Fs.resolve(path)? } catch {
+        std.sys.IoError { kind: .Denied, .. } => fail .Refused
+        std.sys.IoError { .. } => fail .Missing
+    }
+    let slash = (try real.rfind("/")).ok() ?? fail .Missing
+    let folder = if slash == 0 { "/" } else { real[0..slash].clone() }
+    html_bookmarks(read_file(folder, real[slash + 1..real.len()].clone(), MAX_BOOKMARKS_FILE)?)?
+}
+
+/// Where the next bookmark goes.
+@derive(Copy)
+priv struct Spot { bar: bool, depth: u64 }
+
+fn html_bookmarks(bytes: [u8]) -> ReadBookmarks fails { ReadError } {
+    let s = Scanner { text: text_of(bytes), at: 0 }
+    let out = ReadBookmarks { tree: app.SavedBookmarks { bar: [], other: [] } }
+    // The lists that are open, and where the list after a folder's name goes.
+    let open: Vec<Spot> = [Spot { bar: false, depth: 0 }]
+    let next: Option<Spot> = .None
+    // Lists inside more lists than are kept count here until they end.
+    let (extra, taken, lists): (u64, u64, u64) = (0, 0, 0)
+    while s.next_tag() is .Some(tag) {
+        let here = open[open.len() - 1]
+        if tag.is("dl") {
+            lists += 1
+            if !tag.closing {
+                if open.len() > 2 * MOST_FOLDERS { extra += 1 } else { open.push(next ?? here) }
+            } else if extra > 0 { extra -= 1 } else if open.len() > 1 { open.truncate(open.len() - 1) }
+            next = .None
+        } else if tag.closing { continue }
+        else if tag.is("h3") {
+            let title = plain(s.text_until("h3"))
+            // The two that browsers mark are Bloodia's own two places.
+            if tag.toolbar { next = .Some(Spot { bar: true, depth: 0 }); continue }
+            if tag.unfiled { next = .Some(Spot { bar: false, depth: 0 }); continue }
+            next = .Some(here)
+            if here.depth >= MOST_FOLDERS || taken >= MAX_READ_BOOKMARKS { continue }
+            taken += 1
+            out.tree.put(here, title, "", seconds(tag.added))
+            next = .Some(Spot { bar: here.bar, depth: here.depth + 1 })
+        } else if tag.is("a") {
+            let title = plain(s.text_until("a"))
+            let address = plain(tag.address)
+            next = .None
+            // Firefox's own searches are no pages.
+            if address.is_empty() || address.starts_with("place:") { continue }
+            if taken >= MAX_READ_BOOKMARKS { out.left += 1; continue }
+            taken += 1
+            out.tree.put(here, title, address, seconds(tag.added))
+        }
+    }
+    if lists == 0 { fail .Damaged }
+    out
+}
+
+priv fn app.SavedBookmarks.put(mut t: app.SavedBookmarks, spot: Spot, title: str, address: str, added: u64) {
+    let made = app.SavedBookmark { depth: spot.depth, title: title.clone(), address: address.clone(), added }
+    if spot.bar { t.bar.push(move made) } else { t.other.push(move made) }
+}
+
+/// The file counts in seconds, Bloodia in milliseconds.
+priv fn seconds(text: str) -> u64 {
+    let n = std.num.parse_u64(text.trim()) catch { std.Malformed { .. } => return 0, std.Overflow { .. } => return 0 }
+    if n < 9000000000000 { n * 1000 } else { 0 }
+}
+
+/// Very old files are not UTF-8.
+priv fn text_of(bytes: [u8]) -> str {
+    let body = without_mark(bytes)
+    if (try std.text.from_utf8_slice(body)) is .Ok(text) { return text }
+    let out = std.bytes.Bytes.with_capacity(body.len())
+    for b in body { out.push_str(std.text.from_scalar(std.text.windows_1252_char(b))) }
+    out.to_str() ?? ""
+}
+
+/// One tag, with what is read of it. Of an attribute that is there twice the first counts, as in a browser.
+priv struct Tag { name: str, closing: bool, address: str = "", added: str = "", toolbar: bool = false, unfiled: bool = false }
+
+priv fn Tag.is(t: Tag, name: str) -> bool { t.name == name }
+
+/// Whether a title that was never closed ends here.
+priv fn Tag.ends_title(t: Tag) -> bool { if t.closing { t.is("dl") } else { t.is("dt") || t.is("dd") || t.is("dl") || t.is("h3") || t.is("a") } }
+
+priv struct Scanner { text: str, at: u64 }
+
+/// The byte at `at`, or 0 past the end.
+priv fn Scanner.byte(s: Scanner, at: u64) -> u8 { if at < s.text.len() { s.text.byte(at) } else { 0 } }
+
+/// Where `what` is next, or the end of the text.
+priv fn Scanner.find(s: Scanner, what: str, from: u64) -> u64 { s.text.find_from(what, std.num.min(from, s.text.len())) catch { std.NotFound => s.text.len() } }
+
+/// The end of a comment, a declaration or another thing at `at` that is no tag, or `None` when the `<` there is only a sign.
+priv fn Scanner.after_aside(s: Scanner, at: u64) -> Option<u64> {
+    if s.text[at..s.text.len()].starts_with("<!--") { return .Some(std.num.min(s.find("-->", at + 4) + 3, s.text.len())) }
+    let c = s.byte(at + 1)
+    if c == '!' || c == '?' || (c == '/' && !is_letter(s.byte(at + 2))) { return .Some(std.num.min(s.find(">", at) + 1, s.text.len())) }
+    .None
+}
+
+priv fn Scanner.next_tag(mut s: Scanner) -> Option<Tag> {
+    loop {
+        s.at = s.find("<", s.at)
+        if s.at >= s.text.len() { return .None }
+        if s.after_aside(s.at) is .Some(end) { s.at = end; continue }
+        if s.read_tag() is .Some(tag) { return .Some(tag) }
+        s.at += 1
+    }
+}
+
+/// The text up to the end of `name`, without the tags in it.
+priv fn Scanner.text_until(mut s: Scanner, name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    loop {
+        let start = s.at
+        s.at = s.find("<", s.at)
+        out.push_str(s.text[start..s.at])
+        if s.at >= s.text.len() { break }
+        if s.after_aside(s.at) is .Some(end) { s.at = end; continue }
+        let from = s.at
+        let .Some(tag) = s.read_tag() else { out.push_str("<"); s.at += 1; continue }
+        if tag.closing && tag.is(name) { break }
+        if tag.ends_title() { s.at = from; break }
+    }
+    out.to_str() ?? ""
+}
+
+/// Reads the tag at `at` and goes behind it, or stays when there is none.
+priv fn Scanner.read_tag(mut s: Scanner) -> Option<Tag> {
+    let closing = s.byte(s.at + 1) == '/'
+    let from = s.at + if closing { 2 } else { 1 }
+    if !is_letter(s.byte(from)) { return .None }
+    let at = from
+    while is_letter(s.byte(at)) || is_digit(s.byte(at)) { at += 1 }
+    let tag = Tag { name: std.text.lower(s.text[from..at]), closing }
+    let (has_address, has_added, has_bar, has_rest) = (false, false, false, false)
+    while at < s.text.len() && s.byte(at) != '>' {
+        if is_space(s.byte(at)) || s.byte(at) == '/' { at += 1; continue }
+        let key_from = at
+        // An attribute's name may begin with `=`, so that every turn gets on.
+        at += 1
+        while at < s.text.len() && !is_space(s.byte(at)) && s.byte(at) != '=' && s.byte(at) != '>' { at += 1 }
+        let key_to = at
+        let look = at
+        while is_space(s.byte(look)) { look += 1 }
+        let (value_from, value_to) = (at, at)
+        if s.byte(look) == '=' {
+            at = look + 1
+            while is_space(s.byte(at)) { at += 1 }
+            let quote = s.byte(at)
+            if quote == '"' || quote == '\'' {
+                value_from = at + 1
+                value_to = s.find(if quote == '"' { "\"" } else { "'" }, value_from)
+                at = std.num.min(value_to + 1, s.text.len())
+            } else {
+                value_from = at
+                while at < s.text.len() && !is_space(s.byte(at)) && s.byte(at) != '>' { at += 1 }
+                value_to = at
+            }
+        }
+        // The longest name that counts has 24 letters.
+        if key_to - key_from > 24 { continue }
+        let value = s.text[value_from..value_to]
+        match std.text.lower(s.text[key_from..key_to]) {
+            "href" if !has_address => { has_address = true; tag.address = value.clone() }
+            "add_date" if !has_added => { has_added = true; tag.added = value.clone() }
+            "personal_toolbar_folder" if !has_bar => { has_bar = true; tag.toolbar = tag.toolbar || std.text.lower(value) == "true" }
+            "unfiled_bookmarks_folder" if !has_rest => { has_rest = true; tag.unfiled = std.text.lower(value) == "true" }
+            // Safari's mark for its bar.
+            "id" => { tag.toolbar = tag.toolbar || value == "com.apple.FavoritesBar" }
+            _ => {}
+        }
+    }
+    s.at = std.num.min(at + 1, s.text.len())
+    .Some(tag)
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// The text with `&amp;` and the like as the signs they stand for, once.
+priv fn plain(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < text.len() {
+        let amp = text.find_from("&", at) catch { std.NotFound => text.len() }
+        out.push_str(text[at..amp])
+        if amp == text.len() { break }
+        // The longest that counts has 10 signs between the two.
+        let end = amp + 1
+        while end < text.len() && end - amp <= 10 && text.byte(end) != ';' { end += 1 }
+        let sign = if end < text.len() && text.byte(end) == ';' { sign_of(text[amp + 1..end]) } else { Option<u32>.None }
+        if sign is .Some(c) {
+            out.push_str(std.text.from_scalar(c))
+            at = end + 1
+        } else {
+            out.push_str("&")
+            at = amp + 1
+        }
+    }
+    (out.to_str() ?? "").trim()
+}
+
+priv fn sign_of(name: str) -> Option<u32> {
+    match name {
+        "amp" => return .Some('&')
+        "lt" => return .Some('<')
+        "gt" => return .Some('>')
+        "quot" => return .Some('"')
+        "apos" => return .Some('\'')
+        "nbsp" => return .Some(0xa0)
+        _ => {}
+    }
+    if name.len() < 2 || name.byte(0) != '#' { return .None }
+    let hex = name.byte(1) == 'x' || name.byte(1) == 'X'
+    let from: u64 = if hex { 2 } else { 1 }
+    if from == name.len() { return .None }
+    let n: u64 = 0
+    for i in from..name.len() {
+        let c = name.byte(i)
+        let digit: u8 = if is_digit(c) { c - '0' } else if hex && c >= 'a' && c <= 'f' { c - 'a' + 10 } else if hex && c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        n = n * if hex { 16 } else { 10 } + digit.to_u64()
+    }
+    if n == 0 || n >= 0x110000 || (n >= 0xd800 && n < 0xe000) { .None } else { .Some(n.to_u32()) }
+}

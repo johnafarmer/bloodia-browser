@@ -1,0 +1,70 @@
+namespace importer
+
+/// The settings of a browser with these extensions, each as its letter and what is said of it.
+fn settings_of(all: Vec<(str, str)>) -> str {
+    let each = [json("'${letter.repeat(32)}':{$says}") for (letter, says) in all]
+    json("{'extensions':{'settings':{${std.text.join(each, ",")}}}}")
+}
+
+fn ways(read: ReadExtensions) -> Vec<str> { ["${e.id[0..1]} ${e.name} ${"${e.way}".replace("ExtensionWay.", "")}" for e in read.all] }
+
+test "each extension comes with its name and the way it could be added, and the browser's own do not" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        let store = "'location':1,'from_webstore':true"
+        put("$h/Preferences", settings_of([
+            ("a", "$store,'path':'a/1_0'"), ("b", "$store,'path':'b/2_0'"), ("c", "'location':4,'path':'/somewhere/else','manifest':{'name':'In a folder','manifest_version':3}")
+            ("d", "'location':5,'manifest':{'name':'PDF'}"), ("e", "$store,'manifest':{'name':'Theme','theme':{}}"), ("f", "$store,'manifest':{'name':'Old','manifest_version':2}")
+            ("g", "$store,'disable_reasons':[1,8388608],'manifest':{'name':'Stopped','manifest_version':3}"), ("h", "$store,'disable_reasons':8388609,'manifest':{'name':'Stopped too'}")
+            ("i", "$store,'path':'../../private'"), ("j", "'location':7,'from_webstore':true,'manifest':{'name':'By the owner'}"), ("z", "'location':1"), ("k", "'path':7")
+        ]))?
+        put("$h/Secure Preferences", settings_of([("k", "$store,'manifest':{'name':'  Said\\nin the other '}")]))?
+        put("$h/Extensions/a/1_0/manifest.json", json("{'name':'Plain','manifest_version':3}"))?
+        put("$h/Extensions/b/2_0/manifest.json", json("{'name':'__MSG_AppName__','default_locale':'en','manifest_version':3}"))?
+        put("$h/Extensions/b/2_0/_locales/en/messages.json", json("{'other':{'message':'no'},'appname':{'message':'From its words'}}"))?
+        put("$h/private/manifest.json", json("{'name':'Private'}"))?
+        let read = chromium_extensions(h)?
+        assert !read.part && ways(read) == [
+            "a Plain Store", "b From its words Store", "c In a folder Elsewhere", "f Old TooOld", "g Stopped TooOld", "h Stopped too TooOld"
+            "i ${"i".repeat(32)} Store", "j By the owner Elsewhere", "k Saidin the other Store"
+        ]
+    } }
+}
+
+test "all the files of extensions together have a limit, and those past it go by their id" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        // Every one has the same large file, a little under what one may have.
+        let size: u64 = 4000000
+        put("$h/Extensions/x/manifest.json", json("{'name':'Large','manifest_version':3,'about':'${"x".repeat(size)}'}"))?
+        let ids = ["${"a".repeat(30)}${"abcdefghijklmnop"[i / 16..i / 16 + 1]}${"abcdefghijklmnop"[i % 16..i % 16 + 1]}" for i in 0..20]
+        let each = [json("'$id':{'location':1,'from_webstore':true,'path':'x'}") for id in ids]
+        put("$h/Preferences", json("{'extensions':{'settings':{${std.text.join(each, ",")}}}}"))?
+        let all = chromium_extensions(h)?.all
+        let named = [e.id.clone() for e in all if e.name == "Large"].len()
+        assert all.len() == 20 && named == MAX_MANIFESTS / size && all[19].name == all[19].id
+    } }
+}
+
+test "a damaged file spoils only what it says itself" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        assert (try chromium_extensions(h)).err() == .Some(.Missing)
+        put("$h/Preferences", "{")?
+        assert (try chromium_extensions(h)).err() == .Some(.Damaged)
+        put("$h/Secure Preferences", settings_of([("a", "'location':1,'from_webstore':true,'path':'a/1_0'")]))?
+        put("$h/Extensions/a/1_0/manifest.json", "[")?
+        let read = chromium_extensions(h)?
+        assert read.part && read.all.len() == 1 && read.all[0].name == "a".repeat(32)
+        // A browser without any has nothing to list, and that is no fault.
+        put("$h/Preferences", "{}")?
+        put("$h/Secure Preferences", json("{'extensions':{}}"))?
+        assert chromium_extensions(h)?.all.is_empty()
+    } }
+}

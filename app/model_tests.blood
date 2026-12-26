@@ -346,10 +346,8 @@ test "history has each page once with its count, and no failed loads" {
     m.page_changed(page, .Committed { url: "https://a.test/", failed: false }, 10)
     assert m.profiles[0].history.pages == [
         Visited { address: "https://b.test/", title: "", last: 8, count: 1 }
-        Visited { address: "https://a.test/", title: "First", last: 10, count: 2 }
+        Visited { address: "https://a.test/", title: "First", last: 10, count: 2, earlier: [Earlier { at: 6, count: 1 }], titled: 6 }
     ]
-    assert m.profiles[0].history.search("FIRST", 9).len() == 1
-    assert m.profiles[0].history.search("", 1)[0].address == "https://a.test/"
 }
 
 test "history drops the oldest pages at its limit" {

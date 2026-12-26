@@ -12,6 +12,7 @@ pub fn Browser.view(b: Browser, window: WindowId) -> skin.WindowView {
     v.frame = b.frame_of(s)
     v.filled = b.screens[s].is_filled()
     v.focused = c.active
+    v.by_pointer = c.by_pointer
     v.side_shown = c.side_shown
     v.peek = c.peek
     v.notice = c.notice.clone()
@@ -23,11 +24,14 @@ pub fn Browser.view(b: Browser, window: WindowId) -> skin.WindowView {
     v.downloads = b.downloads_view(b.screens[s])
     v.popup = b.popup_view(s)
     v.controls = b.controls_view(s)
+    v.extensions = b.extensions_view(s)
+    v.question = b.question_view(s)
     v.offer = b.offer_view(s)
     let .Some(id) = b.model.selected(window) else { return v }
     let .Some(t) = b.model.tab(id) else { return v }
     if b.pair_view(window, b.screens[s]) is .Some(pair) {
         v.body = .Pair(pair)
+        v.panel = b.panel_view(s)
         v.strip = b.strip_view(s)
         v.find = b.find_view(window)
         v.title = if b.model.tab(b.shown_tab(window) ?? id) is .Some(on) { on.label() } else { t.label() }
@@ -40,6 +44,7 @@ pub fn Browser.view(b: Browser, window: WindowId) -> skin.WindowView {
     }
     if b.screens[s].shown.is_some() {
         v.body = .Page
+        v.panel = b.panel_view(s)
         v.find = b.find_view(window)
         v.strip = b.strip_view(s)
         if b.shown_tab(window) is .Some(on) { if b.model.tab(on) is .Some(x) { v.title = x.label() } }
@@ -59,6 +64,7 @@ fn Browser.sidebar(b: Browser, window: WindowId) -> skin.SidebarView {
     let c: view Chrome = b.screens[s].chrome
     if b.model.profile(list.profile) is .Some(p) { side.profile = p.name.clone() }
     side.downloads = .Some(b.downloads_button(b.screens[s]))
+    side.extensions = b.extensions_bar(s)
     side.scroll = c.scroll
     if b.shown_tab(window) is .Some(on) { if b.model.tab(on) is .Some(t) {
         side.header = skin.HeaderView { back: t.can_go_back, forward: t.can_go_forward, loading: t.loading }
@@ -156,6 +162,7 @@ priv fn Tab.label(t: Tab) -> str {
 /// Whether the keyboard is in a text field of Bloodia's own.
 fn Browser.edits_text(b: Browser, s: u64) -> bool {
     if b.screens[s].chrome.logins is .Some(l) && !l.field.value.is_empty() { return true }
+    if b.screens[s].chrome.extension_page.is_some() && !b.screens[s].chrome.extension_settings.edit.field.value.is_empty() { return true }
     match b.hold(s) {
         .Bar { .. } | .Home { .. } | .Find => true
         .Settings { .. } => b.screens[s].chrome.search.typing

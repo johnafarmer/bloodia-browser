@@ -1,0 +1,87 @@
+/// The words in which the app and a platform speak of an import. A platform reads what it is asked for and judges nothing.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum ImportKind { Bookmarks, History, Tabs }
+
+@derive(Copy, Eq, Show)
+pub enum OtherFamily {
+    Chromium
+    Arc
+    Firefox
+    Safari
+    /// No browser, but a bookmarks file that one wrote.
+    File
+}
+
+/// Another browser on this computer.
+@derive(Eq, Show)
+pub struct OtherBrowser {
+    /// The same for good.
+    pub id: str
+    pub name: str
+    pub family: OtherFamily
+    /// The one in use first, where that is known.
+    pub profiles: Vec<OtherProfile>
+    /// The system keeps its folder closed.
+    pub refused: bool = false
+}
+
+@derive(Eq, Show)
+pub struct OtherProfile {
+    pub folder: str
+    /// As the person named it there. Text to show, never to trust.
+    pub name: str
+    /// What it has files for that Bloodia can read.
+    pub kinds: Vec<ImportKind>
+    pub has_extensions: bool = false
+}
+
+/// Where things come from: a profile, or a file.
+@derive(Eq, Show)
+pub struct ImportSource {
+    /// The name the person knows it by. What is brought goes in as "From" this.
+    pub name: str
+    pub family: OtherFamily
+    /// The profile's folder as `OtherProfile` has it, or the path of the file.
+    pub path: str
+}
+
+/// One piece of work for the platform's other thread.
+@derive(Eq, Show)
+pub enum ImportWork {
+    /// Look which browsers there are. Answer with `Found`.
+    Find
+    /// Read all there is of one kind and take nothing. Answer with that kind.
+    Read { from: ImportSource, kind: ImportKind }
+    /// List its extensions. Answer with `Extensions`.
+    Extensions { from: ImportSource }
+}
+
+/// What came of it. `skipped` is what was there and could not be read, or was too much.
+pub enum ImportNews {
+    Found { browsers: Vec<OtherBrowser> }
+    /// `part` when one of several files could not be read.
+    Bookmarks { tree: SavedBookmarks, skipped: u64, part: bool }
+    /// The newest pages, and how many there are in all.
+    History { pages: Vec<OtherPage>, total: u64 }
+    Tabs { tabs: Vec<OtherTab>, skipped: u64 }
+    Extensions { all: Vec<OtherExtension> }
+    Failed { why: ImportTrouble }
+}
+
+/// Why something could not be read. It never says what was in the file.
+@derive(Copy, Eq, Show)
+pub enum ImportTrouble {
+    /// It is not there any more.
+    Missing
+    /// The system does not let Bloodia read it.
+    Refused
+    Damaged
+    /// The other browser holds it, or writes in it all the time.
+    InUse
+    /// Bloodia could not make its own copy to read from.
+    NoCopy
+    /// Bloodia could not write in its own folder, so nothing was brought in.
+    Unwritable
+}

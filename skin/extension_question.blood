@@ -1,0 +1,223 @@
+/// The question whether an extension may be added or may do more: a framed panel that hangs from the puzzle button, where no
+/// page can paint. What it says is shown whole or not at all, and an answer names the question that was drawn.
+namespace skin
+
+@derive(Eq)
+pub struct QuestionView {
+    /// Counts the questions put to the person.
+    pub n: u64
+    /// The engine's name for it, which an answer carries.
+    pub request: str
+    pub stage: QuestionStage = .Asks { ready: true }
+    /// The title: the extension's name between words of ours. A long name is cut, our words are not.
+    pub before: str = ""
+    pub name: str
+    pub after: str = ""
+    pub icon: ui.ImageId = ui.ImageId.none()
+    pub from_store: bool = false
+    /// A line or two of ours before what it asks for.
+    pub say: str = ""
+    /// That it asks for every website, and what that means.
+    pub wide: Option<(str, str)> = .None
+    /// "It may", before `rows`.
+    pub lead: str = ""
+    pub rows: Vec<AskedRow> = []
+    pub note: str = ""
+    pub no: str = "Cancel"
+    pub yes: str = "Add"
+    /// Offers to remove the extension.
+    pub removes: bool = false
+    /// From 0 to `question_scroll_room`.
+    pub scroll: f32 = 0.0
+}
+
+/// One thing it asks for. `sign` is one of `skin.icons`.
+@derive(Eq, Show)
+pub struct AskedRow { pub sign: str, pub words: str }
+
+@derive(Copy, Eq, Show)
+pub enum QuestionStage {
+    /// Whether an answer counts yet. It looks the same before.
+    Asks { ready: bool }
+    /// The person said yes, and the extension is not there yet.
+    Adding
+    /// It did not come.
+    Failed
+}
+
+const QUESTION_W: f32 = 420.0
+/// The panel without its middle: the head with the trim, and the buttons.
+priv const TOP: f32 = 99.0
+priv const BOTTOM: f32 = 71.0
+priv const IN: f32 = 21.0
+priv const TEXT: f32 = 15.5
+/// With more things than this the middle scrolls, and the next one is cut to say so.
+priv const MOST_ROWS: u64 = 6
+/// Less of the middle than this is not worth to be read.
+priv const LEAST: f32 = 66.0
+priv const LEAST_W: f32 = 372.0
+/// Words fade past their last letter. That has to end before the frame's inner line.
+priv const EDGE: f32 = 5.0
+
+/// What stands in the middle, from its top.
+priv enum Piece {
+    Line { y: f32, x: f32, size: f32, text: str, tone: Tone }
+    Sign { y: f32, x: f32, path: str, warns: bool }
+    Box { y: f32, h: f32 }
+}
+
+@derive(Copy, Eq)
+priv enum Tone { Bright, Text, Second }
+
+/// `shown` is how much of its height `h` a window with room shows.
+priv struct Middle { pieces: Vec<Piece>, h: f32, shown: f32 }
+
+priv fn Middle.lines(mut m: Middle, text: str, x: f32, size: f32, line: f32, room: f32, tone: Tone) {
+    for t in text_lines(one_line(text), size, room) {
+        m.pieces.push(.Line { y: m.h, x, size, text: t.clone(), tone })
+        m.h += line
+    }
+}
+
+/// `w` is the panel's width.
+priv fn QuestionView.middle(q: QuestionView, w: f32) -> Middle {
+    let m = Middle { pieces: [], h: 0.0, shown: 0.0 }
+    let room = w - IN * 2.0
+    if !q.say.is_empty() { m.lines(q.say, 0.0, 16.0, 22.0, room, .Text) }
+    if q.wide is .Some(wide) {
+        if m.h > 0.0 { m.h += 14.0 }
+        let top = m.h
+        m.h += 13.0
+        m.pieces.push(.Sign { y: m.h + 2.0, x: 15.0, path: icons.WARNING, warns: true })
+        m.lines(wide.0, 42.0, 16.0, 21.0, room - 57.0, .Bright)
+        m.lines(wide.1, 42.0, 14.0, 19.0, room - 57.0, .Text)
+        m.h += 13.0
+        m.pieces.push(.Box { y: top, h: m.h - top })
+    }
+    if !q.lead.is_empty() {
+        if m.h > 0.0 { m.h += 14.0 }
+        m.lines(q.lead, 0.0, 14.0, 19.0, room, .Second)
+    }
+    for i in 0..q.rows.len() {
+        m.h += 9.0
+        // Half of the first line that has no room.
+        if i == MOST_ROWS { m.shown = m.h + 11.0 }
+        m.pieces.push(.Sign { y: m.h + 2.5, x: 0.0, path: q.rows[i].sign.clone(), warns: false })
+        m.lines(q.rows[i].words, 27.0, TEXT, 21.0, room - 27.0, .Text)
+    }
+    if !q.note.is_empty() {
+        if m.h > 0.0 { m.h += 14.0 }
+        m.lines(q.note, 0.0, 14.0, 19.0, room, .Second)
+    }
+    if q.rows.len() <= MOST_ROWS { m.shown = m.h }
+    m
+}
+
+/// The panel's box in a window `w` by `h`.
+pub fn question_box(frame: Frame, w: f32, h: f32, side: f32, q: QuestionView) -> ui.Rect {
+    let wide = std.num.min(QUESTION_W, w - SIDE - HUNG_AIR)
+    hung_box(w, h, parts(frame, side, 0).profile + 40.0, QUESTION_W, TOP + q.middle(wide).shown + BOTTOM)
+}
+
+/// Whether the window has room to ask it: for the buttons, and for enough of what it asks for.
+pub fn question_fits(frame: Frame, w: f32, h: f32, side: f32, q: QuestionView) -> bool {
+    let at = question_box(frame, w, h, side, q)
+    at.w >= LEAST_W && at.h - TOP - BOTTOM >= std.num.min(LEAST, q.middle(at.w).shown)
+}
+
+/// How far what it asks for can scroll: 0 while all of it is in sight.
+pub fn question_scroll_room(frame: Frame, w: f32, h: f32, side: f32, q: QuestionView) -> f32 {
+    let at = question_box(frame, w, h, side, q)
+    std.num.max(q.middle(at.w).h - (at.h - TOP - BOTTOM), 0.0)
+}
+
+priv fn QuestionView.key(q: QuestionView) -> str { if q.stage is .Asks { ready: false } { "asks-${q.n}-waits" } else { "asks-${q.n}" } }
+
+/// The button that says no, or closes, for the app to give the keyboard to.
+pub fn question_no(q: QuestionView) -> ui.Id {
+    ui.key("window").child("question").child("in").child("panel").child("in").child(q.key()).child("in").child("no").child("in").child("hit")
+}
+
+fn question(mut v: ui.View<Act>, win: WindowView, q: QuestionView, look: Look) {
+    let at = question_box(win.frame, look.w, look.h, win.side, q)
+    let on = Look { p: Palette { chrome: look.p.overlay, hover: look.p.pressed, ..look.p }, ..look }
+    hung(mut v, "question", win, at, .CloseExtensionQuestion, look) { mut v =>
+        // No two questions share a button, nor does one before and after its wait: what is pressed on one is let go on none.
+        place(mut v, q.key(), ui.Rect.new(0.0, 0.0, at.w, at.h), ui.StyleId.none()) { mut v =>
+            head(mut v, q, at.w, on)
+            let view = ui.Rect.new(1.0, TOP, at.w - 2.0, at.h - TOP - BOTTOM)
+            place(mut v, "middle", view, v.style(ui.Style { clip_children: true })) { mut v => middle_box(mut v, q, view, at.w, on) }
+            buttons(mut v, q, at, on)
+        }
+    }
+}
+
+priv fn head(mut v: ui.View<Act>, q: QuestionView, w: f32, look: Look) {
+    let p = look.p
+    let spot = ui.Rect.new(IN, 23.0, 36.0, 36.0)
+    if q.icon.is_none() {
+        place(mut v, "no-icon", spot, v.style(ui.Style { bg: .Some(p.pressed), radius: 3.0 })) { mut v => icon(mut v, "icon", icons.PUZZLE, ui.Rect.new(8.0, 8.0, 20.0, 20.0), p.icon) }
+    } else { extension_icon(mut v, q.icon, spot, true, look) }
+    let title = cut_name(q.before, q.name, q.after, 21.0, w - IN * 2.0 - 50.0)
+    let ink = Ink { size: 21.0, color: p.bright, under: p.overlay, under_end: p.overlay }
+    words(mut v, "title", title, ui.Rect.new(71.0, if q.from_store { 19.0 } else { 28.0 }, w - 71.0 - EDGE, 25.0), ink)
+    if q.from_store { words(mut v, "from", "From the Chrome Web Store", ui.Rect.new(71.0, 44.0, w - 71.0 - IN, 19.0), Ink { size: 14.0, color: p.second, ..ink }) }
+    trim(mut v, ui.Rect.new(IN, 78.0, w - IN * 2.0, TRIM_H), p.overlay, look)
+}
+
+priv fn middle_box(mut v: ui.View<Act>, q: QuestionView, view: ui.Rect, w: f32, look: Look) {
+    v.stack("all", fixed(view.w, view.h, ui.StyleId.none())) { mut v => middle_pieces(mut v, q, view, w, look) }
+    v.on_input() { move e => if e.kind is .Wheel { dy, .. } && dy != 0.0 { .Send(.ScrollExtensionQuestion { by: dy }) } else { .Pass } }
+}
+
+priv fn middle_pieces(mut v: ui.View<Act>, q: QuestionView, view: ui.Rect, w: f32, look: Look) {
+    let p = look.p
+    let m = q.middle(w)
+    let most = std.num.max(m.h - view.h, 0.0)
+    let up = std.num.clamp(q.scroll, 0.0, most)
+    let left = IN - 1.0
+    // The box lies under its words.
+    for i in 0..m.pieces.len() {
+        if m.pieces[i] is .Box { y, h } {
+            let style = v.style(ui.Style { bg: .Some(p.pressed), border_w: 1.0, border: .Some(p.frame) })
+            place(mut v, "box", ui.Rect.new(left, y - up, w - IN * 2.0, h), style) { mut _v => }
+        }
+    }
+    let boxed = q.wide.is_some()
+    for i in 0..m.pieces.len() {
+        match m.pieces[i] {
+            .Line { y, x, size, text, tone } => {
+                if y - up > view.h || y - up < -25.0 { continue }
+                let under = if boxed && x == 42.0 { p.pressed } else { p.overlay }
+                let color = match tone { .Bright => p.bright, .Text => p.text, .Second => p.second }
+                words(mut v, "line-$i", text, ui.Rect.new(left + x, y - up, std.num.min(text_width(text, size) + 24.0, view.w - EDGE - left - x), if size == 14.0 { 19.0 } else { 21.0 }), Ink { size, color, under, under_end: under })
+            }
+            .Sign { y, x, path, warns } => icon(mut v, "sign-$i", path, ui.Rect.new(left + x, y - up, 16.0, 16.0), if warns { p.amber } else { p.icon })
+            .Box { .. } => {}
+        }
+    }
+    if most <= 0.0 { return }
+    let bar = std.num.max(view.h * view.h / m.h, 24.0)
+    place(mut v, "bar", ui.Rect.new(view.w - 10.0, (view.h - bar) * up / most, 3.0, bar), v.style(ui.Style { bg: .Some(p.edge), radius: 1.5 })) { mut _v => }
+}
+
+priv fn buttons(mut v: ui.View<Act>, q: QuestionView, at: ui.Rect, look: Look) {
+    let p = look.p
+    let y = at.h - 51.0
+    if q.stage == .Adding {
+        let ink = Ink { size: 16.0, color: p.text, under: p.overlay, under_end: p.overlay }
+        words(mut v, "adding", cut_name("Adding ", q.name, "", 16.0, at.w - IN * 2.0), ui.Rect.new(IN, y, at.w - IN - EDGE, 32.0), ink)
+        return
+    }
+    let no_w = 30.0 + v.measure_text(q.no, ui.Font.sized(14.5, FACE)).ceil()
+    let right = at.w - IN
+    if q.stage == .Failed { return text_button(mut v, "no", q.no, ui.Rect.new(right - no_w, y, no_w, 32.0), false, .CloseExtensionQuestion, look) }
+    let yes_w = 30.0 + v.measure_text(q.yes, ui.Font.sized(14.5, FACE)).ceil()
+    // Both look the same. The keyboard starts on "no", which also comes first.
+    text_button(mut v, "no", q.no, ui.Rect.new(right - yes_w - 10.0 - no_w, y, no_w, 32.0), false, .AnswerExtension { request: q.request.clone(), yes: false }, look)
+    text_button(mut v, "yes", q.yes, ui.Rect.new(right - yes_w, y, yes_w, 32.0), false, .AnswerExtension { request: q.request.clone(), yes: true }, look)
+    if q.removes {
+        let wide = 17.0 + v.measure_text("Remove", ui.Font.sized(14.5, FACE)).ceil()
+        let _ = word_button(mut v, "remove", "Remove", IN - 8.0 + wide, y, 32.0, 8.0, false, look, .RemoveAskedExtension { request: q.request.clone() })
+    }
+}

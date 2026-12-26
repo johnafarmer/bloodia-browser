@@ -32,6 +32,7 @@ enum {
     NoticePower = 29,      // flags: 1 while the Mac is in low power mode
     NoticeFilePicked = 30, // flags: 1 with a file, text: its path, value: 1 when a folder was asked for
     NoticeWorked = 31,     // value: the box of work that is done
+    NoticeExtended = 45,   // value: the profile's number
     NoticeDownloads = 25,  // text: the engine's words about downloads, as `{"topic", "payload"}`
     NoticeFileMissing = 26, // value: the download whose file is not there
     NoticeClosingAsked = 27, // value: the number of the question, for `bloodia_answer_closing`
@@ -49,6 +50,11 @@ enum {
                                // JSON, each on a line of its own
     NoticeExtensionKey = 42,   // window, text: the profile's folder and, on a line of its own, the extension
     NoticeExtensionPopup = 43, // page, text: the extension that wants its popup open
+    NoticeViewSized = 46,      // value: the view, flags: how wide it wants to be times 65536, and how high. Of a side panel it comes
+                               // once, when its page is there
+    NoticeViewPressed = 47,    // value: the view
+    NoticeViewClosed = 48,     // value: the view, which closed itself, flags: 1 when it did not open
+    NoticePanelAsked = 49,     // page, flags: 1 to open and 0 to close, text: the extension whose side panel it is
     NoticeServed = 33,     // value: the caller's number, text: the service's reply, empty when it could not be asked
 };
 
@@ -117,6 +123,8 @@ void drain(void);
 // Takes the held pages away, unless a new one still waits for its frame.
 - (void)letGo;
 - (void)letGoNow;
+// Whether something of ours lies over the pages here.
+- (bool)covers:(NSPoint)point;
 // The page that takes this point, if none of ours covers it.
 - (BloodiaPage *)pageAt:(NSPoint)point;
 - (bool)headerHas:(NSPoint)point;
@@ -143,11 +151,24 @@ void forgetWindows(void);
 // It lies under the held pages until the engine has drawn it.
 @property(nonatomic) bool waiting;
 - (void)checkDrawn;
+// Makes it the engine's active page.
+- (void)comeForward;
+// Before the page gets larger.
+- (void)layGround;
 // Takes the page off the screen.
 - (void)leave;
 @end
 
 BloodiaPage *pageNumbered(uint64_t ident);
+// The window's color, which lies behind every page until its first frame. The two after it give it to those that are open.
+NSColor *pageGround(void);
+void colorPages(void);
+void colorViews(void);
+// The layer of the view that draws the page.
+CALayer *pageLayer(ArdiaCoreTab *tab);
+// Before a page gets larger: what it has not drawn yet has the window's color, unless the page chose one. `laid` is what the
+// last call for this page returned.
+id layGround(ArdiaCoreTab *tab, id laid);
 
 // An offer of the engine to keep a password. `check` tells Blood when it no longer stands.
 void tellPasswordOffer(ArdiaCoreTab *tab, NSDictionary *prompt);
@@ -175,6 +196,18 @@ ArdiaCoreWindow *takeAsked(ArdiaCoreTab *tab);
 ArdiaCoreTab *leaveAsked(ArdiaCoreWindow *owner, ArdiaCoreTab *tab);
 void forgetAsked(void);
 
+// Takes the extensions' pages over this window away.
+void closeViews(BloodiaWindow *window);
+// Whether this press is in one of them, which Blood then hears.
+bool pressesView(BloodiaWindow *window, NSEvent *event);
+// The view of the side panel that takes this point, as Blood counts, if nothing of ours covers it.
+NSView *panelAt(BloodiaWindow *window, NSPoint point);
+// Something else gets the keyboard: a page, a field of ours or another view. No view may take it back for itself.
+void leaveViews(void);
+// The window gets another size.
+void groundViews(BloodiaWindow *window);
+void forgetViews(void);
+
 // Has the page's view name the engine's window when it is next asked for its window, in this turn.
 void nameOwner(NSView *view, NSWindow *owner);
 
@@ -196,6 +229,7 @@ bool isQuitting(void);
 // Calls back with nil when the profile cannot be used.
 void withProfile(NSString *name, void (^then)(ArdiaCoreProfile *profile));
 void forgetProfiles(void);
+void forgetExtensions(void);
 
 // Asks Blood whether a key is one of its own. Past `KeyAsked` it is also acted on in the next turn.
 bool takesKey(BloodiaWindow *window, uint32_t character, uint32_t mods, uint32_t stage);

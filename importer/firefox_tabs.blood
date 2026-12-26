@@ -1,0 +1,136 @@
+namespace importer
+
+/// Prefer the newest complete snapshot. A partial write can leave a valid backup.
+pub fn firefox_tabs(profile: str) -> OpenTabs needs { Source } fails { ReadError } {
+    let root = canonical(profile)?
+    let error = ReadError.Missing
+    for name in session_files(root, true)? {
+        let source = try read_resolved(root, name, 32 * 1024 * 1024)
+        let .Ok(bytes) = source else { error = source.err() ?? .Damaged; continue }
+        let result = try firefox_session(bytes)
+        if result is .Ok(tabs) { return move tabs }
+        error = .Damaged
+    }
+    fail error
+}
+
+fn firefox_session(data: [u8]) -> OpenTabs fails { ReadError } {
+    let bytes = decompress(data)?
+    windows(bytes) catch { std.json.Bad { .. } => fail .Damaged, _ => ? }
+}
+
+priv fn length(data: [u8], mut at: u64, base: u64) -> u64 fails { ReadError } {
+    let n = base
+    if n == 15 {
+        loop {
+            if at >= data.len() { fail .Damaged }
+            let more = data[at]
+            at += 1
+            n += more.to_u64()
+            if more != 255 { break }
+        }
+    }
+    n
+}
+
+// A Mozilla header, an uncompressed size and a single LZ4 block. Matches can
+// overlap their own output, so the distance is measured anew for each byte.
+fn decompress(data: [u8]) -> Vec<u8> fails { ReadError } {
+    if data.len() <= 12 || data[0..8] != std.bytes.of_str("mozLz40\0").view_of() { fail .Damaged }
+    let size = dword(data, 8)
+    if size == 0 || size > 32 * 1024 * 1024 { fail .Damaged }
+    let out = std.bytes.Bytes.with_capacity(size)
+    let at: u64 = 12
+    while at < data.len() {
+        let token = data[at].to_u64()
+        at += 1
+        let n = length(data, mut at, token / 16)?
+        if at + n > data.len() || out.len() + n > size { fail .Damaged }
+        out.push_bytes(data[at..at + n])
+        at += n
+        if at == data.len() { break }
+        if at + 2 > data.len() { fail .Damaged }
+        let distance = word(data, at)
+        at += 2
+        let count = length(data, mut at, token % 16)? + 4
+        if distance == 0 || distance > out.len() || out.len() + count > size { fail .Damaged }
+        for _ in 0..count {
+            let b = out.byte(out.len() - distance)
+            out.push_byte(b)
+        }
+    }
+    if out.len() != size { fail .Damaged }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// Scan all flags, even repeated keys, before taking a tab from this window.
+priv fn is_private(window: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let fields = window
+    while fields.next_field()? is .Some(field) {
+        if field.key_eq("isPrivate") || field.key_eq("private") || field.key_eq("isPrivateBrowsing") {
+            if field.value.as_bool()? { return true }
+        }
+        if field.key_eq("privateBrowsingId") && field.value.as_u64()? > 0 { return true }
+    }
+    false
+}
+
+priv fn current(tab: std.json.Cursor, window: u64) -> Option<OpenTab> fails { std.json.Bad, ReadError } {
+    if tab.bool_or("hidden", false)? || is_private(tab)? { return .None }
+    let entries = tab.field("entries")?
+    let selected = tab.opt_i64("index")?
+    let i: u64 = 0
+    let at = entries
+    while at.next_elem()?.is_some() {
+        i += 1
+        if i > 10000 { fail .Damaged }
+    }
+    if i == 0 { fail .Damaged }
+    // A restore can keep fewer entries than the saved one-based index.
+    let index = std.num.clamp(selected ?? i.to_i64(), 1, i.to_i64()).to_u64()
+    let entry = entries.index(index - 1)?
+    let address = entry.opt_str("url")? ?? ""
+    let title = entry.opt_str("title")? ?? ""
+    let group = tab.opt_str("groupId")? ?? ""
+    if address.is_empty() || address.contains("\0") || title.contains("\0") { fail .Damaged }
+    if address.len() > 65536 || title.len() > 65536 || group.len() > 256 { fail .Damaged }
+    .Some(OpenTab { window, address: move address, title: move title, pinned: tab.bool_or("pinned", false)?, group: move group })
+}
+
+priv fn windows(data: [u8]) -> OpenTabs fails { std.json.Bad, ReadError } {
+    let top = std.json.Cursor.new(data)
+    let check = top
+    check.skip_value()?
+    if !check.at_end() { fail .Damaged }
+    let list = top.field("windows")?
+    let out = OpenTabs {}
+    let number: u64 = 0
+    let seen: u64 = 0
+    let count: u64 = 0
+    while list.next_elem()? is .Some(window) {
+        seen += 1
+        if seen > 1024 { fail .Damaged }
+        if is_private(window)? { continue }
+        let tabs = window.field("tabs")?
+        while tabs.next_elem()? is .Some(tab) {
+            count += 1
+            if count > 50000 { fail .Damaged }
+            let item = current(tab, number) catch {
+                std.json.Bad { .. } | ReadError.Damaged => { out.skipped += 1; continue },
+                _ => ?
+            }
+            if item is .Some(page) { out.tabs.push(move page) }
+        }
+        if window.get_field("groups")? is .Some(groups) {
+            let rest = groups
+            while rest.next_elem()? is .Some(group) {
+                let id = group.str_or("id", "")?
+                let title = group.str_or("name", "")?
+                if out.groups.len() >= 50000 || id.len() > 256 || title.len() > 65536 { fail .Damaged }
+                out.groups.push(TabGroup { id: move id, title: move title })
+            }
+        }
+        number += 1
+    }
+    out
+}

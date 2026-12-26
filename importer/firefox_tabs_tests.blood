@@ -1,0 +1,75 @@
+namespace importer
+
+fn compressed(text: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("mozLz40\0")
+    b.push_u32_le(text.len().to_u32())
+    b.push_byte(240)
+    let n = text.len() - 15
+    while n >= 255 { b.push_byte(255); n -= 255 }
+    b.push_byte(n.to_u8())
+    b.push_str(text)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "only current pages, in window order, without private or closed tabs" {
+    let json = """
+        {"windows":[
+            {"tabs":[{"pinned":true,"groupId":"g","index":2,"entries":[
+                {"url":"past"},{"url":"present","title":"Page"},{"url":"ahead"}]},
+                {"hidden":true,"entries":[{"url":"hidden"}]}],
+             "groups":[{"id":"g","name":"Reading"}],"_closedTabs":[{"entries":[{"url":"closed"}]}]},
+            {"tabs":[{"entries":[{"url":"private"}]}],"isPrivate":false,"isPrivate":true},
+            {"tabs":[{"index":5,"entries":[{"url":"next"}]}]}],
+         "_closedWindows":[{"tabs":[{"entries":[{"url":"gone"}]}]}]}
+        """
+    let data = compressed(json)
+    let out = firefox_session(data)?
+    assert out.tabs.len() == 2 && out.groups.len() == 1
+    assert out.tabs[0].address == "present" && out.tabs[0].title == "Page" && out.tabs[0].pinned
+    assert out.tabs[0].group == out.groups[0].id && out.groups[0].title == "Reading"
+    assert out.tabs[1].address == "next" && out.tabs[1].window == 1
+    assert (try firefox_session(data[0..data.len() - 1])).err() == .Some(.Damaged)
+}
+
+test "overlapping matches, bad distances, huge sizes and damaged data" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("mozLz40\0")
+    b.push_u32_le(6)
+    b.push_byte(17)
+    b.push_byte(65)
+    b.push_u16_le(1)
+    assert decompress(b)? == std.bytes.of_str("AAAAAA")
+    b.set(14, 0)
+    assert (try decompress(b)).is_err()
+    b.set(11, 255)
+    assert (try decompress(b)).is_err()
+    let data = compressed("{\"windows\":[]}  ")
+    for i in 0..data.len() { assert (try firefox_session(data[0..i])).is_err() }
+    data[0] = 0
+    assert (try firefox_session(data)).is_err()
+}
+
+test "a cut recovery file leaves the previous complete session usable" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("tabs")?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        let folder = "$root/sessionstore-backups"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write("$folder/previous.jsonlz4", compressed("{\"windows\":[{\"tabs\":[]}]}"))?
+        std.sys.write_text("$folder/recovery.jsonlz4", "mozLz40")?
+        assert firefox_tabs(root)?.tabs.is_empty()
+    } }
+}
+
+test "one bad page leaves the rest of the session in place" {
+    let long = ""
+    for _ in 0..4097 { long.push("0123456789abcdef") }
+    let json = """
+        {"windows":[{"tabs":[{"entries":[{"url":"good"}]},{"entries":[{"url":"$long"}]},
+          {"entries":[{"url":17}]},{"entries":[{"url":"also good"}]}]}]}
+        """
+    let out = firefox_session(compressed(json))?
+    assert out.skipped == 2 && out.tabs.len() == 2 && out.tabs[1].address == "also good"
+}

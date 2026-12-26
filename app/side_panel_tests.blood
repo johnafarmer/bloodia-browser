@@ -1,0 +1,252 @@
+/// Side panels without an engine: where they stand, whose they are, and when they go.
+namespace app
+
+priv const QUILL: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+priv const NOTES: str = "ccccccccccccccccdddddddddddddddd"
+
+/// The window is 1200 by 700, and the default profile has two extensions with a panel.
+priv fn Browser.with_quill(move b: Browser) -> Browser {
+    let _ = b.on(.WindowResized { window: b.window(0), width: 1200.0, height: 700.0 })
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(QUILL), plain_extension(NOTES)])
+    let _ = b.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: x.clone(), has_button: true, has_panel: true } for x in [QUILL, NOTES]] } })
+    while b.wake_at() is .Some(at) { b.set_clock(at); let _ = b.on(.Tick) }
+    b
+}
+
+priv fn Browser.page_shown(b: Browser) -> PageId { b.shown_page(b.window(0)) ?? PageId { n: 0 } }
+
+/// The person presses the button, and the engine names the panel's page.
+priv fn Browser.pulls(mut b: Browser, id: str) -> str {
+    let page = b.page_shown()
+    let _ = b.on(.Extension { news: .Buttons { page, buttons: [ExtensionButton { id: x.clone() } for x in [QUILL, NOTES]] } })
+    let ops = brief(b.on(.Extension { news: .Pressed { page, extension: id.clone(), opens: .Some(.Panel) } }))
+    if !ops.contains("find-panel") { return ops }
+    brief(b.on(.Extension { news: .PanelFound { page, extension: id.clone(), address: "chrome-extension://$id/panel.html" } }))
+}
+
+priv fn Browser.panel_shown(b: Browser) -> Option<(f32, bool)> { if b.view(b.window(0)).panel is .Some(p) { .Some((p.w, p.on)) } else { .None } }
+
+/// The place a page was last given, or the whole room.
+priv fn Browser.pane_of(b: Browser, page: PageId) -> Option<PageFrame> { b.pages[b.live(page) ?? 0].pane }
+
+priv fn top() -> f32 { if System.current() == .Mac { 0.0 } else { 36.0 } }
+
+test "it stands right of the page at once, the page gives way, and gets its room back" {
+    let b = browsing(2).with_quill()
+    let page = b.page_shown()
+    let ops = b.pulls(QUILL)
+    assert ops.contains("open-view 1 Panel chrome-extension://$QUILL/panel.html") && ops.contains("pane ${page.n}") && ops.contains("place-view 1 840.0 ${top() + 40.0} 360.0 ${660.0 - top()}")
+    assert b.pane_of(page) == .Some(PageFrame { x: 281.0, y: top() + 40.0, width: 552.0, height: 660.0 - top() })
+    // The keyboard stays in the page.
+    assert !ops.contains("focus") && b.panel_shown() == .Some((360.0, false))
+    // Its place is painted until its page is there.
+    assert b.view(b.window(0)).panel is .Some(p) && !p.here && p.name == "It" && p.page.host == "2.test"
+    let _ = b.on(.Extension { news: .ViewSized { view: ViewId { n: 1 }, width: 360, height: 600 } })
+    assert b.view(b.window(0)).panel is .Some(q) && q.here
+    let end = b.act_on(.ClosePanel)
+    assert end.contains("close-view 1") && end.contains("whole ${page.n}") && b.panel_shown().is_none() && b.pane_of(page).is_none()
+}
+
+test "its button closes it, and another extension's takes its place" {
+    let b = browsing(1).with_quill()
+    let _ = b.pulls(QUILL)
+    assert b.pulls(QUILL).contains("close-view 1") && b.panel_shown().is_none()
+    let _ = b.pulls(QUILL)
+    let other = b.pulls(NOTES)
+    assert other.contains("close-view 2") && other.contains("open-view 3") && b.ext.views.len() == 1
+}
+
+test "it stays with its tab: out of sight with another, and back as it was" {
+    let b = browsing(2).with_quill()
+    let _ = b.pulls(QUILL)
+    let _ = b.on(.Extension { news: .ViewPressed { view: ViewId { n: 1 } } })
+    let away = b.send(.SelectTab { tab: b.tab_at(0) })
+    assert away.contains("hide-view 1") && !away.contains("close-view") && b.panel_shown().is_none() && b.pane_of(b.page_at(0)).is_none()
+    assert b.keyboard_page(b.window(0)) == .Some(b.page_at(0))
+    let back = b.send(.SelectTab { tab: b.tab_at(1) })
+    assert back.contains("place-view 1 ") && !back.contains("open-view") && b.panel_shown() == .Some((360.0, true))
+    // The page has its place before it shows, or it would jump.
+    let (placed, shown) = (back.find("pane ${b.page_at(1).n}") ?? 999, back.find("show ${b.page_at(1).n}") ?? 0)
+    assert b.pane_of(b.page_at(1)).is_some() && (placed == 999 || placed < shown)
+    // It goes elsewhere on the web, and the panel stays. It goes with the tab.
+    let _ = b.on(.PageChanged { page: b.page_at(1), change: .Committed { url: "https://other.test/", failed: false } })
+    assert b.panel_shown().is_some()
+    let two = b.page_at(1)
+    let _ = b.send(.CloseTab { tab: b.tab_at(1) })
+    assert brief(b.on(.PageClosed { page: two })).contains("close-view 1") && b.ext.views.is_empty()
+}
+
+test "a pair has one panel, right of both halves, and the pair is parted in what is left" {
+    let b = browsing_split().with_quill()
+    let (left, right) = (b.page_at(1), b.page_at(2))
+    let _ = b.pulls(QUILL)
+    let .Some(l) = b.pane_of(left) else { assert false; return }
+    let .Some(r) = b.pane_of(right) else { assert false; return }
+    assert l.x == 281.0 && l.width + 7.0 + r.width == 552.0 && r.x + r.width == 833.0 && l.y == top() + 40.0
+    // Going to the other half leaves it, and its button there closes it.
+    let _ = b.on(.PagePressed { window: b.window(0), page: .Some(left) })
+    assert b.page_shown() == left && b.panel_shown().is_some()
+    let _ = b.pulls(NOTES)
+    assert b.ext.views.len() == 1 && b.ext.views[0].extension == NOTES
+    // The halves' gap moves inside the pages' room.
+    let _ = b.act_on(.DragSplit { x: 281.0 + 3.5 + 276.0 })
+    assert b.pane_of(left) is .Some(now) && (now.width - 276.0).abs() <= 1.0
+    // Out of the pair, it stays beside the page it was opened for.
+    let _ = b.act_on(.AskPaneMenu { id: b.tab_at(1).n, x: 0.0, y: 0.0 })
+    b.carry(b.model.separate(b.tab_at(1)))
+    let _ = b.on(.Tick)
+    assert b.panel_shown().is_some() == (b.page_shown() == b.ext.views[0].page)
+}
+
+test "the keyboard is in it after a press, and goes back to the page with one there" {
+    let b = browsing(1).with_quill()
+    let (w, page) = (b.window(0), b.page_at(0))
+    let _ = b.pulls(QUILL)
+    let _ = b.on(.WindowFocused { window: w })
+    assert brief(b.on(.Extension { news: .ViewPressed { view: ViewId { n: 1 } } })).contains("focus-view 1")
+    assert b.keyboard_page(w).is_none() && b.panel_shown() == .Some((360.0, true))
+    // A panel of ours has it meanwhile.
+    assert b.do(.OpenCommandBar).contains("focus-window")
+    assert b.act_on(.CloseCommand).contains("focus-view 1")
+    assert brief(b.on(.PagePressed { window: w, page: .Some(page) })).contains("focus ${page.n}")
+    assert b.keyboard_page(w) == .Some(page) && b.panel_shown() == .Some((360.0, false))
+    assert b.act_on(.EnterPanel).contains("focus-view 1")
+    assert b.act_on(.EnterPane { id: b.tab_at(0).n }).contains("focus ${page.n}")
+    // A page is asked first about some shortcuts. A panel on Linux would never answer.
+    let split = Chord { key: "\\", ctrl: true }
+    assert !b.takes_key(w, split)
+    let _ = b.act_on(.EnterPanel)
+    assert b.takes_key(w, split) == (System.current() == .Linux) && !b.takes_key(w, Chord { key: "a", ctrl: true })
+    assert brief(b.on(.Extension { news: .ViewClosed { view: ViewId { n: 1 } } })).contains("focus ${page.n}")
+}
+
+test "without room it says so and does not open, and one that is open waits for room" {
+    let b = browsing(1).with_quill()
+    let w = b.window(0)
+    let _ = b.pulls(QUILL)
+    let narrow = brief(b.on(.WindowResized { window: w, width: 820.0, height: 700.0 }))
+    assert narrow.contains("hide-view 1") && !narrow.contains("close-view") && b.pane_of(b.page_at(0)).is_none()
+    assert b.keyboard_page(w) == .Some(b.page_at(0))
+    assert !b.pulls(QUILL).contains("view") && b.screens[0].chrome.notice == "Make the window wider to open It"
+    assert brief(b.on(.WindowResized { window: w, width: 1200.0, height: 700.0 })).contains("place-view 1")
+    let _ = b.act_on(.ClosePanel)
+    let _ = b.on(.WindowResized { window: w, width: 820.0, height: 700.0 })
+    b.screens[0].chrome.notice = ""
+    assert b.pulls(NOTES) == "cover 1" && b.ext.views.is_empty() && !b.screens[0].chrome.notice.is_empty()
+}
+
+priv fn Browser.widens(mut b: Browser, width: f32) -> str { brief(b.on(.WindowResized { window: b.window(0), width, height: 700.0 })) }
+
+test "the keyboard leaves a panel that has no more room, first, and comes back with it" {
+    let b = browsing(1).with_quill()
+    let (w, page) = (b.window(0), b.page_at(0))
+    let _ = b.pulls(QUILL)
+    let _ = b.on(.WindowFocused { window: w })
+    let _ = b.act_on(.EnterPanel)
+    let narrow = b.widens(820.0)
+    assert narrow.contains("focus ${page.n}, hide-view 1") && b.keyboard_page(w) == .Some(page)
+    assert !b.widens(810.0).contains("focus")
+    let wide = b.widens(1200.0)
+    assert wide.contains("place-view 1") && wide.ends_with("focus-view 1") && b.keyboard_page(w).is_none()
+    // With the page full, it is the same.
+    assert brief(b.on(.PageFilled { page, on: true })).contains("focus ${page.n}")
+    assert brief(b.on(.PageFilled { page, on: false })).contains("focus-view 1")
+}
+
+test "it does not come back to a panel when something else had it in between" {
+    for bar in [false, true] {
+        let b = browsing(1).with_quill()
+        let (w, page) = (b.window(0), b.page_at(0))
+        let _ = b.pulls(QUILL)
+        let _ = b.on(.WindowFocused { window: w })
+        let _ = b.act_on(.EnterPanel)
+        let _ = b.widens(820.0)
+        if bar { let _ = b.do(.OpenCommandBar); let _ = b.act_on(.CloseCommand) } else { let _ = b.on(.PagePressed { window: w, page: .Some(page) }) }
+        assert !b.widens(1200.0).contains("focus-view") && b.keyboard_page(w) == .Some(page)
+    }
+}
+
+test "its width is dragged and kept, also for the next start" {
+    let b = browsing(1).with_quill()
+    let _ = b.pulls(QUILL)
+    let _ = b.act_on(.TakeSplit)
+    assert b.act_on(.DragPanel { x: 1200.0 - 403.5 }).contains("place-view 1 800.0")
+    assert !b.act_on(.DragPanel { x: 1200.0 - 453.5 }).contains("keep")
+    assert b.act_on(.LetSplitGo).contains("keep side-panel=450")
+    let next = Settings.new()
+    next.restore(b.settings.to_saved())
+    b.settings = move next
+    assert b.panel_shown() == .Some((450.0, false))
+    let _ = b.act_on(.EvenPanel)
+    assert b.panel_shown() == .Some((360.0, false))
+    // Nothing that a file says makes one that does not fit.
+    for bad in ["9999", "-3", "x", ""] {
+        b.settings.put_about("side-panel", ALL_PROFILES, "width", [bad.clone()])
+        assert b.panel_width() == 360.0
+    }
+}
+
+test "a page that fills the screen has it to itself, and the panel comes back after" {
+    let b = browsing(1).with_quill()
+    let _ = b.pulls(QUILL)
+    let _ = b.on(.PageFilled { page: b.page_at(0), on: true })
+    assert b.panel_shown().is_none() && b.ext.views.len() == 1 && b.ext.views[0].placed.is_none() && b.pane_of(b.page_at(0)).is_none()
+    let _ = b.on(.PageFilled { page: b.page_at(0), on: false })
+    assert b.panel_shown().is_some() && b.ext.views[0].placed.is_some()
+}
+
+test "an extension that asks for its own panel gets it, once, and only while it is on" {
+    let b = browsing(1).with_quill()
+    let page = b.page_at(0)
+    assert brief(b.on(.Extension { news: .PanelAsked { page, extension: QUILL, open: true } })) == "find-panel ${page.n} $QUILL"
+    let _ = b.pulls(QUILL)
+    assert brief(b.on(.Extension { news: .PanelAsked { page, extension: QUILL, open: true } })) == ""
+    assert brief(b.on(.Extension { news: .PanelAsked { page, extension: NOTES, open: false } })) == ""
+    assert brief(b.on(.Extension { news: .PanelAsked { page, extension: QUILL, open: false } })).contains("close-view 1")
+    b.has_extensions(DEFAULT_PROFILE, [Extension { on: false, ..plain_extension(QUILL) }])
+    assert !brief(b.on(.Extension { news: .PanelAsked { page, extension: QUILL, open: true } })).contains("find-panel")
+}
+
+test "a popup and a panel can be open at once, and Escape closes only the popup" {
+    let b = browsing(1).with_quill()
+    let _ = b.pulls(QUILL)
+    let page = b.page_at(0)
+    let _ = b.on(.Extension { news: .Buttons { page, buttons: [ExtensionButton { id: NOTES, popup: "chrome-extension://$NOTES/p.html" }] } })
+    let _ = b.on(.Extension { news: .Pressed { page, extension: NOTES, opens: .Some(.Popup) } })
+    let _ = b.on(.Extension { news: .ViewSized { view: ViewId { n: 2 }, width: 240, height: 176 } })
+    assert b.ext.views.len() == 2 && b.panel_shown().is_some()
+    let _ = b.act_on(.ClosePopup)
+    assert b.ext.views.len() == 1 && b.panel_shown().is_some()
+}
+
+test "the header has the button's picture, and its gear opens that extension's page in the settings" {
+    let b = browsing(1).with_quill()
+    b.has_extensions(DEFAULT_PROFILE, [Extension { icon: [1, 2, 3], ..plain_extension(QUILL) }])
+    while b.wake_at() is .Some(at) { b.set_clock(at); let _ = b.on(.Tick) }
+    let before = b.missing_faces(b.window(0)).len()
+    let _ = b.pulls(QUILL)
+    assert b.missing_faces(b.window(0)).any({ m => m.1 == [1, 2, 3] }) && before <= b.missing_faces(b.window(0)).len()
+    let away = b.act_on(.OpenPanelSettings)
+    // The panel stays with its tab.
+    assert b.on_settings(0).is_some() && away.contains("hide-view 1") && b.ext.views.len() == 1
+}
+
+test "a press in the panel puts away what lies over it, and the panel has the keyboard then" {
+    for what in 0..4 {
+        let b = browsing(1).with_quill()
+        let _ = b.pulls(QUILL)
+        let page = b.page_at(0)
+        match what {
+            0 => { let _ = b.do(.OpenDownloads) }
+            1 => { let _ = b.do(.OpenCommandBar) }
+            2 => { let _ = b.do(.FindInPage) }
+            _ => {
+                let _ = b.on(.Extension { news: .Buttons { page, buttons: [ExtensionButton { id: NOTES, popup: "chrome-extension://$NOTES/p.html" }] } })
+                let _ = b.on(.Extension { news: .Pressed { page, extension: NOTES, opens: .Some(.Popup) } })
+            }
+        }
+        assert b.holds_keyboard(0)
+        let ops = brief(b.on(.Extension { news: .ViewPressed { view: ViewId { n: 1 } } }))
+        assert (what, b.holds_keyboard(0), ops.contains("focus-view 1"), b.ext.views.len()) == (what, false, true, 1)
+    }
+}

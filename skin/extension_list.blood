@@ -1,0 +1,190 @@
+/// The list of all extensions, a framed panel that hangs from the puzzle button.
+namespace skin
+
+@derive(Eq)
+pub struct ExtensionsView {
+    pub rows: Vec<ExtensionRow>
+    /// How far the rows have scrolled, from 0 to `extensions_scroll_room`.
+    pub scroll: f32 = 0.0
+    /// The row the arrow keys are on.
+    pub active: Option<u64> = .None
+}
+
+@derive(Eq)
+pub struct ExtensionRow {
+    pub id: str
+    pub name: str
+    pub icon: ui.ImageId = ui.ImageId.none()
+    /// What its button says on the page that shows.
+    pub badge: str = ""
+    pub state: ExtensionState = .On
+    /// Whether it is pinned. `None` for one without a button.
+    pub pinned: Option<bool> = .None
+    /// uBlock Origin, which has a shield while its own picture is not there.
+    pub built_in: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum ExtensionState {
+    On
+    Off
+    /// Off until the person decides, because its new version wants more.
+    Waits
+}
+
+const EXTENSIONS_W: f32 = 400.0
+priv const LIST_HEAD: f32 = 48.0
+priv const LIST_ROW: f32 = 44.0
+priv const LIST_PAD: f32 = 6.0
+priv const LIST_LINK: f32 = 32.0
+priv const LIST_FOOT: f32 = 1.0 + LIST_PAD + LIST_LINK * 2.0 + 8.0
+priv const LIST_NONE: f32 = 98.0
+
+priv fn ExtensionsView.height(l: ExtensionsView) -> f32 { if l.rows.is_empty() { LIST_NONE } else { LIST_PAD * 2.0 + l.rows.len().to_f32() * LIST_ROW } }
+
+/// The list's box in a window `w` by `h`.
+pub fn extensions_box(frame: Frame, w: f32, h: f32, side: f32, l: ExtensionsView) -> ui.Rect {
+    hung_box(w, h, parts(frame, side, 0).profile + 40.0, EXTENSIONS_W, 2.0 + LIST_HEAD + TRIM_H + l.height() + LIST_FOOT)
+}
+
+/// How much of the rows is in sight.
+priv fn extensions_view_h(at: ui.Rect) -> f32 { std.num.max(at.h - 2.0 - LIST_HEAD - TRIM_H - LIST_FOOT, 0.0) }
+
+/// How far the rows can scroll: 0 while they fit.
+pub fn extensions_scroll_room(frame: Frame, w: f32, h: f32, side: f32, l: ExtensionsView) -> f32 {
+    std.num.max(l.height() - extensions_view_h(extensions_box(frame, w, h, side, l)), 0.0)
+}
+
+/// The scroll nearest to the list's own that shows row `i` whole.
+pub fn scroll_to_extension(frame: Frame, w: f32, h: f32, side: f32, l: ExtensionsView, i: u64) -> f32 {
+    let view = extensions_view_h(extensions_box(frame, w, h, side, l))
+    let top = i.to_f32() * LIST_ROW
+    std.num.clamp(std.num.max(std.num.min(l.scroll, top), top + LIST_ROW + LIST_PAD * 2.0 - view), 0.0, extensions_scroll_room(frame, w, h, side, l))
+}
+
+/// Row `id` of the list, for the app to give the keyboard to.
+pub fn extension_row(id: str) -> ui.Id {
+    ui.key("window").child("extensions").child("in").child("panel").child("in").child("list").child("in").child("rows").child("row-$id").child("in").child("hit")
+}
+
+fn extensions(mut v: ui.View<Act>, win: WindowView, l: ExtensionsView, look: Look) {
+    let at = extensions_box(win.frame, look.w, look.h, win.side, l)
+    let on = Look { p: Palette { chrome: look.p.overlay, hover: look.p.pressed, ..look.p }, ..look }
+    hung(mut v, "extensions", win, at, .CloseExtensions, look) { mut v =>
+        let p = on.p
+        words(mut v, "head", "Extensions", ui.Rect.new(21.0, 1.0, 200.0, LIST_HEAD), Ink { size: 18.0, color: p.bright, under: p.overlay, under_end: p.overlay })
+        trim(mut v, ui.Rect.new(21.0, 1.0 + LIST_HEAD, at.w - 42.0, TRIM_H), p.overlay, on)
+        let view = ui.Rect.new(1.0, 1.0 + LIST_HEAD + TRIM_H, at.w - 2.0, extensions_view_h(at))
+        place(mut v, "list", view, v.style(ui.Style { clip_children: true })) { mut v => extensions_rows(mut v, l, view, on) }
+        let foot = view.bottom()
+        fill(mut v, "foot", ui.Rect.new(13.0, foot, at.w - 26.0, 1.0), p.line)
+        foot_row(mut v, "store", "Find more in the Chrome Web Store", icons.STORE, ui.Rect.new(9.0, foot + 1.0 + LIST_PAD, at.w - 18.0, LIST_LINK), .FindExtensions, on)
+        foot_row(mut v, "all", "All extension settings", icons.PUZZLE, ui.Rect.new(9.0, foot + 1.0 + LIST_PAD + LIST_LINK, at.w - 18.0, LIST_LINK), .OpenAllExtensions, on)
+    }
+}
+
+priv fn extensions_rows(mut v: ui.View<Act>, l: ExtensionsView, view: ui.Rect, look: Look) {
+    v.stack("rows", fixed(view.w, view.h, ui.StyleId.none())) { mut v => listed_extensions(mut v, l, view, look) }
+    v.on_input() { move e => if e.kind is .Wheel { dy, .. } && dy != 0.0 { .Send(.ScrollExtensions { by: dy }) } else { .Pass } }
+}
+
+/// Only the rows in sight are drawn.
+priv fn listed_extensions(mut v: ui.View<Act>, l: ExtensionsView, view: ui.Rect, look: Look) {
+    let p = look.p
+    if l.rows.is_empty() {
+        let ink = Ink { size: 16.0, color: p.bright, under: p.overlay, under_end: p.overlay }
+        words(mut v, "none", "No extensions yet", ui.Rect.new(20.0, 26.0, view.w - 40.0, 22.0), ink)
+        words(mut v, "none-note", "The ones you add are listed here.", ui.Rect.new(20.0, 51.0, view.w - 40.0, 19.0), Ink { size: 14.0, color: p.second, ..ink })
+        return
+    }
+    let (all, most) = (l.height(), std.num.max(l.height() - view.h, 0.0))
+    let scroll = std.num.clamp(l.scroll, 0.0, most)
+    for i in 0..l.rows.len() {
+        let y = LIST_PAD + i.to_f32() * LIST_ROW - scroll
+        if y + LIST_ROW > 0.0 && y < view.h { listed_extension(mut v, l.rows[i], l.active == .Some(i), ui.Rect.new(8.0, y, view.w - 16.0, LIST_ROW), look) }
+    }
+    if most <= 0.0 { return }
+    let bar = std.num.max((view.h - 8.0) * view.h / all, 24.0)
+    place(mut v, "bar", ui.Rect.new(view.w - 6.0, 4.0 + (view.h - 8.0 - bar) * scroll / most, 3.0, bar), v.style(ui.Style { bg: .Some(p.edge), radius: 1.5 })) { mut _v => }
+}
+
+priv fn listed_extension(mut v: ui.View<Act>, r: ExtensionRow, active: bool, at: ui.Rect, look: Look) {
+    let p = look.p
+    let key = "row-${r.id}"
+    let under = if active || v.hover_within(v.scope_id().child(key).child("in")) { p.pressed } else { p.overlay }
+    // The buttons in the row need another color than the row's to show the pointer.
+    let on = Look { p: Palette { overlay: under, hover: p.line, pressed: p.edge, ..p }, ..look }
+    let note = match r.state { .On => "", .Off => "Off", .Waits => "Off. The new version wants more" }
+    place(mut v, key, at, v.style(ui.Style { radius: 3.0, bg: .Some(under) })) { mut v =>
+        press(mut v, if note.is_empty() { r.name.clone() } else { "${one_line(r.name)}. $note" }, at.w, at.h, look, false, .PickExtension { id: r.id.clone() })
+        row_input(mut v, r.id)
+        ring(mut v, at.w, at.h)
+        extension_icon(mut v, r.icon, ui.Rect.new(11.0, 12.0, 20.0, 20.0), r.state == .On, on, if r.built_in { icons.SHIELD } else { icons.PUZZLE })
+        icon_button(mut v, "gear", "${one_line(r.name)} in settings", icons.SETTINGS, button_spot(at.w - 35.0, 7.0), 15.0, true, on, .OpenExtension { id: r.id.clone() })
+        let end = at.w - 35.0
+        if r.state == .Waits { end = word_button(mut v, "decide", "Decide", at.w - 41.0, 8.0, 28.0, 14.0, true, on, .DecideExtension { id: r.id.clone() }) }
+        else if r.pinned is .Some(pinned) && r.state == .On {
+            end = at.w - 65.0
+            pin_button(mut v, r.id, pinned, button_spot(end, 7.0), on)
+        }
+        let ink = Ink { size: 15.0, color: if r.state == .Off { p.second } else { p.bright }, under, under_end: under }
+        if r.state == .On && !one_line(r.badge).is_empty() { end = words_before(mut v, "badge", one_line(r.badge), end - 12.0, at.h, Ink { size: 14.0, color: p.second, ..ink }) }
+        let room = end - 12.0 - 43.0
+        if note.is_empty() { words(mut v, "name", r.name, ui.Rect.new(43.0, 0.0, room, at.h), ink); return }
+        words(mut v, "name", r.name, ui.Rect.new(43.0, 4.0, room, 19.0), ink)
+        words(mut v, "note", note, ui.Rect.new(43.0, 23.0, room, 17.0), Ink { size: 14.0, color: if r.state == .Waits { p.amber_text } else { p.second }, ..ink })
+    }
+}
+
+/// The menu of a right click, and `only_anew`: a control hears only the first `on_input` it is given.
+priv fn row_input(mut v: ui.View<Act>, id: str) {
+    v.on_input() { move e =>
+        if asks_menu(e) { .Send(.AskListedExtensionMenu { id: id.clone(), x: e.rect.x + e.x, y: e.rect.y + e.y }) }
+        else { listed_input(e) }
+    }
+}
+
+/// The wheel over a control in the list scrolls the list: the control lies over it, and nothing below hears it. The rest is
+/// `only_anew`.
+priv fn listed_input(e: ui.InputEvent) -> ui.Reply<Act> {
+    match e.kind {
+        .Wheel { dy, .. } if dy != 0.0 => .Send(.ScrollExtensions { by: dy })
+        .Key { key: .Enter | .Space, repeat: true } => .Take
+        _ => .Pass
+    }
+}
+
+/// Filled when the extension's button is pinned.
+priv fn pin_button(mut v: ui.View<Act>, id: str, pinned: bool, at: ui.Rect, look: Look) {
+    let p = look.p
+    let ink = if pinned { p.bright } else { p.second }
+    place(mut v, "pin", at, ui.StyleId.none()) { mut v =>
+        press(mut v, if pinned { "Take out of the sidebar" } else { "Show in the sidebar" }, at.w, at.h, look, true, .PinExtension { id: id.clone(), on: !pinned })
+        v.on_input() { move e => listed_input(e) }
+        ring(mut v, at.w, at.h)
+        sketch(mut v, "icon", ui.Rect.new(7.5, 7.5, 15.0, 15.0)) { mut c =>
+            let k: f32 = 15.0 / 24.0
+            // The head, the neck, the slope below it and the plate, each from its top to its foot, inside the drawn line.
+            if pinned {
+                for (top, foot, a, b) in [(2.0f32, 6.0f32, 4.0f32, 4.0f32), (6.0, 11.0, 3.0, 3.0), (11.0, 15.0, 3.0, 7.0), (15.0, 17.0, 7.0, 7.0)] {
+                    let (p1, p2) = (ui.canvas.Pt.new((12.0 - a) * k, top * k), ui.canvas.Pt.new((12.0 + a) * k, top * k))
+                    let (p3, p4) = (ui.canvas.Pt.new((12.0 - b) * k, foot * k), ui.canvas.Pt.new((12.0 + b) * k, foot * k))
+                    c.tri_solid(p1, p2, p3, ink, 0)
+                    c.tri_solid(p2, p3, p4, ink, 0)
+                }
+            }
+            stroke_path(mut c, icons.PIN, ui.Rect.new(0.0, 0.0, 15.0, 15.0), ink)
+        }
+    }
+}
+
+priv fn foot_row(mut v: ui.View<Act>, key: str, text: str, path: str, at: ui.Rect, act: Act, look: Look) {
+    let p = look.p
+    let over = v.hover_within(v.scope_id().child(key).child("in"))
+    let under = if over { p.pressed } else { p.overlay }
+    place(mut v, key, at, v.style(ui.Style { radius: 3.0, bg: .Some(under) })) { mut v =>
+        hit_anew(mut v, text, at.w, at.h, look, false, act)
+        icon(mut v, "icon", path, ui.Rect.new(10.0, 8.5, 15.0, 15.0), p.icon)
+        words(mut v, "label", text, ui.Rect.new(37.0, 0.0, at.w - 47.0, at.h), Ink { color: if over { p.bright } else { p.text }, under, under_end: under })
+    }
+}

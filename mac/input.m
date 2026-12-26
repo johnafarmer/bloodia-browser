@@ -22,6 +22,10 @@ bool routeEvent(NSEvent *event, uint32_t stage) {
 }
 
 static NSEvent *pressed(BloodiaWindow *window, NSEvent *event) {
+    if (pressesView(window, event)) {
+        drain();
+        return event;
+    }
     NSPoint p = [window.canvas convertPoint:event.locationInWindow fromView:nil];
     BloodiaPage *page = [window pageAt:p];
     if (page) {

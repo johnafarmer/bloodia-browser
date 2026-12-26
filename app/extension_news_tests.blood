@@ -4,7 +4,7 @@ namespace app
 priv const ID: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
 
 priv fn read_list(json: str) -> Vec<Extension> {
-    if extensions_listed(DEFAULT_PROFILE, "{\"extensions\":[$json]}") is .Extension { news: .Listed { items, .. } } { items } else { [] }
+    if extensions_listed(DEFAULT_PROFILE, 1, "{\"extensions\":[$json]}") is .Extension { news: .Listed { items, .. } } { items } else { [] }
 }
 
 /// A PNG's first bytes, with these sides, as an address.
@@ -61,7 +61,7 @@ test "the short list, the count and the notice are read, and anything else is no
     let parts = extension_parts(DEFAULT_PROFILE, "{\"extensions\":[{\"id\":\"$ID\",\"hasAction\":true,\"sidePanel\":\"\",\"actionIcon\":\"\"},{\"id\":\"no\"}]}")
     assert parts is .Extension { news: .Parts { parts: p, .. } } && p == [ExtensionParts { id: ID, has_button: true, has_panel: false }]
     for (json, n) in [("{\"disabled\":{\"permissions\":2,\"user\":1}}", 2u64), ("{\"disabled\":{}}", 0), ("{\"error\":\"no\"}", 0), ("", 0)] {
-        assert extensions_waiting(DEFAULT_PROFILE, json) is .Extension { news: .Waiting { count, .. } } && count == n
+        assert extensions_waiting(DEFAULT_PROFILE, 1, json) is .Extension { news: .Waiting { count, .. } } && count == n
     }
     assert extension_news("{\"topic\":\"extensions.changed\",\"payload\":{\"profile\":\"p0000000000000007\"}}") is .Some(.Extension { news: .Changed { profile } }) && profile.n == 7
     for json in ["{\"topic\":\"downloads.changed\",\"payload\":{}}", "{\"topic\":\"extensions.changed\",\"payload\":{\"profile\":\"other\"}}", "{", "{\"topic\":\"extensions.changed\"}"] { assert extension_news(json).is_none() }

@@ -1,0 +1,110 @@
+/// One page a profile has been to, and when. The history page lists it under each day it was visited, and clearing a stretch of
+/// time takes away only the visits in it.
+namespace app
+
+/// How many times a page keeps beside its last visit. `Visited.thin` needs two for each `WITHIN_A_DAY` in the 28 days of the
+/// longest stretch, and a few to spare.
+pub const MAX_EARLIER: u64 = 64
+priv const DAY_MS: u64 = 86400000
+/// Shorter than any day. The one on which clocks go forward lacks an hour, or two.
+priv const WITHIN_A_DAY: u64 = 22 * 3600000
+/// More than anyone gets to, so that a count from a file can still grow.
+const MOST_VISITS: u64 = 1000000000
+
+@derive(Eq, Show, std.Json)
+pub struct Visited {
+    pub address: str
+    pub title: str
+    /// The last visit, in milliseconds.
+    pub last: u64
+    /// All visits, those in `earlier` among them.
+    pub count: u64
+    /// The visits before the last one, oldest first. A file from before Bloodia kept them has none.
+    pub earlier: Vec<Earlier> = []
+    /// When the title last changed, in milliseconds. 0 in a file from before Bloodia kept it: see `check`.
+    titled: u64 = 0
+    /// It came from another browser, and the person has not been there in Bloodia since. Such a page is the first to go.
+    pub brought: bool = false
+}
+
+/// `count` visits, the last of them at `at`. When the others were is not known, only that it was not later.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Earlier { pub at: u64, pub count: u64 }
+
+/// Notes a visit at `at`, which is not before the last one.
+fn Visited.visit(mut v: Visited, at: u64) {
+    if at > v.last {
+        let known: u64 = 0
+        for e in v.earlier { known += e.count }
+        v.earlier.push(Earlier { at: v.last, count: v.count - known })
+        v.last = at
+    }
+    v.count += 1
+    v.brought = false
+    if v.earlier.len() > MAX_EARLIER { v.thin() }
+}
+
+/// Lets go of one time, whose visits then count for the time after it: never the other way round, or clearing that later time
+/// would leave them behind. It is one that has another on both sides within a day, so no day a page was visited on is lost.
+/// Without such a one it is the oldest, and what stays then reaches back further than any stretch a person can clear, short of
+/// everything.
+priv fn Visited.thin(mut v: Visited) {
+    let (at, least) = (0u64, WITHIN_A_DAY + 1)
+    for i in 1..v.earlier.len() {
+        let next = if i + 1 < v.earlier.len() { v.earlier[i + 1].at } else { v.last }
+        if next - v.earlier[i - 1].at < least {
+            at = i
+            least = next - v.earlier[i - 1].at
+        }
+    }
+    let gone = v.earlier[at]
+    let _ = v.earlier.try_remove(at)
+    // After the newest of them comes the last visit, which has what is left of `count`.
+    if at < v.earlier.len() { v.earlier[at].count += gone.count }
+}
+
+/// Lets go of the visits from `from` to `to`. False when none is left. Visits whose time is not known go with the first one
+/// after them that is. A title that came since `from` goes too, whenever the visit was: it says what the person saw then.
+///
+/// What came from another browser goes like the rest. A page that is not `brought` stays so, even if only visits from there are
+/// left: which ones they are is not kept.
+fn Visited.clear(mut v: Visited, from: u64, to: u64) -> bool {
+    if v.titled >= from {
+        v.title = ""
+        v.titled = 0
+    }
+    let all = v.earlier.clone()
+    let known: u64 = 0
+    for e in all { known += e.count }
+    all.push(Earlier { at: v.last, count: v.count - known })
+    all.retain { e => e.at < from || e.at > to }
+    if all.is_empty() { return false }
+    let last = all[all.len() - 1]
+    v.last = last.at
+    v.count = 0
+    for e in all { v.count += e.count }
+    all.truncate(all.len() - 1)
+    v.earlier = move all
+    true
+}
+
+/// Makes a page from a file fit for use. From the first time that can not be true on, visits count for the last one: after the
+/// clock was set back that is so for all that seem still to come.
+///
+/// Without a time for the title, that of the last visit stands for it.
+fn Visited.check(mut v: Visited, now: u64) {
+    v.last = std.num.min(v.last, now)
+    v.titled = if v.titled == 0 { v.last } else { std.num.min(v.titled, now) }
+    v.count = std.num.min(v.count, MOST_VISITS)
+    let (before, left, good) = (0u64, v.count, 0u64)
+    for e in v.earlier {
+        if good == MAX_EARLIER || e.at >= v.last || (good > 0 && e.at <= before) || e.count == 0 || e.count >= left { break }
+        before = e.at
+        left -= e.count
+        good += 1
+    }
+    v.earlier.truncate(good)
+}
+
+/// The most bytes it can take in a file, whatever the text: a character can become six there.
+fn Visited.size(v: Visited) -> u64 { 160 + 6 * (v.address.len() + v.title.len()) + 48 * v.earlier.len() }

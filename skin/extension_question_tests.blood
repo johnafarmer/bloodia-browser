@@ -1,0 +1,87 @@
+namespace skin
+
+priv fn asks(rows: u64) -> QuestionView {
+    QuestionView { n: 3, request: "q", before: "Add ", name: "Word Moth", after: "?", from_store: true, lead: "It may", rows: [AskedRow { sign: icons.GLOBE, words: "Thing $i" } for i in 0..rows], note: "For the profile Home. It does not run in private windows." }
+}
+
+test "the panel is as high as what it says" {
+    let q = asks(2)
+    assert question_box(.Mac, 1440.0, 960.0, 280.0, q) == ui.Rect.new(12.0, 92.0, 420.0, 282.0)
+    q.wide = .Some(("Read and change everything on every website", "That includes what you type, passwords too."))
+    q.note = "For the profile Home. You can limit it to chosen sites in settings."
+    assert question_box(.Mac, 1440.0, 960.0, 280.0, q).h == 362.0
+    q.note = ""
+    q.say = "Version 3.0 is off until you decide. This is everything it may do."
+    q.rows = [AskedRow { sign: icons.HISTORY, words: "See the pages you visited" }]
+    assert question_box(.Linux, 1440.0, 960.0, 280.0, q) == ui.Rect.new(12.0, 120.0, 420.0, 357.0)
+}
+
+test "more than six things scroll, and so does a low window" {
+    assert question_scroll_room(.Mac, 1440.0, 960.0, 280.0, asks(6)) == 0.0
+    assert question_scroll_room(.Mac, 1440.0, 960.0, 280.0, asks(9)) > 60.0
+    assert question_scroll_room(.Mac, 1440.0, 330.0, 280.0, asks(3)) > 0.0
+    assert question_fits(.Mac, 1440.0, 960.0, 280.0, asks(9)) && !question_fits(.Mac, 1440.0, 300.0, 280.0, asks(3)) && !question_fits(.Mac, 380.0, 960.0, 280.0, asks(3))
+}
+
+test "a text breaks into lines that hold all of it" {
+    for text in ["Read and change pages on palette.example.test", "a ${"long".repeat(60)}.test b", "日本語のとても長いタイトルはここで静かに消えます", "x"] {
+        let lines = text_lines(text, 15.5, 120.0)
+        assert std.text.join(lines, "").replace(" ", "") == text.replace(" ", "")
+        for line in lines { assert !line.is_empty() && text_width(line, 15.5) <= 120.0 }
+    }
+    assert text_lines("", 15.5, 120.0).is_empty()
+    assert cut_name("Add ", "Moth", "?", 21.0, 300.0) == "Add Moth?"
+    let cut = cut_name("", "A name that goes on and on and on", " wants more", 21.0, 250.0)
+    assert cut.starts_with("A name") && cut.ends_with("... wants more") && text_width(cut, 21.0) <= 250.0
+}
+
+test "each button says what it does, and a press outside or Escape closes" {
+    let d = desk(.Mac, .Page)
+    let q = asks(2)
+    q.removes = true
+    d.win.question = .Some(q.clone())
+    let w = open(d)
+    let at = question_box(.Mac, 1000.0, 700.0, 280.0, q)
+    let y = at.bottom() - 35.0
+    click(mut w, mut d, at.right() - 40.0, y)
+    click(mut w, mut d, at.right() - 110.0, y)
+    click(mut w, mut d, at.x + 40.0, y)
+    click(mut w, mut d, 800.0, 600.0)
+    w.input_with(mut d, .Key { key: .Escape }, paint_desk, on_desk)
+    assert d.did == [Act.AnswerExtension { request: "q", yes: true }, Act.AnswerExtension { request: "q", yes: false }, Act.RemoveAskedExtension { request: "q" }, Act.CloseExtensionQuestion, Act.CloseExtensionQuestion]
+    assert covers(d.win, 1000.0, 700.0) == [at]
+}
+
+test "the keyboard starts on no, and Enter presses that" {
+    let d = desk(.Mac, .Page)
+    d.win.question = .Some(asks(1))
+    let w = open(d)
+    w.input_with(mut d, .Focus { id: question_no(asks(1)) }, paint_desk, on_desk)
+    step(mut w, d)
+    w.input_with(mut d, .Key { key: .Enter }, paint_desk, on_desk)
+    assert d.did == [Act.AnswerExtension { request: "q", yes: false }]
+}
+
+test "a press that began before the question could be answered presses nothing" {
+    let d = desk(.Mac, .Page)
+    let q = asks(1)
+    q.stage = .Asks { ready: false }
+    d.win.question = .Some(q)
+    let w = open(d)
+    let at = question_box(.Mac, 1000.0, 700.0, 280.0, asks(1))
+    let (x, y) = (at.right() - 40.0, at.bottom() - 35.0)
+    w.input_with(mut d, .Move { x, y }, paint_desk, on_desk)
+    w.input_with(mut d, .Down { x, y }, paint_desk, on_desk)
+    step(mut w, d)
+    d.win.question = .Some(asks(1))
+    w.invalidate()
+    step(mut w, d)
+    w.input_with(mut d, .Up { x, y }, paint_desk, on_desk)
+    assert d.did.is_empty()
+}
+
+test "the count of lines is that of the lines" {
+    for text in ["", "one", "one two three four five", "WWWWWWWWWWWWWWWWWWWWWWWW", "a WWWWWWWWWWWWWWWWWWWWWWWW b c", "Lorem ipsum, dolor sit amet consectetur adipiscing elit"] {
+        for w in [40.0f32, 77.0, 120.0, 400.0] { assert line_count(text, 14.0, w) == std.num.max(text_lines(text, 14.0, w).len(), 1).to_f32() }
+    }
+}

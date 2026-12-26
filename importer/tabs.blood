@@ -1,0 +1,33 @@
+namespace importer
+
+/// Window numbers are local to the result. Tabs in a window are in strip order.
+/// An empty group means ungrouped. Keep the id even when the name is missing.
+pub struct OpenTab {
+    pub window: u64
+    pub address: str
+    pub title: str
+    pub pinned: bool
+    pub group: str
+}
+
+pub struct TabGroup { pub id: str, pub title: str }
+pub struct OpenTabs { pub skipped: u64 = 0, pub tabs: Vec<OpenTab> = [], pub groups: Vec<TabGroup> = [] }
+
+fn session_files(profile: str, firefox: bool) -> Vec<str> needs { Source } fails { ReadError } {
+    let names = std.bytes.Bytes.zeroed(640)
+    provide { std.mem.Arena } {
+        let n = Source.sessions(path_arg(profile)?, if firefox { 1 } else { 0 }, mut names.slice_mut(0, 640))
+        checked(n)?
+        names.truncate(n.to_u64())
+    }
+    let text = std.bytes.Bytes.into_str(move names) catch { std.Malformed { .. } => fail .Damaged }
+    text.lines()
+}
+
+fn word(data: [u8], at: u64) -> u64 {
+    data[at].to_u64() + data[at + 1].to_u64() * 256
+}
+
+fn dword(data: [u8], at: u64) -> u64 {
+    word(data, at) + word(data, at + 2) * 65536
+}

@@ -40,13 +40,16 @@ struct Pending {
     /// What the window showed. With anything else there the question is not about it any more.
     over: Option<PageId> = .None
     since: u64
+    /// Counts the questions, and the number of its picture.
+    n: u64
+    face: u64
 }
 
 /// The person has turned this one on, so the engine may ask about it.
 struct TurningOn { window: WindowId, profile: ProfileId, extension: str }
 
-/// How long a question has to stand there before a yes counts. A page chooses when it comes, and could have it come under a
-/// press that was meant for something else.
+/// How long a question has to stand there before any answer counts. A page chooses when it comes, and could have it come under
+/// a press that was meant for something else.
 const READ_MS: u64 = 500
 
 /// The question `window` has to ask the person.
@@ -69,7 +72,10 @@ fn Browser.extension_asked(mut b: Browser, request: str, page: Option<PageId>, q
     let .Some(q) = question else { return b.answer_extension(request, false) }
     let .Some(at) = b.place_of_question(q, page) else { return b.answer_extension(request, false) }
     if q.kind == .Again { b.ext.turning_on = .None }
-    b.ext.pending = .Some(Pending { question: q.clone(), window: at.0, page: at.1, over: b.shown_page(at.0), since: b.clock })
+    b.ext.asked += 1
+    let face = b.face(q.icon)
+    b.ext.adding = .None
+    b.ext.pending = .Some(Pending { question: q.clone(), window: at.0, page: at.1, over: b.shown_page(at.0), since: b.clock, n: b.ext.asked, face })
     // It may not fit there after all.
     b.check_question()
 }
@@ -98,9 +104,15 @@ priv fn Browser.place_of_question(b: Browser, q: ExtensionQuestion, page: Option
 /// Called after every event: whether the question still stands where it was asked.
 fn Browser.check_question(mut b: Browser) {
     let .Some(p) = b.ext.pending else { return }
-    let (window, over, profile) = (p.window, p.over, p.question.profile)
-    let stands = if b.screen(window) is .Some(s) { b.profile_in(window) == .Some(profile) && b.shown_page(window) == over && !b.screens[s].is_filled() } else { false }
+    let (window, over) = (p.window, p.over)
+    let stands = if b.screen(window) is .Some(s) { b.is_about(s, p.question) && b.shown_page(window) == over && !b.screens[s].is_filled() } else { false }
     if !stands || b.quitting || b.leaving == .Some(window) { b.refuse_question() }
+}
+
+/// Whether the window is in the question's profile. The settings page can show another one, and a person who turns an extension on
+/// there has that one before them.
+priv fn Browser.is_about(b: Browser, s: u64, q: ExtensionQuestion) -> bool {
+    b.profile_in(b.screens[s].id) == .Some(q.profile) || (q.kind == .Again && b.lists_extensions(s) == .Some(q.profile))
 }
 
 /// News of a page. A question ends when the page that asked goes elsewhere, or the one that shows behind it: the person would
@@ -118,8 +130,28 @@ fn Browser.question_withdrawn(mut b: Browser, request: str) {
 
 fn Browser.refuse_question(mut b: Browser) { if std.mem.take(mut b.ext.pending) is .Some(p) { b.answer_extension(p.question.request, false) } }
 
-/// Puts the window's question away, which is a no.
-fn Browser.drop_question(mut b: Browser, window: WindowId) { if b.extension_question(window).is_some() { b.refuse_question() } }
+/// Puts the window's question away, which is a no. What followed a yes goes on without the panel.
+fn Browser.drop_question(mut b: Browser, window: WindowId) {
+    if b.extension_question(window).is_some() { b.refuse_question() }
+    if b.ext.adding is .Some(a) && a.window == window { b.ext.adding = .None }
+}
+
+/// Whether the window's question has not stood there long enough. A press meant for something else must not end it either.
+fn Browser.question_is_new(b: Browser, window: WindowId) -> bool { b.ext.pending is .Some(p) && p.window == window && b.clock < p.since + READ_MS }
+
+/// The person was somewhere else, so the press that brought them back is no answer.
+fn Browser.hold_question(mut b: Browser, window: WindowId) {
+    if std.mem.take(mut b.ext.pending) is .Some(p) {
+        if p.window == window { p.since = b.clock }
+        b.ext.pending = .Some(p)
+    }
+}
+
+/// Whether the store asks, or the extension came from there.
+fn Browser.question_from_store(b: Browser, p: Pending) -> bool {
+    if p.question.kind == .Add { return b.is_store_page(p.page) }
+    b.extension(p.question.profile, p.question.extension) is .Some(e) && e.from == .Store
+}
 
 /// The clock went back by this much.
 fn Browser.turn_question_back(mut b: Browser, by: u64) {
@@ -127,14 +159,23 @@ fn Browser.turn_question_back(mut b: Browser, by: u64) {
         p.since -= std.num.min(p.since, by)
         b.ext.pending = .Some(p)
     }
+    if std.mem.take(mut b.ext.adding) is .Some(a) {
+        a.due = earlier(a.due, by)
+        b.ext.adding = .Some(a)
+    }
 }
 
 /// The person pressed an answer in `window`.
 fn Browser.answer_question(mut b: Browser, window: WindowId, profile: ProfileId, request: str, yes: bool) {
     let .Some(p) = b.ext.pending else { return }
     if p.window != window || p.question.profile != profile || p.question.request != request { return }
-    if yes && b.clock < p.since + READ_MS { return }
+    if b.question_is_new(window) { return }
+    let adding: Option<Adding> = .None
+    if yes && p.question.kind == .Add {
+        adding = .Some(Adding { window, question: p.question.clone(), n: p.n, face: p.face, from_store: b.question_from_store(p), due: .Some(b.clock + ADDING_MS) })
+    }
     b.ext.pending = .None
+    b.ext.adding = move adding
     b.answer_extension(request, yes)
 }
 

@@ -1,0 +1,58 @@
+/// An import in the app: read on another thread, from a home that the test makes up.
+namespace linux
+
+fn import_act(handle: u64, move act: app.ImportAct) needs { Live } {
+    let id = first_window(handle)
+    handle_events(handle, [app.Event.Message { window: id, msg: .Import { act: move act } }])
+}
+
+/// Lets the work go on until the import stands at `stage`.
+fn await_import(handle: u64, stage: app.ImportStage) -> bool needs { Live, engine.fake.Fake } {
+    let until = steady_ms() + 10000
+    while steady_ms() < until {
+        if std.hot.with_box<App, bool>(handle, { a => a.browser.importing().stage == stage }) { return true }
+        engine.fake.Fake.make_readable()
+    }
+    false
+}
+
+test "an import finds a browser, brings what can be read, and leaves the other browser as it was" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, Desktop, Env } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia")?
+        defer dir.close_quiet()
+        // Never the home of whoever runs this.
+        let home = std.sys.Fs.resolve(dir.path())?
+        provide { std.mem.Arena } {
+            assert Env.setenv(std.ffi.CStr.from_str("HOME")?, std.ffi.CStr.from_str(home)?, 1) == 0
+            assert Env.setenv(std.ffi.CStr.from_str("XDG_CONFIG_HOME")?, std.ffi.CStr.from_str("$home/conf")?, 1) == 0
+        }
+        assert std.sys.Env.var("HOME") == .Some(home.clone()) && std.sys.Env.var("XDG_CONFIG_HOME") == .Some("$home/conf")
+        let profile = "$home/conf/google-chrome/Default"
+        std.sys.Fs.make_dir_all(profile)?
+        std.sys.write_text("$profile/Bookmarks", r#"{"roots":{"bookmark_bar":{"children":[{"type":"url","name":"A","url":"https://a.test/"}]}}}"#)?
+        std.sys.write_text("$profile/History", "no database")?
+        let before = std.sys.Fs.list(profile)?
+
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.root = .Some("$home/root") }
+        // As the app makes them at its start.
+        std.sys.Fs.make_dir_all("$home/root/state")?
+        import_act(handle, .Find)
+        // The window's thread is back before the work is done.
+        assert std.hot.with_box<App, app.ImportStage>(handle, { a => a.browser.importing().stage }) == .Finding
+        assert await_import(handle, .Found)
+        import_act(handle, .Choose { id: "chrome", folder: profile.clone() })
+        assert await_import(handle, .Ready)
+        assert std.hot.with_box<App, u64>(handle, { a => a.browser.model.profiles[0].bookmarks.count() }) == 0
+        import_act(handle, .Start)
+        assert await_import(handle, .Done)
+        assert std.hot.with_box<App, u64>(handle, { a => a.browser.model.profiles[0].bookmarks.count() }) == 1
+        let states = std.hot.with_box<App, Vec<app.ImportState>>(handle) { a => [r.state for r in a.browser.importing().rows] }
+        assert states == [app.ImportState.Came { brought: app.Brought { came: 1 }, skipped: 0, part: false }, .Left]
+        assert std.sys.Fs.list(profile)? == before && std.sys.Fs.list("$home/root/import")?.is_empty()
+
+        // The app can end in the middle of one.
+        import_act(handle, .Find)
+        close_app(handle)
+    } }
+}

@@ -21,6 +21,8 @@ priv enum Extent { Nothing, Small, Whole }
 @derive(Copy, Eq)
 priv enum Doing { Nothing, Reading { what: Extent }, Copying { window: WindowId } }
 
+fn Pictures.is_busy(p: Pictures) -> bool { p.doing != .Nothing }
+
 /// Whether there is one that can be shown.
 fn Browser.has_picture(b: Browser) -> bool { b.picture > 0 }
 
@@ -42,7 +44,8 @@ fn Browser.next_picture(mut b: Browser) {
         b.pictures.has = .Small
         b.out.push(.DropPicture)
     }
-    if b.pictures.doing != .Nothing { return }
+    // The platform has one thread for long work.
+    if b.pictures.is_busy() || b.import.doing.is_some() { return }
     if std.mem.take(mut b.pictures.picked) is .Some(picked) {
         b.pictures.doing = .Copying { window: picked.0 }
         b.out.push(.UsePicture { file: .Some(picked.1), whole: true })

@@ -76,7 +76,7 @@ test "covers name what of ours is over the page" {
     assert covers(d.win, 1000.0, 700.0).is_empty()
     d.win.command = .None
     d.win.notice = "Bloodia can't do this yet"
-    assert covers(d.win, 1000.0, 700.0) == [notice_box(page)]
+    assert covers(d.win, 1000.0, 700.0) == [notice_box(page, d.win.notice)]
     d.win.notice = ""
     // A peek means nothing with the sidebar shown.
     d.win.peek = true
@@ -182,7 +182,7 @@ test "a notice leaves the pointer and the keyboard alone" {
     let w = open(d)
     w.input_with(mut d, .Key { key: .Escape }, paint_desk, on_desk)
     click(mut w, mut d, 60.0, 196.0)
-    let at = notice_box(page_area(.Mac, 1000.0, 700.0, 280.0))
+    let at = notice_box(page_area(.Mac, 1000.0, 700.0, 280.0), d.win.notice)
     click(mut w, mut d, at.x + 20.0, at.y + 10.0)
     assert d.did == [Act.TakeTab { id: 1 }, Act.DropTab { id: 1, kept: false }]
 }
@@ -209,7 +209,14 @@ test "a page that has all of the window shares it with the notice alone" {
     assert covers(d.win, 1000.0, 700.0).is_empty()
     assert strays(open(d), all, ui.Rect.new(0.0, 0.0, 0.0, 0.0)) == 0
     d.win.notice = "Bloodia can't do this yet"
-    assert covers(d.win, 1000.0, 700.0) == [notice_box(all)]
+    assert covers(d.win, 1000.0, 700.0) == [notice_box(all, d.win.notice)]
     d.win.frame = .Mac
     assert mac_buttons(d.win) is .None
+}
+
+test "a notice gets the room its words need, and never more than the page has" {
+    let page = ui.Rect.new(281.0, 0.0, 819.0, 700.0)
+    assert notice_box(page, "Link copied").w == 300.0
+    let long = "Make the window wider to open An Extension With A Long Name"
+    assert notice_box(page, long).w > 440.0 && notice_box(page, long.repeat(9)).w == 480.0 && notice_box(page.with_w(320.0), long).w == 304.0
 }

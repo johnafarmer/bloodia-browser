@@ -1,30 +1,33 @@
 /// Who may say yes, to what, and when. Each test plays the engine and the person.
 namespace app
 
-priv const IT: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+const IT: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
 
-priv fn prompt(request: str, kind: str = "install", more: str = "") -> str {
+fn prompt(request: str, kind: str = "install", more: str = "") -> str {
     "{\"requestId\":\"$request\",\"id\":\"$IT\",\"name\":\"It\",\"version\":\"1\",\"type\":\"$kind\",\"icon\":\"\",\"permissions\":[\"Read what you copy\"]$more}"
 }
 
 /// Two tabs, with people asked about extensions.
-priv fn questioned() -> Browser {
+fn questioned() -> Browser {
     let b = browsing(2)
     b.ext.shown = true
     b.set_clock(10000)
     b
 }
 
-priv fn Browser.asks(mut b: Browser, prompt: str, page: Option<PageId>, folder: str = "") -> str { brief(b.on(extension_asked(folder, page, prompt) ?? .Tick)) }
+/// What the engine is told of the question. The panel for it moves the keyboard and covers the page, which is not told here.
+fn Browser.asks(mut b: Browser, prompt: str, page: Option<PageId>, folder: str = "") -> str { answers_in(b.on(extension_asked(folder, page, prompt) ?? .Tick)) }
 
-priv fn Browser.store_asks(mut b: Browser, request: str = "q1") -> str { b.asks(prompt(request), .Some(b.page_at(1))) }
+priv fn answers_in(ops: Vec<EngineOp>) -> str { std.text.join([op.brief() for op in ops if op is .Extension { .. }], ", ") }
 
-priv fn Browser.answers(mut b: Browser, request: str, yes: bool, profile: ProfileId = DEFAULT_PROFILE, window: u64 = 0) -> Vec<str> {
+fn Browser.store_asks(mut b: Browser, request: str = "q1") -> str { b.asks(prompt(request), .Some(b.page_at(1))) }
+
+fn Browser.answers(mut b: Browser, request: str, yes: bool, profile: ProfileId = DEFAULT_PROFILE, window: u64 = 0) -> Vec<str> {
     [op.brief() for op in b.on(.Message { window: b.window(window), msg: .UseExtension { profile, act: .Answer { request: request.clone(), yes } } }) if op is .Extension { .. }]
 }
 
 /// The person has had time to read it.
-priv fn Browser.reads(mut b: Browser) { b.set_clock(b.clock + READ_MS) }
+fn Browser.reads(mut b: Browser) { b.set_clock(b.clock + READ_MS) }
 
 test "while nobody is asked, every question gets a no and the person is told" {
     let b = browsing(2)
@@ -44,9 +47,11 @@ test "a yes is what the person pressed, after they could read it, and only once"
     assert b.answers("q1", true).is_empty() && b.answers("q1", false).is_empty()
 }
 
-test "a no counts at once" {
+test "a no counts only after the same time" {
     let b = questioned()
     let _ = b.store_asks()
+    assert b.answers("q1", false).is_empty() && b.extension_question(b.window(0)).is_some()
+    b.reads()
     assert b.answers("q1", false) == ["no q1"]
 }
 
@@ -113,7 +118,7 @@ test "a question the engine gives up is gone, without an answer" {
     let b = questioned()
     let _ = b.store_asks()
     assert brief(b.on(.Extension { news: .Withdrawn { request: "q9" } })) == "" && b.extension_question(b.window(0)).is_some()
-    assert brief(b.on(.Extension { news: .Withdrawn { request: "q1" } })) == "" && b.extension_question(b.window(0)).is_none()
+    assert answers_in(b.on(.Extension { news: .Withdrawn { request: "q1" } })) == "" && b.extension_question(b.window(0)).is_none()
 }
 
 test "to be added, a page that shows has to ask, in its own profile" {

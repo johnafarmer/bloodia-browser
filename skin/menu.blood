@@ -16,17 +16,16 @@ priv fn MenuItem.height(item: MenuItem) -> f32 {
     match item { .Entry { .. } => MENU_ROW, .Line => MENU_LINE }
 }
 
-fn menu(mut v: ui.View<Act>, m: MenuView, hots: Vec<Hot>, look: Look) {
+fn menu(mut v: ui.View<Act>, win: WindowView, m: MenuView, look: Look) {
     let p = look.p
     let at = menu_box(m, look.w, look.h)
-    // A press anywhere else closes the menu and does nothing more.
     let over = v.style(ui.Style { overlay: true })
     place(mut v, "menu", ui.Rect.new(0.0, 0.0, look.w, look.h), over) { mut v =>
         v.key(.Escape, ui.Mods {}, .CloseMenu)
-        hot(mut v, hots)
+        hot(mut v, win.keys)
         place(mut v, "away", ui.Rect.new(0.0, 0.0, look.w, look.h), ui.StyleId.none()) { mut _v => }
-        closes_outside(mut v, at, .CloseMenu)
-        if m.kind == .Profile { framed(mut v, "panel", at, look) { mut v => entries(mut v, m, at.w, look) } }
+        closes_outside(mut v, at, .CloseMenu, win.extensions_beside(at, look))
+        if m.kind != .Context { framed(mut v, "panel", at, look) { mut v => entries(mut v, m, at.w, look) } }
         else {
             let panel = v.style(ui.Style {
                 bg: .Some(p.overlay), border_w: 1.0, border: .Some(p.frame), shadow_blur: 24.0, shadow_dy: 12.0, shadow_alpha: 0.5
@@ -45,24 +44,31 @@ priv fn entries(mut v: ui.View<Act>, m: MenuView, w: f32, look: Look) {
             .Line => fill(mut v, "line-$i", ui.Rect.new(MENU_PAD + 9.0, y + 4.0, w - (MENU_PAD + 9.0) * 2.0, 1.0), look.p.line)
             .Entry { id, label, keys, enabled, checked } => {
                 let active = enabled && m.active is .Some(a) && a == id
-                menu_row(mut v, id, label, keys, enabled, checked, active, spot, look)
+                menu_row(mut v, id, label, keys, enabled, checked, active, if m.kind == .Extension { 13.0 } else { 31.0 }, spot, look)
             }
         }
         y += tall
     }
 }
 
-/// Closes what is at `at` when the button goes down anywhere else.
-fn closes_outside(mut v: ui.View<Act>, at: ui.Rect, act: Act) {
+/// Closes what is at `at` when the button goes down anywhere else. The press does nothing more, except on one of `beside`:
+/// extensions' buttons, where it opens what that extension has.
+fn closes_outside(mut v: ui.View<Act>, at: ui.Rect, act: Act, move beside: Vec<(str, ui.Rect)> = []) {
     v.on_input() { move e =>
-        if !(e.kind is .Down { .. }) { .Pass } else if at.contains(e.x, e.y) { .Take } else { .Send(act.clone()) }
+        if !(e.kind is .Down { .. }) { .Pass } else if at.contains(e.x, e.y) { .Take } else { .Send(pressed_beside(e, beside) ?? act.clone()) }
     }
+}
+
+fn pressed_beside(e: ui.InputEvent, beside: Vec<(str, ui.Rect)>) -> Option<Act> {
+    if !(e.kind is .Down { button: .Left, .. }) || asks_menu(e) { return .None }
+    for b in beside { if b.1.contains(e.x, e.y) { return .Some(.SwitchExtension { id: b.0.clone() }) } }
+    .None
 }
 
 /// The row `id` of the open menu, for the app to give the keyboard to.
 pub fn menu_entry(id: u64) -> ui.Id { ui.key("window").child("menu").child("in").child("panel").child("in").child("entry-$id").child("in").child("hit") }
 
-priv fn menu_row(mut v: ui.View<Act>, id: u64, label: str, keys: str, enabled: bool, checked: bool, active: bool, at: ui.Rect, look: Look) {
+priv fn menu_row(mut v: ui.View<Act>, id: u64, label: str, keys: str, enabled: bool, checked: bool, active: bool, x: f32, at: ui.Rect, look: Look) {
     let p = look.p
     let key = "entry-$id"
     let over = enabled && (active || v.hover_within(v.scope_id().child(key).child("in")))
@@ -82,6 +88,6 @@ priv fn menu_row(mut v: ui.View<Act>, id: u64, label: str, keys: str, enabled: b
             right = words_before(mut v, "keys", keys, right, at.h, ink) - 12.0
         }
         let ink = if !enabled { p.off } else if over { p.bright } else { p.text }
-        words(mut v, "label", label, ui.Rect.new(31.0, 0.0, right - 31.0, at.h), Ink { color: ink, under, under_end: under })
+        words(mut v, "label", label, ui.Rect.new(x, 0.0, right - x, at.h), Ink { color: ink, under, under_end: under })
     }
 }

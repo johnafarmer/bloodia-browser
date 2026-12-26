@@ -1,0 +1,202 @@
+/// What Bloodia knows of a profile's extensions, and how sure that is.
+///
+/// Each request for the engine's list has a number, counted up in the profile. Any answer to a change, any change without one and
+/// any news of a change make what is known old. **Only a list that was asked for after that counts, and only if it is newer than the
+/// last one taken.** So the order in which answers come never matters. When no such list comes, nothing is said of what an
+/// extension may do, rather than what was true once.
+namespace app
+
+struct Shelf {
+    profile: ProfileId
+    items: Vec<Extension> = []
+    parts: Vec<ExtensionParts> = []
+    /// How many the engine has turned off because they want more, and the request that told it.
+    waiting: u64 = 0
+    waiting_from: u64 = 0
+    /// The last request for a list, the first one that counts now, and the one whose list was taken last.
+    asked: u64 = 0
+    needs: u64 = 1
+    taken: u64 = 0
+    /// When to ask again.
+    due: Option<u64> = .None
+    /// How long a list that counts may take from when what is known became old. After that it is `lost`.
+    until: Option<u64> = .None
+    lost: bool = false
+    /// What the last list says about all that a person can change. `items` has the choices since in it.
+    told: Vec<Told> = []
+    choices: Vec<MadeChange> = []
+}
+
+struct Told { id: str, on: bool, sites: SiteAccess, chosen: Vec<str>, pinned: Option<u64>, in_private: bool }
+
+/// A change the person made that is in no list yet. The time counts once, from the press: at `until` one the engine has not
+/// answered counts as refused, and without a list that has it nothing is known any more.
+struct MadeChange { extension: str, change: ExtensionChange, shown: bool, until: u64, answered: bool = false }
+
+/// How long the engine may take to answer.
+const ANSWER_MS: u64 = 10000
+/// The engine tells of one change several times. It is asked once for all that come within this time.
+const GATHER_MS: u64 = 50
+
+/// The engine has opened the profile. Without this question it would report nothing.
+fn Browser.meet_extensions(mut b: Browser, profile: ProfileId) {
+    if b.shelf(profile).is_some() { return }
+    b.ext.shelves.push(Shelf { profile })
+    b.list_extensions(b.ext.shelves.len() - 1)
+}
+
+/// They are to be shown. The engine is asked each time, so that nothing missed before stays.
+fn Browser.need_extensions(mut b: Browser, profile: ProfileId) {
+    if b.shelf(profile) is .Some(i) { b.list_extensions(i) } else { b.look_at_extensions(profile) }
+    if b.shelf(profile) is .Some(i) && !b.ext.shelves[i].is_known() { b.ext.shelves[i].wait_for_list(b.clock) }
+}
+
+/// Somebody waits for a list from here on, unless they do already.
+priv fn Shelf.wait_for_list(mut s: Shelf, now: u64) { if s.until.is_none() && !s.lost { s.until = .Some(now + ANSWER_MS) } }
+
+/// What to say of a profile without any.
+fn Browser.no_extensions(b: Browser, profile: ProfileId) -> skin.NoExtensions {
+    let .Some(i) = b.shelf(profile) else { return .Waiting }
+    if b.ext.shelves[i].lost { .Unreadable } else if b.ext.shelves[i].taken > 0 { .None } else { .Waiting }
+}
+
+/// Whether nothing true can be said about what the profile's extensions may do.
+fn Browser.lost_extensions(b: Browser, profile: ProfileId) -> bool { if b.shelf(profile) is .Some(i) { b.ext.shelves[i].lost } else { false } }
+
+/// Whether the last list still holds, but for choices that are under way.
+fn Shelf.is_known(s: Shelf) -> bool { s.taken >= s.needs }
+
+/// Whether a choice about this extension may not be in the list that is known.
+fn Browser.is_changing(b: Browser, profile: ProfileId, id: str) -> bool {
+    let .Some(i) = b.shelf(profile) else { return false }
+    !b.ext.shelves[i].is_known() || b.ext.shelves[i].choices.any({ c => c.extension == id })
+}
+
+priv fn Browser.list_extensions(mut b: Browser, i: u64) {
+    b.ext.shelves[i].due = .None
+    b.ext.shelves[i].asked += 1
+    b.out.push(.Extension { op: .List { profile: b.ext.shelves[i].profile, number: b.ext.shelves[i].asked } })
+}
+
+/// What is known is old from now on.
+fn Browser.know_less(mut b: Browser, i: u64) {
+    b.ext.shelves[i].needs = b.ext.shelves[i].asked + 1
+    b.ext.shelves[i].wait_for_list(b.clock)
+    // Nobody should look at a page without anything on it for longer than it takes.
+    if b.ext.shelves[i].due.is_none() { b.ext.shelves[i].due = .Some(b.clock + if b.ext.shelves[i].lost { 0 } else { GATHER_MS }) }
+}
+
+/// The engine's list. False when it does not count.
+fn Browser.take_list(mut b: Browser, i: u64, number: u64, items: Vec<Extension>) -> bool {
+    if number < b.ext.shelves[i].needs || number <= b.ext.shelves[i].taken { return false }
+    b.ext.shelves[i].taken = number
+    b.ext.shelves[i].until = .None
+    b.ext.shelves[i].lost = false
+    b.ext.shelves[i].items = items.clone()
+    b.ext.shelves[i].told = [Told { id: e.id.clone(), on: e.on, sites: e.sites, chosen: e.chosen.clone(), pinned: e.pinned, in_private: e.in_private } for e in items]
+    b.ext.shelves[i].choices.retain { c => !c.answered }
+    b.show_choices(i)
+    true
+}
+
+fn Shelf.take_waiting(mut s: Shelf, number: u64, count: u64) {
+    if number < s.needs || number < s.waiting_from { return }
+    s.waiting = count
+    s.waiting_from = number
+}
+
+fn Shelf.list_failed(mut s: Shelf, number: u64) {
+    if s.is_known() || number < s.needs || number != s.asked { return }
+    s.lose()
+}
+
+priv fn Shelf.lose(mut s: Shelf) {
+    s.until = .None
+    s.lost = true
+}
+
+/// The engine has answered a change, in time or not.
+fn Browser.change_over(mut b: Browser, profile: ProfileId, id: str, change: ExtensionChange, done: bool) {
+    let .Some(i) = b.shelf(profile) else { return }
+    if b.ext.shelves[i].choices.find_index({ c => !c.answered && c.extension == id && c.change == change }) is .Some(k) {
+        b.ext.shelves[i].choices[k].answered = true
+        if !done { b.ext.shelves[i].choices[k].shown = false }
+        b.show_choices(i)
+    } else { b.ext.shelves[i].lose() } // Its time was over long ago.
+    b.know_less(i)
+}
+
+/// Everything as the engine last told it, with the person's choices since over it.
+fn Browser.show_choices(mut b: Browser, i: u64) {
+    let told = b.ext.shelves[i].told.clone()
+    for e in mut b.ext.shelves[i].items {
+        let .Some(k) = told.find_index({ t => t.id == e.id }) else { continue }
+        // `show_ublock_as_it_is` says that of the one that comes with Bloodia.
+        if !e.is_built_in() { e.on = told[k].on }
+        e.sites = told[k].sites
+        e.chosen = told[k].chosen.clone()
+        e.pinned = told[k].pinned
+        e.in_private = told[k].in_private
+    }
+    for c in b.ext.shelves[i].choices.clone() {
+        if !c.shown { continue }
+        for e in mut b.ext.shelves[i].items { if e.id == c.extension { e = e.after(c.change) } }
+        b.pin_at_once(i, c.extension, c.change)
+    }
+}
+
+/// How the extension is once the engine has done this. A site that is asked for is not there before the engine has given it. Which
+/// sites come back with "Chosen sites", and which it asks for in all, only the engine knows.
+priv fn Extension.after(e: Extension, change: ExtensionChange) -> Extension {
+    let next = e.clone()
+    match change {
+        .Turn { on } => next.on = on
+        .Reach { sites } => { next.sites = sites; next.chosen = [] }
+        .Site { site, on: false } => {
+            next.chosen.retain { x => x != site }
+            if next.chosen.is_empty() { next.sites = .OnPress }
+        }
+        .InPrivate { on } => next.in_private = on
+        _ => {}
+    }
+    next
+}
+
+fn Browser.say_unchanged(mut b: Browser) { if b.ext.shown && b.focus is .Some(window) { b.say(window, "Could not change this extension") } }
+
+/// When `ask_late_extensions` next has something to do.
+fn Browser.extensions_due(b: Browser) -> Option<u64> {
+    let next: Option<u64> = .None
+    for s in b.ext.shelves {
+        for at in [s.due, s.until] { if at is .Some(t) { next = .Some(std.num.min(t, next ?? t)) } }
+        for c in s.choices { if !c.answered || !s.lost { next = .Some(std.num.min(c.until, next ?? c.until)) } }
+    }
+    next
+}
+
+fn Browser.ask_late_extensions(mut b: Browser) {
+    let now = b.clock
+    for i in 0..b.ext.shelves.len() {
+        if (b.ext.shelves[i].until is .Some(at) && now >= at) || b.ext.shelves[i].choices.any({ c => now >= c.until }) { b.ext.shelves[i].lose() }
+        b.give_up_changes(i)
+        if b.ext.shelves[i].due is .Some(at) && now >= at { b.list_extensions(i) }
+    }
+}
+
+/// Changes without an answer count as refused.
+priv fn Browser.give_up_changes(mut b: Browser, i: u64) {
+    let now = b.clock
+    let late = [c.change.clone() for c in b.ext.shelves[i].choices if !c.answered && now >= c.until]
+    if late.is_empty() { return }
+    b.ext.shelves[i].choices.retain { c => c.answered || now < c.until }
+    b.show_choices(i)
+    b.know_less(i)
+    if late.any({ c => !(c is .Turn { on: true }) }) { b.say_unchanged() }
+}
+
+/// The clock went back by this much.
+fn Shelf.turn_back(mut s: Shelf, by: u64) {
+    s.due = earlier(s.due, by)
+    s.until = earlier(s.until, by)
+    for c in mut s.choices { c.until -= std.num.min(c.until, by) }
+}

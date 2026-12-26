@@ -1,0 +1,20 @@
+/// Firefox's bookmarks as the tree Bloodia saves its own as.
+namespace importer
+
+/// The toolbar becomes the bar. The menu and the phone's keep their folders among the others.
+pub fn firefox_tree(places: Vec<Place>) -> app.SavedBookmarks {
+    let tree = app.SavedBookmarks { bar: [], other: [] }
+    // For each place, whether it goes on the bar, and the depth of what lies in it.
+    let spots: Vec<(bool, u64)> = []
+    for p in places {
+        if p.role is .Some(role) {
+            if role == .Toolbar || role == .Other { spots.push((role == .Toolbar, 0)); continue }
+        }
+        // A parent always stands before what it holds.
+        let (bar, depth): (bool, u64) = if p.parent is .Some(i) { spots.get_cloned(i) ?? (false, 0) } else { (false, 0) }
+        spots.push((bar, depth + 1))
+        let made = app.SavedBookmark { depth, title: p.title.clone(), address: p.address.clone(), added: p.added }
+        if bar { tree.bar.push(move made) } else { tree.other.push(move made) }
+    }
+    tree
+}

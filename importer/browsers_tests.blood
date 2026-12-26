@@ -1,0 +1,197 @@
+namespace importer
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+/// Easier to read than with every quote escaped.
+fn json(text: str) -> str { text.replace("'", "\"") }
+
+fn on(system: System, home: str) -> Places { Places { system, home: home.clone() } }
+
+fn shown(found: Vec<Found>) -> Vec<str> {
+    [std.text.join(["${f.id}${if f.refused { "!" } else { "" }}:", std.text.join([p.name.clone() for p in f.profiles], ",")], "") for f in found]
+}
+
+test "Chrome's profiles come with the names a person gave them, the one in use first" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        let root = "$h/.config/google-chrome"
+        put("$root/Local State", json("{'profile':{'last_used':'Profile 2','info_cache':{'Default':{'name':'Home'},'Profile 2':{'name':'  Work\\n\\u2713 '},'Gone':{'name':'Gone'}}}}"))?
+        put("$root/Default/Preferences", "{}")?
+        put("$root/Default/Bookmarks", "{}")?
+        put("$root/Profile 2/History", "x")?
+        put("$root/Profile 2/Login Data", "x")?
+        put("$root/Profile 2/Sessions/Session_1", "x")?
+        // Not in the list, and one with no name.
+        put("$root/Profile 7/AccountBookmarks", "{}")?
+        put("$root/Profile 7/Preferences", "{}")?
+        put("$root/System Profile/Preferences", "{}")?
+        let found = find_browsers(on(.Linux, h))
+        assert shown(found) == ["chrome:Work\u{2713},Home,Profile 3"]
+        assert found[0].profiles[0].folder == "$root/Profile 2" && found[0].profiles[0].kinds == [.History, .Tabs, .Passwords]
+        assert found[0].profiles[1].kinds == [.Bookmarks, .Extensions] && found[0].profiles[2].kinds == [.Bookmarks, .Extensions]
+    } }
+}
+
+test "a folder with any number of names holds nothing up, and the ones the browser lists are found all the same" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        let root = "$h/Library/Application Support/com.operasoftware.Opera"
+        for i in 0..MAX_TRIED + 50 {
+            std.sys.Fs.make_dir_all("$root/Profile a$i")?
+            std.sys.Fs.make_dir_all("$root/_side_profiles/a$i")?
+        }
+        // Behind all the others in the order of their names.
+        for name in ["Default", "Profile y", "Profile z", "_side_profiles/z"] { put("$root/$name/Preferences", "{}")? }
+        put("$root/Local State", json("{'profile':{'last_used':'Profile z','info_cache':{'Profile z':{'name':'Mine'}}}}"))?
+        assert shown(find_browsers(on(.Mac, h))) == ["opera:Mine,Default"]
+        // As many in the file of Firefox, each named as the one that is open.
+        let ini = "[Profile0]\nName=One\nPath=a\n[Profile1]\nName=Two\nPath=b\n[Install1]\nDefault=b\n"
+        for i in 0..MAX_PROFILES + 50 { ini.push("[Install$i]\nDefault=x$i\n") }
+        ini.push("[Install9]\nDefault=a\n")
+        put("$h/Library/Application Support/Firefox/profiles.ini", ini)?
+        for name in ["a", "b"] { put("$h/Library/Application Support/Firefox/$name/places.sqlite", "x")? }
+        assert shown(find_browsers(on(.Mac, h))) == ["firefox:Two,One", "opera:Mine,Default"]
+    } }
+}
+
+test "a damaged list of profiles hides none of them" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        for text in ["", "{", "[1]", json("{'profile':7}"), json("{'profile':{'info_cache':[],'last_used':4}}"), json("{'profile':{'info_cache':{'../../etc':{'name':'x'},'/etc':{},'':{},'Default':5}}}")] {
+            put("$h/.config/chromium/Local State", text)?
+            put("$h/.config/chromium/Default/Bookmarks", "{}")?
+            put("$h/etc/Preferences", "{}")?
+            assert shown(find_browsers(on(.Linux, h))) == ["chromium:Default"]
+        }
+    } }
+}
+
+test "nothing inside a browser's folder may be a link, and the way to it may" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        let root = "$h/.config/google-chrome"
+        put("$h/private/Bookmarks", "{}")?
+        put("$root/Default/Preferences", "{}")?
+        std.sys.Fs.symlink("$h/private/Bookmarks", "$root/Default/Bookmarks")?
+        std.sys.Fs.symlink("$h/private", "$root/Profile 1")?
+        std.sys.Fs.symlink("$root/Default", "$root/Profile 2")?
+        // A folder that begins the same is not inside.
+        put("$h/.config/google-chrome-other/Preferences", "{}")?
+        std.sys.Fs.symlink("$h/.config/google-chrome-other", "$root/Profile 3")?
+        let found = find_browsers(on(.Linux, h))
+        assert shown(found) == ["chrome:Default"] && found[0].profiles[0].kinds == [.Extensions]
+        std.sys.Fs.make_dir_all("$h/other")?
+        std.sys.Fs.symlink("$h/.config", "$h/other/.config")?
+        assert find_browsers(Places { system: .Linux, home: "$h/other" }) == found
+    } }
+}
+
+test "Firefox is found in its new folder and its old one, once each, and the profile it opens is first" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        let ini = "[Profile0]\nName=Old\nIsRelative=1\nPath=Profiles/a.old\nDefault=1\n\n[Profile1]\r\nName=Mine\r\nPath=Profiles/b.new\r\n[Profile2]\nName=Else\nIsRelative=0\nPath=$h/else\n[Profile3]\nPath=../out\n[InstallAB]\nDefault=Profiles/b.new\nLocked=1\n"
+        put("$h/.config/mozilla/firefox/profiles.ini", ini)?
+        put("$h/.config/mozilla/firefox/Profiles/a.old/places.sqlite", "x")?
+        put("$h/.config/mozilla/firefox/Profiles/b.new/logins.db", "x")?
+        put("$h/.config/mozilla/firefox/Profiles/b.new/sessionstore-backups/recovery.jsonlz4", "x")?
+        put("$h/else/places.sqlite", "x")?
+        put("$h/.config/mozilla/out/places.sqlite", "x")?
+        let found = find_browsers(on(.Linux, h))
+        assert shown(found) == ["firefox:Mine,Old"]
+        assert found[0].profiles[0].kinds == [.Tabs, .Passwords] && found[0].profiles[1].kinds == [.Bookmarks, .History]
+        std.sys.Fs.make_dir_all("$h/.mozilla")?
+        std.sys.Fs.symlink("$h/.config/mozilla/firefox", "$h/.mozilla/firefox")?
+        assert shown(find_browsers(on(.Linux, h))) == ["firefox:Mine,Old"]
+        put("$h/.zen/profiles.ini", "[Profile0]\nPath=z\nDefault=1\n")?
+        put("$h/.zen/z/places.sqlite", "x")?
+        assert shown(find_browsers(on(.Linux, h))) == ["firefox:Mine,Old", "zen:Profile 1"]
+    } }
+}
+
+test "the folder a person set for settings is looked in as well" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        put("$h/conf/BraveSoftware/Brave-Browser/Default/Preferences", "{}")?
+        put("$h/conf/.mozilla/firefox/profiles.ini", "[Profile0]\nPath=a\n")?
+        assert find_browsers(on(.Linux, h)).is_empty()
+        assert shown(find_browsers(Places { system: .Linux, home: h.clone(), config: .Some("$h/conf") })) == ["brave:Default"]
+    } }
+}
+
+test "the Mac has its own folders, with Dia, Arc, Opera and Safari, and Linux has none of these" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        let support = "$h/Library/Application Support"
+        put("$support/Dia/User Data/Default/History", "x")?
+        put("$support/Arc/User Data/Default/History", "x")?
+        put("$support/Arc/User Data/Default/Bookmarks", "{}")?
+        put("$support/Arc/User Data/Default/Sessions/Session_1", "x")?
+        put("$support/com.operasoftware.Opera/Bookmarks", "{}")?
+        put("$support/com.operasoftware.Opera/_side_profiles/s1/Preferences", "{}")?
+        put("$h/Library/Safari/History.db", "x")?
+        put("$h/.config/dia/Default/History", "x")?
+        let found = find_browsers(on(.Mac, h))
+        assert shown(found) == ["dia:Default", "arc:Default", "safari:Safari", "opera:Opera,Profile 2"]
+        assert found[1].profiles[0].kinds == [.History] && found[2].profiles[0].kinds == [.History]
+        put("$support/Arc/StorableSidebar.json", "{}")?
+        assert find_browsers(on(.Mac, h))[1].profiles[0].kinds == [.History, .Bookmarks, .Tabs]
+        assert find_browsers(on(.Linux, h)).is_empty()
+    } }
+}
+
+test "a folder the system keeps closed is not the same as none, on a real disk" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-importer")?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        put("$home/Library/Safari/Bookmarks.plist", "x")?
+        put("$home/Library/Application Support/Google/Chrome/Default/Preferences", "{}")?
+        let places = Places { system: .Mac, home: home.clone() }
+        assert shown(find_browsers(places)) == ["chrome:Default", "safari:Safari"]
+        let closed = std.sys.Fs.open("$home/Library/Safari", .Read)?
+        defer std.sys.Fs.close_quiet(move closed)
+        std.sys.set_file_mode(closed, 0)?
+        let found = find_browsers(places)
+        std.sys.set_file_mode(closed, 0o700)?
+        assert shown(found) == ["chrome:Default", "safari!:"]
+    } }
+}
+
+test "looking changes nothing and opens no file but the one with the names" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia-importer")?
+        defer dir.close_quiet()
+        let root = "${dir.path()}/.config/google-chrome"
+        put("$root/Default/History", "x")?
+        put("$root/Default/Preferences", "{}")?
+        // A file nobody may open is still seen to be there.
+        let shut = std.sys.Fs.open("$root/Default/History", .Read)?
+        defer std.sys.Fs.close_quiet(move shut)
+        std.sys.set_file_mode(shut, 0)?
+        let before = std.sys.Fs.stat("$root/Default")?
+        assert find_browsers(Places { system: .Linux, home: dir.path().clone() })[0].profiles[0].kinds == [.History, .Extensions]
+        assert std.sys.Fs.stat("$root/Default")? == before && std.sys.Fs.list("$root/Default")?.len() == 2
+    } }
+}
+
+test "what macOS answers for a closed folder counts as refused" {
+    // EPERM, "Operation not permitted". A folder closed by its mode gives EACCES.
+    assert std.sys.io_of(1, "").kind == .Denied && std.sys.io_of(13, "").kind == .Denied
+}

@@ -17,7 +17,7 @@ priv fn typed_field(text: str, chosen: u64) -> ui.TextField {
     typed_at(text, text.len(), chosen)
 }
 
-priv fn typed_at(text: str, anchor: u64, cursor: u64) -> ui.TextField {
+fn typed_at(text: str, anchor: u64, cursor: u64) -> ui.TextField {
     let f = ui.TextField {}
     f.set(text)
     f.select(anchor, cursor)
@@ -283,6 +283,8 @@ fn more_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
             list.push(Scene { name: "settings-$name$end", w, h, win, typing: true })
         }
         site_scenes(sites, light, end, mut list)
+        extension_settings_scenes(sites, light, end, mut list)
+        extension_page_scenes(sites, light, end, mut list)
         list.push(Scene { name: "settings-focus$end", w: 1000.0, h: 700.0, win: with_settings(sites, .Linux, light), tabs: 25 })
 
         list.push(Scene { name: "find$end", w: 1440.0, h: 960.0, win: with_find(sites, .Mac, light, "fast", .Some((17, 3))), typing: true, page: true })

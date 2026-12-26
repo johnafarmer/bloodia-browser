@@ -1,0 +1,60 @@
+namespace app
+
+fn marked(pages: [(str, str)]) -> Bookmarks {
+    let b = Bookmarks.new()
+    for (title, url) in pages { assert b.save(url, title, into(BOOKMARKS_BAR), 1).is_some() }
+    b
+}
+
+test "a page that is only saved is found by its name and its address, but never completed" {
+    let marks = marked([("Bread recipes", "https://baking.test/bread")])
+    assert lines(suggest(asked("bread"), [], [], marks)) == ["https://baking.test/bread", "? bread"]
+    let s = suggest(asked("baki"), [], [], marks)
+    assert s.completion == "" && s.rows[0] == Suggestion.Page { title: "Bread recipes", url: "https://baking.test/bread" }
+    assert lines(suggest(asked("zebra"), [], [], marks)) == ["? zebra"] && suggest(asked(""), [], [], marks).rows.is_empty()
+}
+
+test "a page that is saved and was visited is there once, by the name the person gave it" {
+    let history = [page("Home", "https://a.test/x", 3, 1), page("Part", "https://a.test/x#part", 1, 0)]
+    let marks = marked([("Garden", "https://a.test/x")])
+    for typed in ["garden", "home", "a.test/x", "a.te"] {
+        let rows = lines(suggest(asked(typed), [], history, marks))
+        assert [r.clone() for r in rows if r.starts_with("https://a.test/x")].len() == 1
+    }
+    assert suggest(asked("garden"), [], history, marks).rows[0] == Suggestion.Page { title: "Garden", url: "https://a.test/x" }
+    assert suggest(asked("a.test/x"), [], history, marks).rows[0] == Suggestion.Page { title: "Garden", url: "https://a.test/x" }
+}
+
+test "a saved page that is open is offered as its tab, once, also by the bookmark's name" {
+    let tabs = [tab(1, "Inbox (3)", "https://mail.test/"), tab(2, "Other", "https://b.test/")]
+    let marks = marked([("Letters", "https://mail.test/")])
+    assert lines(suggest(asked("letters"), tabs, [], marks)) == ["tab 1", "? letters"]
+    assert lines(suggest(asked("mail"), tabs, [page("Inbox", "https://mail.test/", 5, 0)], marks)) == ["tab 1", "? mail"]
+}
+
+test "a bookmark goes before a page that fits as well and was seen as often" {
+    let history = [page("Cat one", "https://a.test/", 2, 1), page("Cat two", "https://b.test/", 2, 1), page("Cat old", "https://c.test/", 1, 90)]
+    assert lines(suggest(asked("cat"), [], history, marked([("", "https://b.test/")])))[0] == "https://b.test/"
+    // Never visited goes before hardly ever and long ago, and behind often and lately.
+    let never = lines(suggest(asked("cat"), [], history[2..3], marked([("Cat new", "https://d.test/")])))
+    assert never == ["https://d.test/", "? cat", "https://c.test/"]
+    let often = [page("Cat one", "https://a.test/", 60, 0)]
+    assert lines(suggest(asked("cat"), [], often, marked([("Cat new", "https://d.test/")])))[0] == "https://a.test/"
+}
+
+test "folders are not offered, and the page on screen goes last" {
+    let marks = marked([("Cat here", "https://a.test/"), ("Cat there", "https://b.test/")])
+    let _ = marks.make_folder("Cat folder", into(BOOKMARKS_BAR), 1)
+    let s = suggest(Asked { current: .Some(1), ..asked("cat") }, [tab(1, "Cat here", "https://a.test/")], [], marks)
+    assert lines(s) == ["https://b.test/", "? cat", "https://a.test/"]
+}
+
+test "the command bar finds what the profile has saved, and no other's" {
+    let b = browsing(1)
+    assert b.model.make_profile("Work", 7)
+    let _ = b.bookmark(.Save { address: "https://saved.test/", title: "Bread", place: into(BOOKMARKS_BAR) })
+    let _ = b.send(.Bookmark { profile: ProfileId { n: 7 }, act: .Save { address: "https://work.test/", title: "Bread at work", place: into(BOOKMARKS_BAR) } })
+    let _ = b.send(.Do { command: .NewTab })
+    b.type_home(0, "bread")
+    assert lines(Suggestions { rows: b.screens[0].chrome.home.rows.clone(), completion: "" }) == ["? bread", "https://saved.test/"]
+}

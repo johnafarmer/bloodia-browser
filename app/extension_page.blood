@@ -1,0 +1,349 @@
+/// The page of one extension in the settings: turning it on and off, what it may do, the sites it may read and change, where it
+/// shows, and removing it.
+///
+/// It is made anew from what the engine said last, so a change from elsewhere shows at once, and one that is gone takes its page
+/// along. Every press goes by the engine's name for the extension and by its pattern for a site, in the profile that was drawn.
+/// What the engine does not say itself is never claimed.
+namespace app
+
+/// The page of one extension.
+@derive(Eq, Show)
+struct ExtensionPage {
+    id: str
+    /// It asks whether to remove it.
+    removing: bool = false
+    /// The question was asked for from elsewhere. The page brings it into sight, with the keyboard on it, once it shows itself.
+    to_question: bool = false
+}
+
+/// What the person does with the sites on it.
+struct ReachEdit {
+    /// They have picked "Chosen sites", and the engine has none yet.
+    choosing: bool = false
+    field: ui.TextField = ui.TextField {}
+    /// The site the engine was asked to add, as a pattern, and how many there were before.
+    asked: str = ""
+    before: u64 = 0
+    /// What was typed names no site.
+    unreadable: bool = false
+}
+
+priv const PAGE_ON: str = "extension-on"
+priv const PAGE_PIN: str = "extension-pin"
+priv const PAGE_OPTIONS: str = "extension-options"
+priv const PAGE_STORE: str = "extension-store"
+const PAGE_REMOVE: str = "extension-remove"
+
+/// Which page it is. Everything pressed on it names it, and on any other page such a press does nothing: it can end after the
+/// page has changed.
+priv fn paged_name(profile: ProfileId, id: str) -> str { "${profile.n} $id" }
+
+/// A control of the page as the settings name it.
+priv fn page_option(kind: str, profile: ProfileId, id: str) -> str { "$kind ${paged_name(profile, id)}" }
+
+fn Browser.paged_name(b: Browser, s: u64) -> str { if b.paged(s) is .Some((profile, e)) { paged_name(profile, e.id) } else { "" } }
+
+fn Browser.on_page(b: Browser, s: u64, kind: str) -> str { "$kind ${b.paged_name(s)}" }
+
+fn Browser.still_pages(b: Browser, s: u64, of: str) -> bool { !of.is_empty() && b.paged_name(s) == of }
+
+/// The extension whose page window `s` shows, with its profile.
+fn Browser.paged(b: Browser, s: u64) -> Option<(ProfileId, Extension)> {
+    let c: view Chrome = b.screens[s].chrome
+    if c.search.finds() { return .None }
+    let page: view ExtensionPage = c.extension_page?
+    let profile = b.lists_extensions(s)?
+    if b.extension(profile, page.id) is .Some(e) { return .Some((profile, e)) }
+    // While it is off, or its profile has no page yet, the engine may not list it.
+    if page.id == BUILT_IN_ID { .Some((profile, Extension { id: BUILT_IN_ID, name: UBLOCK_ON.about.name })) } else { .None }
+}
+
+/// Opens the settings at the extensions, or at the page of one. From there the profile stays that was picked.
+fn Browser.open_extension_settings(mut b: Browser, s: u64, move at: Option<ExtensionPage>) {
+    let window = b.screens[s].id
+    let of: Option<ProfileId> = if b.screens[s].chrome.extensions.is_some() || b.screens[s].chrome.search.finds() || b.lists_extensions(s).is_none() { .None } else { b.screens[s].chrome.extension_settings.of }
+    b.close_panels(s)
+    b.open_settings(window)
+    let .Some(now) = b.screen(window) else { return }
+    b.drop_setting_search(now)
+    b.show_section(now, .Extensions)
+    // A tab that has just come up would start from its list.
+    b.screens[now].chrome.extension_settings.tab = b.settings_tab(now)
+    b.screens[now].chrome.search.tab = b.settings_tab(now)
+    b.screens[now].chrome.extension_settings.of = of
+    let (page, removing) = (at.is_some(), at is .Some(p) && p.removing)
+    // Where the list was not in sight, coming there asks.
+    if page && b.lists_extensions(now) is .Some(p) { if b.screens[now].chrome.extension_settings.seen == .Some(p) { b.need_extensions(p) } }
+    b.screens[now].chrome.extension_page = if at is .Some(p) { .Some(ExtensionPage { to_question: removing, ..p.clone() }) } else { .None }
+    b.screens[now].chrome.search.send(if page { .Back } else { .Section })
+}
+
+/// Sends the keyboard to a part of the page, and brings that into sight: it only goes to what is.
+priv fn Browser.go_to_option(mut b: Browser, s: u64, id: str) {
+    if b.settings_shape(s).spot(b.settings_view(s), id) is .Some(at) { b.show_setting(s, at.y, at.bottom()) }
+    b.screens[s].chrome.search.send(if id == skin.REACH { .Grant } else if id == skin.REACH_FIRST { .FirstReach } else { .Setting { id: id.clone() } })
+}
+
+/// Back to the list, at the row of the one that was open.
+fn Browser.leave_extension(mut b: Browser, s: u64) {
+    let .Some(p) = std.mem.take(mut b.screens[s].chrome.extension_page) else { return }
+    b.screens[s].chrome.settings_scroll = 0.0
+    if b.settings_shape(s).spot(b.settings_view(s), p.id) is .Some(at) {
+        b.show_setting(s, at.y, at.bottom())
+        b.screens[s].chrome.search.send(.Setting { id: p.id.clone() })
+    } else { b.screens[s].chrome.search.send(.Section) }
+}
+
+/// Follows what the engine says: a site that was added empties the field, and a page whose extension is gone closes.
+fn Browser.keep_extension_page(mut b: Browser, s: u64) {
+    if b.screens[s].chrome.extension_page.is_none() || b.screens[s].chrome.search.finds() { return }
+    let .Some(profile) = b.lists_extensions(s) else { return }
+    if b.paged(s) is .Some((_, e)) {
+        let edit: view ReachEdit = b.screens[s].chrome.extension_settings.edit
+        let added = !edit.asked.is_empty() && (e.chosen.contains(edit.asked) || (e.chosen.len() > edit.before && b.refused_site(profile, e.id) != .Some(edit.asked.clone())))
+        b.screens[s].chrome.extension_settings.name = e.name.clone()
+        if added { b.screens[s].chrome.extension_settings.edit = ReachEdit {} }
+        if e.sites == .Chosen && !e.chosen.is_empty() { b.screens[s].chrome.extension_settings.edit.choosing = false }
+        let asked = b.screens[s].chrome.extension_page is .Some(p) && p.to_question
+        if !e.can_remove() { b.ask_removal(s, false) }
+        else if asked {
+            b.ask_removal(s, true)
+            b.go_to_option(s, b.on_page(s, PAGE_REMOVE))
+        }
+        return
+    }
+    // Not known yet is not gone.
+    if b.no_extensions(profile) != .None { return }
+    b.screens[s].chrome.extension_page = .None
+    b.screens[s].chrome.settings_scroll = 0.0
+    b.screens[s].chrome.search.send(.Section)
+    let name = std.mem.take(mut b.screens[s].chrome.extension_settings.name)
+    if !name.is_empty() { b.say(b.screens[s].id, "$name is not there any more") }
+}
+
+fn Browser.ask_removal(mut b: Browser, s: u64, on: bool) {
+    if std.mem.take(mut b.screens[s].chrome.extension_page) is .Some(p) { b.screens[s].chrome.extension_page = .Some(ExtensionPage { id: p.id.clone(), removing: on }) }
+}
+
+/// The first control behind what the extension may do, or "".
+priv fn first_behind(groups: Vec<skin.SettingGroup>) -> str {
+    let past = false
+    for g in groups {
+        if g.body is .May { .. } { past = true; continue }
+        if !past { continue }
+        if g.body is .Reach { .. } { return skin.REACH_FIRST }
+        if g.body is .Options { of } { for o in of { if !(o.control is .Nothing) { return o.id.clone() } } }
+    }
+    ""
+}
+
+fn Browser.pass_rights(mut b: Browser, s: u64, down: bool) {
+    let v = b.settings_view(s)
+    if down {
+        let to = first_behind(v.groups)
+        if !to.is_empty() { b.go_to_option(s, to) }
+    } else if v.control(b.on_page(s, PAGE_ON)).is_some() { b.go_to_option(s, b.on_page(s, PAGE_ON)) }
+    else {
+        b.screens[s].chrome.settings_scroll = 0.0
+        b.screens[s].chrome.search.send(.Back)
+    }
+}
+
+fn Browser.extension_head(b: Browser, s: u64) -> Option<skin.ExtensionHead> {
+    let (profile, e) = b.paged(s)?
+    if e.is_built_in() {
+        let row = b.built_in_row(s, profile)
+        return .Some(skin.ExtensionHead { name: row.name.clone(), icon: row.icon, plain: row.plain.clone(), on: row.on })
+    }
+    let lost = b.lost_extensions(profile)
+    let on = e.on || lost
+    .Some(skin.ExtensionHead { name: e.name.clone(), icon: b.screens[s].face(entry_face(e.face, on)), on, hop: if e.may_change || lost { .None } else { .Down } })
+}
+
+/// Everything on the page. A part with nothing to say is not there.
+fn Browser.extension_page_groups(b: Browser, s: u64) -> Vec<skin.SettingGroup> {
+    let groups: Vec<skin.SettingGroup> = []
+    let .Some((profile, e)) = b.paged(s) else { return groups }
+    let removing = b.screens[s].chrome.extension_page is .Some(p) && p.removing
+    let ours = e.is_built_in()
+    if !ours && b.lost_extensions(profile) {
+        // What it may do is not known now, and what was true once must not pass for it.
+        let row = skin.OptionRow { id: page_option(PAGE_ON, profile, e.id), name: "Could not read this extension", note: "Open this page again to try once more", control: .Nothing, lines: 2 }
+        groups.push(skin.SettingGroup { title: "", body: .Options { of: [move row] } })
+        groups.push(skin.SettingGroup { title: "More", body: .Options { of: b.more_rows(profile, e, false, removing) } })
+        return groups
+    }
+    let on = if ours { b.settings.on(UBLOCK_ON, profile) } else { e.on }
+    groups.push(skin.SettingGroup { title: "", body: .Options { of: [b.on_row(profile, e, on)] } })
+
+    let may: Vec<skin.AskedRow> = []
+    if ours {
+        may.push(skin.AskedRow { sign: skin.icons.GLOBE, words: EVERY_WEBSITE })
+        may.push(skin.AskedRow { sign: skin.icons.SHIELD, words: "Stop pages from loading ads and trackers" })
+        for m in e.may { may.push(may_row(m)) }
+    } else { may = e.may_do() }
+    groups.push(skin.SettingGroup { title: "What it may do", body: .May { of: may, below: if ours { "It needs every site to do its work. To pause it on one site, press its button and then the power sign." } else { "" } } })
+    if !ours && e.may_change && e.sites != .Nowhere { groups.push(skin.SettingGroup { title: "Sites it may read and change", body: .Reach { of: b.reach_view(profile, e, b.screens[s].chrome.extension_settings.edit) } }) }
+
+    let shows: Vec<skin.OptionRow> = []
+    if on && e.has_button { shows.push(skin.OptionRow { id: page_option(PAGE_PIN, profile, e.id), name: "Show in the sidebar", note: "Its button stands beside the address", control: .Switch { on: e.pinned.is_some() }, lines: 3 }) }
+    // "Allow in private windows" comes back here with `ExtensionChange.InPrivate` once Bloodia has private windows.
+    if !shows.is_empty() { groups.push(skin.SettingGroup { title: "Where it shows", body: .Options { of: shows } }) }
+    groups.push(skin.SettingGroup { title: "More", body: .Options { of: b.more_rows(profile, e, on, removing) } })
+    // Tab passes from the switch over the sentences to what comes next, and back.
+    let next = first_behind(groups)
+    for g in mut groups { if g.body is .Options { of } {
+        let rows = of.clone()
+        for o in mut rows { if o.id == page_option(PAGE_ON, profile, e.id) && !next.is_empty() { o.hop = .Down } else if o.id == next { o.hop = .Up } }
+        g.body = .Options { of: rows }
+    } }
+    groups
+}
+
+priv fn Browser.on_row(b: Browser, profile: ProfileId, e: Extension, on: bool) -> skin.OptionRow {
+    let row = skin.OptionRow { id: page_option(PAGE_ON, profile, e.id), name: if on { "On" } else { "Off" }, note: e.about.clone(), control: .Switch { on }, lines: 2 }
+    if e.is_built_in() { row.note = if on { "Blocks ads and trackers" } else { "Ads and trackers load" }; return row }
+    if !e.may_change { row.note = e.reach_words(); row.warns = !on; row.control = .Nothing; return row }
+    if b.wants_more(profile, e.id) { row.note = "The new version wants more"; row.warns = true; row.control = .Button { words: "Decide" } }
+    row
+}
+
+priv fn Browser.more_rows(b: Browser, profile: ProfileId, e: Extension, on: bool, removing: bool) -> Vec<skin.OptionRow> {
+    let ours = e.is_built_in()
+    let rows: Vec<skin.OptionRow> = []
+    if on && !e.options.is_empty() { rows.push(skin.OptionRow { id: page_option(PAGE_OPTIONS, profile, e.id), name: "Its own options", note: if ours { "Filter lists and rules. Opens in a tab" } else { "Opens in a tab" }, control: .Button { words: "Open" }, lines: 2 }) }
+    let from = if ours { "Built into Bloodia and updated with it. It can be turned off, not removed" } else {
+        match e.from { .Store => "From the Chrome Web Store. Updates by itself", .Folder => "From a folder on this computer", .Other => "Not from the Chrome Web Store" }
+    }
+    rows.push(skin.OptionRow {
+        id: page_option(PAGE_STORE, profile, e.id), name: if e.version.is_empty() { "Version not known" } else { "Version ${e.version}" }, note: from, lines: 3
+        control: if !ours && e.store_page().is_some() { .Button { words: "See it in the store" } } else { .Nothing }
+    })
+    if !e.can_remove() || ours { return rows }
+    if !removing { rows.push(skin.OptionRow { id: page_option(PAGE_REMOVE, profile, e.id), name: "Remove from this profile", note: "What it saved goes too", control: .Button { words: "Remove" }, lines: 2 }); return rows }
+    let whose = if b.model.profile(profile) is .Some(x) { x.name.clone() } else { "" }
+    let note = if b.model.profiles.len() > 1 { "What it saved goes too. Other profiles keep theirs." } else { "What it saved goes too." }
+    // The profile's name must not be the part that has no room.
+    rows.push(skin.OptionRow { id: page_option(PAGE_REMOVE, profile, e.id), name: "Remove ${short_name(e.name)} from $whose?", note, control: .Question { yes: "Remove", no: "Keep" }, lines: 3 })
+    rows
+}
+
+/// As much of a name as leaves room for a few words behind it.
+priv fn short_name(name: str) -> str {
+    let end: u64 = 0
+    for _ in 0..32 { if end < name.len() { end += std.text.decode_char(name, end).len } }
+    if end == name.len() { name.clone() } else { "${name[0..end]}\u{2026}" }
+}
+
+priv fn Browser.reach_view(b: Browser, profile: ProfileId, e: Extension, p: ReachEdit) -> skin.ReachView {
+    let now: skin.Reach = match e.sites { .All => .All, .Chosen => .Chosen, _ => .OnPress }
+    let refused = !p.asked.is_empty() && b.refused_site(profile, e.id) == .Some(p.asked.clone())
+    skin.ReachView {
+        of: paged_name(profile, e.id)
+        now, open: now == .Chosen || p.choosing, field: skin.SearchField { field: p.field.clone() }
+        sites: if now == .Chosen { [skin.ReachSite { site: x.clone(), words: site_words(x) } for x in e.chosen] } else { [] }
+        problem: if p.unreadable { "Type a site, such as example.test" } else if refused { "${short_name(e.name)} does not ask for this site" } else { "" }
+    }
+}
+
+/// The person picked which pages it may read. "Chosen sites" gives none by itself: it takes away what goes further, and shows
+/// the field.
+fn Browser.pick_reach(mut b: Browser, s: u64, to: skin.Reach) {
+    let .Some((profile, e)) = b.paged(s) else { return }
+    if e.is_built_in() || !e.may_change || e.sites == .Nowhere { return }
+    b.screens[s].chrome.extension_settings.edit = ReachEdit { choosing: to == .Chosen }
+    let sites: SiteAccess = match to { .All => .All, .Chosen => .Chosen, .OnPress => .OnPress }
+    if to != .Chosen || e.sites == .All || b.is_changing(profile, e.id) { b.use_extension(b.screens[s].id, profile, .Change { id: e.id.clone(), change: .Reach { sites } }) }
+    if to == .Chosen { b.go_to_option(s, skin.REACH) }
+}
+
+fn Browser.drop_reach(mut b: Browser, s: u64, site: str) {
+    let .Some((profile, e)) = b.paged(s) else { return }
+    if e.sites != .Chosen { return }
+    b.use_extension(b.screens[s].id, profile, .Change { id: e.id.clone(), change: .Site { site: site.clone(), on: false } })
+    b.go_to_option(s, skin.REACH)
+}
+
+fn Browser.edit_grant(mut b: Browser, s: u64, change: ui.FieldChange) {
+    let clean = change.clone()
+    if change.operation is .Paste { clean.text = skin.pasted_line(change.text) }
+    let _ = b.screens[s].chrome.extension_settings.edit.field.apply_change(clean)
+    b.screens[s].chrome.extension_settings.edit.unreadable = false
+    b.screens[s].chrome.extension_settings.edit.asked = ""
+}
+
+/// Lets it read the site that is typed. Only `site_pattern` makes a pattern of it, and the text stays until the engine has it.
+fn Browser.add_grant(mut b: Browser, s: u64) {
+    let .Some((profile, e)) = b.paged(s) else { return }
+    let edit: view ReachEdit = b.screens[s].chrome.extension_settings.edit
+    let (typed, choosing) = (edit.field.value.clone(), edit.choosing)
+    if e.is_built_in() || !e.may_change || e.sites == .Nowhere || (e.sites != .Chosen && !choosing) || skin.one_line(typed).is_empty() { return }
+    let .Some(pattern) = site_pattern(typed) else { b.screens[s].chrome.extension_settings.edit.unreadable = true; return }
+    let there = if e.sites == .Chosen { e.chosen.clone() } else { [] }
+    if there.contains(pattern) { b.screens[s].chrome.extension_settings.edit = ReachEdit {}; return }
+    b.screens[s].chrome.extension_settings.edit.asked = pattern
+    b.screens[s].chrome.extension_settings.edit.before = there.len()
+    b.use_extension(b.screens[s].id, profile, .AddSite { id: e.id.clone(), typed })
+}
+
+/// A control's name, and the page it is on.
+priv fn parts_of(id: str) -> (str, str) {
+    let at = id.find(" ") ?? return (id.clone(), "")
+    (id[0..at].clone(), id[at + 1..id.len()].clone())
+}
+
+/// A switch or an answer on the page. False when `id` is none of them.
+fn Browser.pick_extension_option(mut b: Browser, window: WindowId, id: str, value: str) -> bool {
+    let (kind, of) = parts_of(id)
+    if kind != PAGE_ON && kind != PAGE_PIN && kind != PAGE_REMOVE { return false }
+    let .Some(s) = b.screen(window) else { return true }
+    let .Some((profile, e)) = b.paged(s) else { return true }
+    if !b.still_pages(s, of) { return true }
+    let on = value == "on"
+    if kind == PAGE_ON { b.turn_extension(s, e.id, on) }
+    else if kind == PAGE_REMOVE { b.answer_removal(s, profile, e, value == "yes") }
+    else { b.use_extension(window, profile, .Change { id: e.id.clone(), change: .Pin { on } }) }
+    true
+}
+
+/// Only a yes to the question on the page removes it.
+priv fn Browser.answer_removal(mut b: Browser, s: u64, profile: ProfileId, e: Extension, yes: bool) {
+    let asks = b.screens[s].chrome.extension_page is .Some(p) && p.removing
+    if !asks { return }
+    if yes && e.can_remove() {
+        b.use_extension(b.screens[s].id, profile, .Change { id: e.id.clone(), change: .Remove })
+        b.screens[s].chrome.extension_page = .None
+        b.screens[s].chrome.settings_scroll = 0.0
+        b.screens[s].chrome.search.send(.Section)
+        return
+    }
+    b.ask_removal(s, false)
+    b.go_to_option(s, b.on_page(s, PAGE_REMOVE))
+}
+
+/// A button on the page. False when `id` is none of them.
+fn Browser.press_extension_option(mut b: Browser, window: WindowId, id: str) -> bool {
+    let (kind, of) = parts_of(id)
+    if kind != PAGE_ON && kind != PAGE_OPTIONS && kind != PAGE_STORE && kind != PAGE_REMOVE { return false }
+    let .Some(s) = b.screen(window) else { return true }
+    let .Some((profile, e)) = b.paged(s) else { return true }
+    if !b.still_pages(s, of) { return true }
+    if kind == PAGE_ON { if b.wants_more(profile, e.id) { b.turn_extension(s, e.id, true) } }
+    else if kind == PAGE_OPTIONS { if !e.options.is_empty() { b.open_for(window, profile, e.options) } }
+    else if kind == PAGE_STORE { if e.store_page() is .Some(url) { b.open_for(window, profile, url) } }
+    else if e.can_remove() {
+        b.ask_removal(s, true)
+        b.go_to_option(s, b.on_page(s, PAGE_REMOVE))
+    }
+    true
+}
+
+/// Opens a tab in the profile the page is about.
+fn Browser.open_for(mut b: Browser, window: WindowId, profile: ProfileId, url: str) {
+    if b.profile_in(window) != .Some(profile) { b.carry(b.model.switch_profile(window, profile, b.tick())) }
+    b.carry(b.model.open(window, NewTab { url: url.clone() }, b.tick()))
+}
+
+fn Browser.measure_extension_page(mut b: Browser, s: u64, sh: ui.Window) needs { ui.WindowHost } {
+    if b.screens[s].chrome.extension_page.is_some() { skin.measure_grant(mut b.screens[s].chrome.extension_settings.edit.field, sh) }
+}

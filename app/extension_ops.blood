@@ -9,23 +9,32 @@ pub enum ExtensionOp {
     /// Asks for the profile's extensions with three calls: `ac_extensions_list` with `{}`, the same with `{"summary":true}`, and
     /// `ac_extensions_load_health` with `{}`. Pass each answer on as it comes with `extensions_listed`, `extension_parts` and
     /// `extensions_waiting`.
-    List { profile: ProfileId }
-    /// Does it with `ExtensionChange.call`. Nothing needs to be told after: the engine reports what changed.
+    ///
+    /// `number` goes back with `extensions_listed` and `extensions_waiting`, the one of the request that each answer is to: what
+    /// comes late is told from what is new by nothing else.
+    List { profile: ProfileId, number: u64 }
+    /// Does it with `ExtensionChange.call`. When the engine has answered, send `ChangeDone`, or `NotChanged` if it was an error.
     Change { profile: ProfileId, extension: str, change: ExtensionChange }
     /// Asks how these extensions' buttons are for the page, with `actionStates`. Pass the answer on with `extension_buttons_told`,
     /// also a refusal.
     ReadButtons { page: PageId, extensions: Vec<str> }
     /// Presses the button, with `executeExtensionAction`. Pass the answer on with `extension_pressed`.
     Press { page: PageId, extension: str }
-    /// Asks for the address of the extension's side panel for this page. Answer with `PanelFound`, or not at all.
+    /// Asks for the address of the extension's side panel for this page. Answer with `PanelFound`, which has "" when there is none.
     FindPanel { page: PageId, extension: str }
+    /// Asks whether the engine shows a side panel of its own in the page. Answer with `EnginePanel`. Only for an engine that opens
+    /// one by itself, see `ExtensionState.engine_panels`.
+    FindEnginePanel { page: PageId }
     /// Opens a page of the extension over `window`, out of sight until `PlaceView`. `page` is the one it is for. Send
     /// `ViewSized` as often as its size changes, `ViewPressed` when the person presses in it, and `ViewClosed` when it closes
     /// itself or can not be opened.
     OpenView { view: ViewId, window: WindowId, page: PageId, profile: ProfileId, address: str, kind: ViewKind }
-    /// Shows the page at `frame`, in window points and above everything Bloodia draws, or moves it there. It has the frame's
-    /// size whatever it asked for.
+    /// Shows the page at `frame`, in window points, or moves it there. It has the frame's size whatever it asked for. A popup lies
+    /// above everything Bloodia draws. A panel lies where web pages do: below Bloodia, which leaves its place free but for the
+    /// areas of `CoverPage`. It gets this right after `OpenView`.
     PlaceView { view: ViewId, frame: PageFrame }
+    /// Takes a panel out of sight. It stays as it is until `PlaceView`.
+    HideView { view: ViewId }
     /// Gives the page the keyboard, until `FocusPage` or `FocusWindow`.
     FocusView { view: ViewId }
     /// Send nothing.
@@ -35,6 +44,8 @@ pub enum ExtensionOp {
     /// Tells the engine what extensions are to see of the window. On Linux with `extensionWindow`. The engine on macOS sees the
     /// windows itself, all but `focused`.
     Report { window: WindowId, report: WindowReport }
+    /// The window is about to close with all its tabs. On Linux with `extensionWindowClosing`; on macOS nothing to do.
+    ReportClosing { window: WindowId }
     /// Turns down `WindowWanted`, with words for the extension.
     RefuseWindow { request: str, why: str }
 }
@@ -75,22 +86,32 @@ pub enum ExtensionNews {
     /// Something about the profile's extensions is not as it was.
     Changed { profile: ProfileId }
     /// All of them.
-    Listed { profile: ProfileId, items: Vec<Extension> }
+    Listed { profile: ProfileId, number: u64, items: Vec<Extension> }
     Parts { profile: ProfileId, parts: Vec<ExtensionParts> }
     /// How many the engine has turned off because their new version wants more.
-    Waiting { profile: ProfileId, count: u64 }
+    Waiting { profile: ProfileId, number: u64, count: u64 }
     /// The engine did not give the list.
-    NotListed { profile: ProfileId }
+    NotListed { profile: ProfileId, number: u64 }
+    /// The engine did what `Change` asked for.
+    ChangeDone { profile: ProfileId, extension: str, change: ExtensionChange }
+    /// It did not.
+    NotChanged { profile: ProfileId, extension: str, change: ExtensionChange }
     /// Buttons of the profile may not be as they were.
     ButtonsChanged { profile: ProfileId }
     Buttons { page: PageId, buttons: Vec<ExtensionButton> }
-    /// What a press opens, if anything.
-    Pressed { page: PageId, extension: str, opens: Option<ViewKind> }
+    /// What a press opens, if anything. `failed` when the engine did not take it.
+    Pressed { page: PageId, extension: str, opens: Option<ViewKind>, failed: bool = false }
     PanelFound { page: PageId, extension: str, address: str }
+    /// Of a panel it comes once, when the page is there. Its size says nothing then.
     ViewSized { view: ViewId, width: u32, height: u32 }
+    EnginePanel { page: PageId, there: bool }
+    /// An extension wants its panel opened or closed for this page, by its own code. Only an engine that leaves that to
+    /// Bloodia says so: the one on macOS.
+    PanelAsked { page: PageId, extension: str, open: bool }
     /// The person pressed a mouse button in it.
     ViewPressed { view: ViewId }
-    ViewClosed { view: ViewId }
+    /// `failed` is for one that never opened.
+    ViewClosed { view: ViewId, failed: bool = false }
     /// The engine asks, see `extension_asked`. Answered with `Answer`, exactly once unless `Withdrawn` comes first.
     Asked { request: str, page: Option<PageId>, question: Option<ExtensionQuestion> }
     /// The engine does not wait for the answer any more.

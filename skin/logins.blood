@@ -162,25 +162,28 @@ priv fn login_button(mut v: ui.View<Act>, key: str, label: str, path: str, x: f3
     }
 }
 
-/// A button with a word and a line around it, 32 high, that ends at `right`. Returns where it starts.
-priv fn box_button(mut v: ui.View<Act>, key: str, text: str, right: f32, y: f32, seen: ui.Rect, act: Act, look: Look) -> f32 {
+/// A button with a word and a line around it, `h` high, that ends at `right`. `sign` is an icon before the word, and `label` what a
+/// screen reader says when the word alone does not tell. Returns where it starts.
+fn box_button(mut v: ui.View<Act>, key: str, text: str, right: f32, y: f32, seen: ui.Rect, act: Act, look: Look, sign: str = "", label: str = "", h: f32 = 32.0, hop: Hop = .None) -> f32 {
     let p = look.p
     let over = v.hover_within(v.scope_id().child(key).child("in"))
     let under = if over { p.pressed } else { p.raised }
     let ink = Ink { size: 14.5, color: if over { p.bright } else { p.text }, under, under_end: under }
-    let wide = words_width(mut v, text, ink).ceil() + 30.0
-    place(mut v, key, ui.Rect.new(right - wide, y, wide, 32.0), v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(p.frame), bg: .Some(under) })) { mut v =>
-        press(mut v, text, wide, 32.0, look, false, act)
+    let wide = words_width(mut v, text, ink).ceil() + if sign.is_empty() { 30.0 } else { 53.0 }
+    place(mut v, key, ui.Rect.new(right - wide, y, wide, h), v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(p.frame), bg: .Some(under) })) { mut v =>
+        press(mut v, if label.is_empty() { text } else { label }, wide, h, look, false, act)
+        hops(mut v, hop)
         in_sight_anew(mut v, seen)
-        ring(mut v, wide, 32.0)
-        let _ = words_before(mut v, "text", text, wide - 15.0, 32.0, ink)
+        if !look.by_pointer { ring(mut v, wide, h) }
+        if !sign.is_empty() { icon(mut v, "sign", sign, ui.Rect.new(16.0, (h - 15.0) / 2.0, 15.0, 15.0), ink.color) }
+        let _ = words_before(mut v, "text", text, wide - 15.0, h, ink)
     }
     right - wide
 }
 
 priv fn two_texts(mut v: ui.View<Act>, name: str, note: str, w: f32, row: f32, look: Look) { two_texts_at(mut v, name, note, 48.0, w, row, look) }
 
-priv fn two_texts_at(mut v: ui.View<Act>, name: str, note: str, x: f32, w: f32, row: f32, look: Look) {
+fn two_texts_at(mut v: ui.View<Act>, name: str, note: str, x: f32, w: f32, row: f32, look: Look) {
     let ink = Ink { size: 16.0, color: look.p.bright, under: look.p.raised, under_end: look.p.raised }
     let top = (row - 42.0) / 2.0
     words(mut v, "name", name, ui.Rect.new(x, top, w, 22.0), ink)

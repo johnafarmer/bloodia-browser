@@ -1,0 +1,294 @@
+/// Extensions' popups over the fake engine: which calls are made, in which order, and what they leave behind.
+namespace linux
+
+priv const TIMER: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+
+/// A page is open and its extension has a button with a popup.
+priv fn popup_desk(surface: u32) -> u64 needs { Live, engine.fake.Fake } fails { engine.Refused } {
+    let address = engine.fake.Fake.reset(2, 104, surface, c"{\"tab\":1}")
+    if surface == engine.SURFACE_WAYLAND { engine.fake.Fake.share_display(71) }
+    engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"73\"}")
+    let handle = desk(address, "https://1.test/")?
+    // As `open_app` does.
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.browser.ext.engine_panels = true }
+    engine.fake.Fake.answer_with(c"openExtensionView", c"{\"tab\":-1}")
+    let page = page_of_key(key_at(handle, 0)) ?? app.PageId { n: 0 }
+    let news: Vec<app.ExtensionNews> = [
+        .Listed { profile: app.DEFAULT_PROFILE, number: 1, items: [app.Extension { id: TIMER, name: "Tide Timer", on: true, has_button: true }] }
+        .Parts { profile: app.DEFAULT_PROFILE, parts: [app.ExtensionParts { id: TIMER, has_button: true, has_panel: false }] }
+        .Buttons { page, buttons: [app.ExtensionButton { id: TIMER, popup: "chrome-extension://$TIMER/p.html" }] }
+    ]
+    for n in news { view_told(handle, n) }
+    engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"90\"}")
+    engine.fake.Fake.clear()
+    handle
+}
+
+priv fn pops_up(handle: u64) needs { Live } {
+    let page = page_of_key(key_at(handle, 0)) ?? app.PageId { n: 0 }
+    view_told(handle, .Pressed { page, extension: TIMER, opens: .Some(.Popup) })
+}
+
+/// Its calls since the last time, whole.
+priv fn popup_calls() -> Vec<str> needs { engine.fake.Fake } {
+    let lines = (engine.fake.Fake.log().to_str() ?? "").lines()
+    engine.fake.Fake.clear()
+    [l.clone() for l in lines if l.contains("view-") || l.contains("\"90\"")]
+}
+
+priv fn views_open(handle: u64) -> u64 { std.hot.with_box<App, u64>(handle) { a => a.views.len() } }
+
+priv fn is_up(handle: u64) -> bool { std.hot.with_box<App, bool>(handle) { a => !a.views.is_empty() && a.views[0].up } }
+
+priv fn holds_popup(handle: u64) -> bool { std.hot.with_box<App, bool>(handle) { a => a.browser.extension_view(a.windows[0].id, .Popup).is_some() } }
+
+test "on X11 the popup is opened, sized out of sight and put up a frame later" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = popup_desk(engine.SURFACE_X11)?
+        let page = key_at(handle, 0)
+        pops_up(handle)
+        assert popup_calls() == [
+            "window.op {\"op\":\"openExtensionView\",\"url\":\"chrome-extension://$TIMER/p.html\",\"profile\":\"\",\"kind\":\"popup\",\"key\":\"view-1\",\"source\":\"$page\"} 42"
+            "tab.op {\"key\":\"view-1\",\"op\":\"nativeView\"} 42"
+        ]
+        engine.fake.Fake.emit(c"bridge", c"{\"event\":\"preferredSize\",\"key\":\"view-1\",\"width\":239.5,\"height\":176,\"scale\":1}")
+        turn(handle)
+        assert std.hot.with_box<App, Option<app.PageFrame>>(handle) { a => a.views[0].frame } is .Some(f) && f.width == 240.0 && f.height == 176.0
+        assert !is_up(handle)
+        put_late_views(handle)
+        assert is_up(handle)
+        // The press that a page would get.
+        let at = std.hot.with_box<App, Option<app.ViewId>>(handle) { a => a.browser.extension_view_under(a.windows[0].id, 40.0, 220.0) }
+        assert at == .Some(app.ViewId { n: 1 })
+        view_told(handle, .ViewPressed { view: app.ViewId { n: 1 } })
+        assert !x11_of(handle, first_window(handle)).controls
+        tell(handle, .Did { act: .ClosePopup })
+        assert popup_calls() == ["tab.close {\"key\":\"view-1\"} 42"] && views_open(handle) == 0
+        close_app(handle)
+    } }
+}
+
+test "one that the engine refuses, or that has no window, is closed for the browser too" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        for (opened, native) in [(c"{\"error\":\"no\"}", c"{\"handle\":\"90\"}"), (c"{\"tab\":null}", c"{\"handle\":\"90\"}"), (c"{\"tab\":-1}", c"null")] {
+            let handle = popup_desk(engine.SURFACE_X11)?
+            engine.fake.Fake.answer_with(c"openExtensionView", opened)
+            engine.fake.Fake.answer_with(c"nativeView", native)
+            pops_up(handle)
+            assert views_open(handle) == 0 && !holds_popup(handle) && notice_of(handle) == "Tide Timer did not open. Try again."
+            close_app(handle)
+        }
+    } }
+}
+
+test "a popup that closes itself is gone, and news of an unknown one or without a size says nothing" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = popup_desk(engine.SURFACE_X11)?
+        pops_up(handle)
+        for bad in [c"{\"event\":\"preferredSize\",\"key\":\"view-9\",\"width\":240,\"height\":176}", c"{\"event\":\"preferredSize\",\"key\":\"view-1\"}", c"{\"event\":\"preferredSize\",\"key\":\"page-1\",\"width\":240,\"height\":176}"] {
+            engine.fake.Fake.emit(c"bridge", bad)
+            turn(handle)
+            assert std.hot.with_box<App, bool>(handle) { a => a.views[0].frame.is_none() }
+        }
+        engine.fake.Fake.emit(c"tab", c"{\"key\":\"view-1\",\"name\":\"windowClose\",\"data\":{}}")
+        // Its surface leaves the window at once, the rest waits for the turn.
+        assert std.hot.with_box<App, u64>(handle) { a => a.views[0].native } == 0
+        turn(handle)
+        assert views_open(handle) == 0 && !holds_popup(handle) && rows(handle) == 1
+        close_app(handle)
+    } }
+}
+
+/// The popup as it is once its surface has its small place below the window. These windows have no surface to put it in.
+priv fn below(handle: u64) {
+    std.hot.with_box_mut<App, ()>(handle) { mut a =>
+        a.placements += 1
+        a.views.push(ExtensionPage { view: app.ViewId { n: 1 }, window: a.windows[0].id, native: 90, placement: a.placements })
+    }
+}
+
+test "on Wayland the popup comes up once it has drawn at its size, takes the keyboard after a press, and lets its surface go first" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = popup_desk(engine.SURFACE_WAYLAND)?
+        let view = app.ViewId { n: 1 }
+        below(handle)
+        let small = std.hot.with_box<App, u64>(handle) { a => a.views[0].placement }
+        page_notice(handle, "{\"page\":\"90\",\"event\":\"committed\",\"seq\":\"$small\"}")
+        assert !is_up(handle)
+        place_view(handle, view, app.PageFrame { x: 34.0, y: 201.0, width: 240.0, height: 176.0 })
+        let seq = std.hot.with_box<App, u64>(handle) { a => a.views[0].placement }
+        let calls = popup_calls()
+        assert calls.len() == 1 && calls[0].starts_with("page.place {\"view\":\"90\",\"x\":34") && calls[0].contains("\"seq\":\"$seq\"")
+        // What it drew for the place before is not it.
+        page_notice(handle, "{\"page\":\"90\",\"event\":\"committed\",\"seq\":\"$small\"}")
+        assert !is_up(handle)
+        page_notice(handle, "{\"page\":\"90\",\"event\":\"committed\",\"seq\":\"$seq\"}")
+        assert is_up(handle)
+        let _ = popup_calls()
+        focus_view(handle, view)
+        assert popup_calls() == ["keyboard.native {\"view\":\"90\"} 42"]
+        close_view(handle, view)
+        let end = popup_calls()
+        assert end.len() == 2 && end[0].starts_with("page.attached") && end[0].contains("\"attached\":false") && end[1] == "tab.close {\"key\":\"view-1\"} 42"
+        // A window that closes takes its popup along.
+        below(handle)
+        close_window(handle, first_window(handle))
+        assert popup_calls().any({ l => l.starts_with("tab.close {\"key\":\"view-1\"}") }) && views_open(handle) == 0
+        close_app(handle)
+    } }
+}
+
+priv const NOTES: str = "chrome-extension://$TIMER/panel.html"
+
+/// The person pressed a button that opens a side panel, and `answers` is what the page says of its width.
+priv fn pulls_panel(handle: u64, width: std.ffi.CStr) needs { Live, engine.fake.Fake } {
+    handle_events(handle, [app.Event.WindowResized { window: first_window(handle), width: 1200.0, height: 700.0 }])
+    engine.fake.Fake.answer_with(c"evaluate", width)
+    engine.fake.Fake.answer_with(c"sidePanelUrl", c"\"chrome-extension://aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb/panel.html\"")
+    engine.fake.Fake.clear()
+    let page = page_of_key(key_at(handle, 0)) ?? app.PageId { n: 0 }
+    view_told(handle, .Pressed { page, extension: TIMER, opens: .Some(.Panel) })
+}
+
+priv fn notice_of(handle: u64) -> str { std.hot.with_box<App, str>(handle) { a => a.browser.view(a.windows[0].id).notice } }
+
+test "on X11 a panel opens in its place once the page is as wide as its own, waits out of sight for its page, and comes back at once" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = popup_desk(engine.SURFACE_X11)?
+        pulls_panel(handle, c"{\"result\":\"919\"}")
+        let calls = popup_calls()
+        assert calls.len() == 2 && calls[0].contains("\"url\":\"$NOTES\"") && calls[0].contains("\"kind\":\"sidePanel\"") && calls[1].contains("nativeView")
+        assert std.hot.with_box<App, Option<app.PageFrame>>(handle) { a => a.views[0].frame } is .Some(f) && f == (app.PageFrame { x: 840.0, y: 76.0, width: 360.0, height: 624.0 })
+        put_late_views(handle)
+        assert !is_up(handle)
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.views[0].due = 0 }
+        put_late_views(handle)
+        assert is_up(handle) && std.hot.with_box<App, bool>(handle) { a => a.browser.view(a.windows[0].id).panel is .Some(p) && p.here }
+        // A press there is the panel's.
+        assert std.hot.with_box<App, Option<app.ViewId>>(handle, { a => a.browser.extension_view_under(a.windows[0].id, 900.0, 300.0) }) == .Some(app.ViewId { n: 1 })
+        tell(handle, .Do { command: .NewTab })
+        assert !is_up(handle) && views_open(handle) == 1
+        tell(handle, .SelectTab { tab: std.hot.with_box<App, app.TabId>(handle) { a => a.browser.model.windows[0].lists[0].tabs[0].id } })
+        put_late_views(handle)
+        assert is_up(handle)
+        close_app(handle)
+    } }
+}
+
+test "on Wayland a panel is covered until a moment after it first drew" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = popup_desk(engine.SURFACE_WAYLAND)?
+        below(handle)
+        std.hot.with_box_mut<App, ()>(handle) { mut a =>
+            a.views[0].kind = .Panel
+            a.views[0].up = true
+            a.views[0].frame = .Some(app.PageFrame { x: 840.0, y: 76.0, width: 360.0, height: 624.0 })
+        }
+        page_notice(handle, "{\"page\":\"90\",\"event\":\"committed\",\"seq\":\"9\"}")
+        assert !is_told(handle, app.ViewId { n: 1 })
+        put_late_views(handle)
+        assert !is_told(handle, app.ViewId { n: 1 })
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.views[0].due = 0 }
+        put_late_views(handle)
+        assert is_told(handle, app.ViewId { n: 1 })
+        let _ = popup_calls()
+        hide_view(handle, app.ViewId { n: 1 })
+        assert popup_calls().any({ l => l.contains("\"attached\":false") }) && !is_up(handle)
+        close_app(handle)
+    } }
+}
+
+test "with the engine's own panel in the page there is no second one, zoomed or not, and a page that says nonsense has none" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        // The page's place is 919 wide.
+        for (zoom, says, opens) in [(100u16, c"{\"result\":\"547\"}", false), (150, c"{\"result\":\"365\"}", false), (150, c"{\"result\":\"613\"}", true), (100, c"{\"result\":\"x\"}", true), (100, c"{\"result\":null}", true), (100, c"{\"error\":\"no\"}", true)] {
+            let handle = popup_desk(engine.SURFACE_X11)?
+            let page = page_of_key(key_at(handle, 0)) ?? app.PageId { n: 0 }
+            handle_events(handle, [app.Event.PageChanged { page, change: .Zoomed { percent: zoom } }])
+            pulls_panel(handle, says)
+            assert views_open(handle) == if opens { 1 } else { 0 }
+            assert notice_of(handle).is_empty() == opens
+            close_app(handle)
+        }
+    } }
+}
+
+test "on Wayland keys read together with the one that closes a popup do not reach the popup" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        for escapes in [false, true] {
+            let handle = popup_desk(engine.SURFACE_WAYLAND)?
+            let window = first_window(handle)
+            // The answer with its surface is kept back, since these windows have none to put it in.
+            engine.fake.Fake.hold(c"openExtensionView")
+            pops_up(handle)
+            std.hot.with_box_mut<App, ()>(handle) { mut a => a.views[0].native = 90; a.reading = window }
+            view_told(handle, .ViewPressed { view: app.ViewId { n: 1 } })
+            assert wayland_key(handle, 1, 30, 0, "a") == 0
+            engine.fake.Fake.clear()
+            set_inside(handle, true)
+            let _ = if escapes { wayland_key(handle, 2, 1, 0, "Escape") } else { wayland_key(handle, 2, 38, 1, "l") }
+            // The popup is still there, and its next key is not its own any more.
+            assert views_open(handle) == 1 && !holds_popup(handle)
+            let _ = wayland_key(handle, 3, 30, 1, "a")
+            assert engine.fake.Fake.log().to_str()?.contains("keyboard.claim {\"time\":3,\"key\":30}")
+            let owner = std.hot.with_box<App, Keyboard>(handle) { a => a.windows[0].wayland.keyboard }
+            assert owner == (if escapes { .Page } else { .Taking })
+            assert std.hot.with_box<App, bool>(handle) { a => a.windows[0].waiting.is_some() } == escapes
+            set_inside(handle, false)
+            turn(handle)
+            assert views_open(handle) == 0
+            close_app(handle)
+        }
+    } }
+}
+
+test "on X11 the keyboard leaves a popup before the popup closes" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = popup_desk(engine.SURFACE_X11)?
+        let window = first_window(handle)
+        pops_up(handle)
+        view_told(handle, .ViewPressed { view: app.ViewId { n: 1 } })
+        assert !x11_of(handle, window).controls
+        set_inside(handle, true)
+        handle_events(handle, [app.Event.KeyPressed { window, chord: app.Chord { key: "l", ctrl: true } }])
+        assert x11_of(handle, window).controls && views_open(handle) == 1
+        set_inside(handle, false)
+        flush(handle)
+        assert views_open(handle) == 0
+        close_app(handle)
+    } }
+}
+
+test "the keyboard changes hands before what waits for a side panel's place" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = popup_desk(engine.SURFACE_WAYLAND)?
+        let window = first_window(handle)
+        let view = app.ViewId { n: 1 }
+        let hide = app.EngineOp.Extension { op: .HideView { view } }
+        let list = app.EngineOp.Extension { op: .List { profile: app.DEFAULT_PROFILE, number: 1 } }
+        set_inside(handle, true)
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.ops = [hide.clone(), .FocusWindow { window }, list.clone(), .FocusWindow { window }] }
+        flush(handle)
+        // Nothing passes what is not about a view's place.
+        assert std.hot.with_box<App, Vec<app.EngineOp>>(handle) { a => a.ops.clone() } == [hide, list, .FocusWindow { window }]
+        set_inside(handle, false)
+        flush(handle)
+        assert std.hot.with_box<App, bool>(handle) { a => a.ops.is_empty() }
+        close_app(handle)
+    } }
+}
+
+test "a timer that fires before the engine named a panel leaves it to be attached" {
+    for surface in [engine.SURFACE_WAYLAND, engine.SURFACE_X11] {
+        provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+            let handle = popup_desk(surface)?
+            let view = app.ViewId { n: 1 }
+            std.hot.with_box_mut<App, ()>(handle) { mut a => a.views.push(ExtensionPage { view, window: a.windows[0].id, kind: .Panel }) }
+            place_view(handle, view, app.PageFrame { x: 840.0, y: 76.0, width: 360.0, height: 624.0 })
+            put_late_views(handle)
+            // Only one that is not up is given a place in the window once it has a name.
+            assert !is_up(handle)
+            close_app(handle)
+        } }
+    }
+}

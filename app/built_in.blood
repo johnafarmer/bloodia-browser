@@ -1,0 +1,141 @@
+/// The extension that comes with Bloodia: uBlock Origin. It is on in every profile until the person turns it off there.
+///
+/// The engine loads it anew at each start. A page that loads before it is ready keeps its ads, so a profile's pages wait for
+/// it, and never for longer than `READY_MS`.
+namespace app
+
+/// An extension whose files lie in the app.
+@derive(Eq, Show)
+pub struct BuiltIn {
+    /// Its folder in `Resources/Extensions`. Beside it lies `<folder>-off`: the same id and nothing in it. The engine has no
+    /// lasting way to turn this kind off and on, but loading one of the two puts the other out, and what the extension has
+    /// saved stays.
+    pub folder: str
+    /// A page of its own that does nothing. While the profile is in use the platform keeps it open and out of sight. The
+    /// engine lets go of a profile when its last page closes, and of the extension with it.
+    pub page: str
+    /// JavaScript for that page. It calls `post('result', '"ready"')` once the extension works. `'"again"'` when this page is no
+    /// use, because the extension has restarted or is not there yet: open another. After anything else, ask the same page
+    /// again: it has not loaded yet.
+    pub ready: str
+}
+
+pub const UBLOCK: BuiltIn = BuiltIn {
+    folder: "ublock"
+    page: "blank.html"
+    // It says how long its start took once it filters. In its very first start it restarts itself before that.
+    // Without saved filters it builds them at the next start, which takes far longer. By itself it saves them nearly a minute
+    // after its lists last changed. That is a setting of its own. Here it gets another value for this run, unless the person
+    // chose one. It has to be longer than the 5 seconds between two lists of an update, or it would save half an update.
+    ready: """
+        const say = word => post('result', JSON.stringify(word));
+        try {
+          const ublock = location.protocol !== 'about:' && chrome.extension.getBackgroundPage()?.µBlock;
+          const own = ublock?.hiddenSettings, usual = ublock?.hiddenSettingsDefault;
+          if (own && own.selfieDelayInSeconds === usual?.selfieDelayInSeconds) own.selfieDelayInSeconds = 10;
+          say(ublock?.supportStats && ublock.supportStats.allReadyAfter !== '?' ? 'ready' : 'wait');
+        } catch { say('again'); }
+        """
+}
+
+/// How long a profile's pages wait for it at most. The first start of all takes longest: it reads every filter list.
+priv const READY_MS: u64 = 10000
+
+/// What the platform was asked for in one profile.
+@derive(Copy)
+struct Extending {
+    profile: ProfileId
+    on: bool
+    /// Pages wait until then, unless the answer comes first.
+    until: Option<u64> = .None
+    /// It has been pinned since it came on.
+    pinned: bool = false
+}
+
+fn Browser.extending(b: Browser, profile: ProfileId) -> Option<u64> { b.extended.find_index { e => e.profile == profile } }
+
+/// Asks for uBlock Origin as the person wants it in this profile. Asking twice does nothing.
+fn Browser.extend(mut b: Browser, profile: ProfileId) {
+    if !b.has_ublock { return }
+    let on = b.settings.on(UBLOCK_ON, profile)
+    let until: Option<u64> = if on { .Some(b.clock + READY_MS) } else { .None }
+    if b.extending(profile) is .Some(i) {
+        if b.extended[i].on == on { return }
+        b.extended[i].on = on
+        b.extended[i].until = until
+        b.extended[i].pinned = false
+    } else {
+        b.extended.push(Extending { profile, on, until })
+        // A new start has nothing loaded.
+        if !on { return }
+    }
+    b.out.push(.Extend { profile, extension: UBLOCK, on })
+    if b.shelf(profile) is .Some(i) { b.show_ublock_as_it_is(i) }
+    if !on { b.ask_for_all() }
+}
+
+/// What `tools/get-ublock` calls the empty one.
+priv const EMPTY_NAME: str = "uBlock Origin (off)"
+
+/// The engine lists the empty one as an extension that is on, and none while neither is loaded. A person has one uBlock Origin,
+/// which is on or off.
+fn Browser.show_ublock_as_it_is(mut b: Browser, i: u64) {
+    if !b.has_ublock { return }
+    let wanted = b.settings.on(UBLOCK_ON, b.ext.shelves[i].profile)
+    let there = false
+    for e in mut b.ext.shelves[i].items {
+        if !e.is_built_in() { continue }
+        there = true
+        let empty = e.name == EMPTY_NAME
+        // The engine draws a letter for one without a picture.
+        if empty { e.icon = [] }
+        if wanted && !empty { continue }
+        e.name = UBLOCK_ON.about.name.clone()
+        e.on = false
+        e.has_button = false
+    }
+    if !there { b.ext.shelves[i].items.push(Extension { id: BUILT_IN_ID, name: UBLOCK_ON.about.name.clone(), on: wanted }) }
+}
+
+/// The settings remember that the person has taken uBlock Origin's button out of the sidebar.
+priv const TAKEN_OUT: str = "ublock-taken-out"
+
+/// The engine pins what a person adds, and not what it loads by itself. It also forgets the pin of what is turned off. So
+/// Bloodia pins uBlock Origin each time it comes on, unless the person has taken its button out.
+fn Browser.pin_ublock(mut b: Browser, i: u64) {
+    let profile = b.ext.shelves[i].profile
+    let .Some(at) = b.extending(profile) else { return }
+    if !b.ext.shown || b.extended[at].pinned { return }
+    let .Some(e) = b.extension(profile, BUILT_IN_ID) else { return }
+    if !e.on || !e.has_button { return }
+    // Once, or an engine that does not do it would be asked for ever.
+    b.extended[at].pinned = true
+    if e.pinned.is_none() && b.settings.about(TAKEN_OUT, profile, BUILT_IN_ID).is_empty() { b.change_extension(profile, BUILT_IN_ID, .Pin { on: true }) }
+}
+
+/// The person has put the button in the sidebar, or taken it out.
+fn Browser.remember_ublock_pin(mut b: Browser, profile: ProfileId, on: bool) {
+    b.settings.put_about(TAKEN_OUT, profile, BUILT_IN_ID, if on { [] } else { ["person"] })
+    b.settings_unsaved = true
+}
+
+/// Whether the profile's pages have to wait.
+fn Browser.waits_for_extension(b: Browser, profile: ProfileId) -> bool {
+    if b.extending(profile) is .Some(i) { b.extended[i].until.is_some() } else { false }
+}
+
+/// It works, or could not be loaded. Either way the pages go on.
+fn Browser.extension_answered(mut b: Browser, profile: ProfileId) {
+    let .Some(i) = b.extending(profile) else { return }
+    b.extended[i].until = .None
+    b.ask_for_all()
+}
+
+/// Lets the pages go that have waited long enough.
+fn Browser.stop_waiting(mut b: Browser) {
+    let late = false
+    for e in mut b.extended { if e.until is .Some(at) { if b.clock >= at { e.until = .None; late = true } } }
+    if late { b.ask_for_all() }
+}
+
+priv fn Browser.ask_for_all(mut b: Browser) { for window in [s.id for s in b.screens if s.ready] { b.ask_for(window) } }

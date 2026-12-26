@@ -1,0 +1,80 @@
+/// The history as its page lists it: by the person's own days, the latest first. A page is there once for each day it was
+/// visited, at its last visit that day. Rows only say where a page is in `History.pages`, so a long history costs little.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub struct HistoryRow {
+    /// In `History.pages`.
+    pub page: u64
+    /// In milliseconds.
+    pub at: u64
+    day: i64
+}
+
+/// `rows[from..to]` are this day's.
+@derive(Copy, Eq, Show)
+pub struct HistoryDay { pub day: i64, pub date: std.time.Date, pub from: u64, pub to: u64 }
+
+/// Good for one `History.revision` and one zone.
+@derive(Eq, Show)
+pub struct HistoryDays { pub revision: u64, pub days: Vec<HistoryDay>, pub rows: Vec<HistoryRow> }
+
+/// The pages that have every word of `text` in their address or title, whatever its case. An empty text finds them all.
+pub fn History.by_day(h: History, text: str, zone: Zone) -> HistoryDays {
+    let words = [w.clone() for w in text.trim().split(" ") if !w.is_empty()]
+    let rows: Vec<HistoryRow> = Vec.with_capacity(h.pages.len())
+    for page in 0..h.pages.len() { if h.pages[page].has(words) { h.pages[page].add_rows(page, zone, mut rows) } }
+    // Where clocks go back over midnight, the later visit can be on the earlier day.
+    rows.sort_by { a, b => if a.day != b.day { b.day.cmp(a.day) } else { b.at.cmp(a.at) } }
+    let days: Vec<HistoryDay> = []
+    for i in 0..rows.len() {
+        let day = rows[i].day
+        if i == 0 || rows[i - 1].day != day { days.push(HistoryDay { day, date: std.time.civil_from_days(day), from: i, to: i }) }
+        let last = days.len() - 1
+        days[last].to = i + 1
+    }
+    HistoryDays { revision: h.revision, days, rows }
+}
+
+priv fn Visited.has(v: Visited, words: Vec<str>) -> bool {
+    for w in words { if !holds(v.address, w) && !holds(v.title, w) { return false } }
+    true
+}
+
+priv fn Visited.add_rows(v: Visited, page: u64, zone: Zone, mut rows: Vec<HistoryRow>) {
+    let last = HistoryRow { page, at: v.last, day: zone.day(v.last) }
+    rows.push(last)
+    let i = v.earlier.len()
+    while i > 0 {
+        i -= 1
+        let at = v.earlier[i].at
+        let day = zone.day(at)
+        if day != last.day {
+            last = HistoryRow { page, at, day }
+            rows.push(last)
+        }
+    }
+}
+
+/// Asks for the zone, over the time the history of `window` covers. The history page does so when it opens and at midnight:
+/// the person may have travelled.
+pub fn Browser.ask_zone(mut b: Browser, window: WindowId) {
+    let from = b.clock
+    if b.history_in(window) is .Some(h) {
+        for v in h.pages { from = std.num.min(from, if v.earlier.is_empty() { v.last } else { v.earlier[0].at }) }
+    }
+    b.out.push(.AskZone { from, to: b.clock })
+}
+
+/// What the history page of `window` lists. `None` until the zone is known.
+pub fn Browser.history_days(b: Browser, window: WindowId, text: str) -> Option<HistoryDays> {
+    let zone = b.zone?
+    .Some(b.history_in(window)?.by_day(text, zone))
+}
+
+/// The history of the profile `window` shows.
+pub fn Browser.history_in(b: Browser, window: WindowId) -> Option<view History> {
+    let .Some(w) = b.model.window(window) else { return .None }
+    let .Some(p) = b.model.profile_index(w.shows) else { return .None }
+    .Some(b.model.profiles[p].history)
+}

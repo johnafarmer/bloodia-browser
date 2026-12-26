@@ -1,0 +1,26 @@
+/// An extension's side panel: beside a page and a pair, with the person in it and not, and what goes over it.
+namespace skin.gallery
+
+priv fn panel_window(sites: [ui.ImageId], frame: skin.Frame, light: bool, on: bool = false, here: bool = true) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    win.panel = .Some(skin.PanelView { name: "Side Quill", icon: sites[FEATHER], on, here, page: skin.PaneView { id: 1, host: "nga.gov" } })
+    win
+}
+
+fn side_panel_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
+    for light in [false, true] {
+        let end = if light { "-light" } else { "" }
+        list.push(Scene { name: "panel$end", w: 1440.0, h: 960.0, win: panel_window(sites, .Mac, light), page: true })
+        list.push(Scene { name: "panel-in$end", w: 1440.0, h: 960.0, win: panel_window(sites, .Linux, light, true), page: true })
+        list.push(Scene { name: "panel-empty$end", w: 1000.0, h: 700.0, win: panel_window(sites, .Mac, light, false, false), page: true })
+        let pair = split(sites, .Mac, light)
+        pair.panel = panel_window(sites, .Mac, light).panel
+        list.push(Scene { name: "panel-pair$end", w: 1440.0, h: 960.0, win: pair, page: true })
+        let bar = panel_window(sites, .Linux, light)
+        bar.command = .Some(skin.CommandView { field: ui.TextField {}, rows: [] })
+        list.push(Scene { name: "panel-bar$end", w: 1000.0, h: 700.0, win: bar, page: true })
+        let sly = panel_window(sites, .Linux, light)
+        sly.panel = .Some(skin.PanelView { name: "Quill \u{202e}lliuQ with a name that is far too long for the header of a side panel", page: skin.PaneView { id: 1, host: "nga.gov" } })
+        list.push(Scene { name: "panel-name$end", w: 1000.0, h: 700.0, win: sly, page: true })
+    }
+}

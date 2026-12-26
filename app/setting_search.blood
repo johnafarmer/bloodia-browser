@@ -30,6 +30,10 @@ enum SettingSpot {
     /// The first control of what was found.
     First
     Setting { id: str }
+    /// The way back from an extension's page, and its field for a site.
+    Back
+    Grant
+    FirstReach
     /// A site in the list of those answered, or one of its answers.
     Site { origin: str }
     Answer { origin: str, kind: str }
@@ -71,6 +75,7 @@ fn Browser.edit_setting_search(mut b: Browser, s: u64, change: ui.FieldChange) {
 priv fn Browser.keep_found(mut b: Browser, s: u64) {
     let profile = b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE
     let fits = b.settings.find(b.screens[s].chrome.search.field.value, profile)
+    if b.ext.shown { b.find_extensions(skin.words_of(b.screens[s].chrome.search.field.value), profile, mut fits) }
     let moves = fits != b.screens[s].chrome.search.found
     if moves { b.screens[s].chrome.search.found = move fits }
     if b.screens[s].chrome.search.on.is_empty() { return }
@@ -146,6 +151,9 @@ fn Browser.setting_spot(b: Browser, s: u64) -> ui.Id {
         .Section => section
         .Field => skin.setting_field()
         .First => b.settings_view(s).control("") ?? skin.setting_field()
+        .Back => skin.extension_back()
+        .Grant => skin.grant_field(b.paged_name(s))
+        .FirstReach => skin.first_reach(b.paged_name(s))
         .Setting { id } => b.settings_view(s).control(id) ?? section
         .Site { origin } => b.site_control(s, origin, "") ?? section
         .Answer { origin, kind } => b.site_control(s, origin, kind) ?? section
@@ -164,12 +172,16 @@ fn Browser.found_view(b: Browser, s: u64, profile: ProfileId, mut groups: Vec<sk
     let x: view SettingSearch = b.screens[s].chrome.search
     let sections: Vec<skin.FoundSection> = []
     let count: u64 = 0
+    let extensions: u64 = 0
     for sign in skin.SECTIONS {
         if !x.found.any({ f => f.section == sign.is }) { continue }
         let first = groups.len()
         let (box, last, alone) = (0u64, 0u64, true)
+        let rows = if sign.is == .Extensions && b.ext.shown { b.found_rows(s, profile) } else { [] }
+        extensions += rows.len()
+        if !rows.is_empty() { groups.push(skin.SettingGroup { title: "", body: .Extensions { key: "found", profile: profile.n, of: rows, blank: .None, store: false } }) }
         for what in b.settings.list {
-            if what.about.section != sign.is || !b.settings.shows(what, profile) { continue }
+            if (sign.is == .Extensions && b.ext.shown) || what.about.section != sign.is || !b.settings.shows(what, profile) { continue }
             let choice = what.kind is .Choice { .. }
             if choice || alone || !what.about.title.is_empty() { box += 1 }
             alone = choice
@@ -181,7 +193,9 @@ fn Browser.found_view(b: Browser, s: u64, profile: ProfileId, mut groups: Vec<sk
         if groups.len() == first { groups.push(skin.SettingGroup { title: "", body: .Open { section: sign.is } }) }
         sections.push(skin.FoundSection { section: sign.is, first })
     }
+    count += extensions
     let title = if sections.is_empty() { "No match" }
+        else if count > 0 && count == extensions { "Found $count extension${if count == 1 { "" } else { "s" }}" }
         else if count > 0 { "Found $count setting${if count == 1 { "" } else { "s" }}" }
         else { "Found ${sections.len()} section${if sections.len() == 1 { "" } else { "s" }}" }
     skin.SettingResults { title, typed: skin.words_of(x.field.value), sections }

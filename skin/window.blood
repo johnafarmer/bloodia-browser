@@ -10,7 +10,7 @@ pub fn draw(win: WindowView, art: Art, mut v: ui.View<Act>) {
     // A hole cut in a page is there at once, so what fills it is too.
     let out: f32 = if peeks && !win.tints_page { 1.0 } else { slid }
     let over = out > beside
-    let look = Look { p: palette(light), art, light, focused: win.focused, w: v.width(), h: v.height(), side: win.side, backdrop: win.backdrop, pool: pool_comes(mut v, art.pool_ready), feels: win.body is .NewTab(_) && win.backdrop == .Blood && win.blood > 0 }
+    let look = Look { p: palette(light), art, light, focused: win.focused, by_pointer: win.by_pointer, w: v.width(), h: v.height(), side: win.side, backdrop: win.backdrop, pool: pool_comes(mut v, art.pool_ready), feels: win.body is .NewTab(_) && win.backdrop == .Blood && win.blood > 0 }
     look.own = picture_comes(mut v, look)
     let edge = win.side * beside
     let photo: Option<OnPhoto> = if win.body is .NewTab(page) && look.has_picture() { .Some(words_on_photo(mut v, win, page, edge, look)) } else { .None }
@@ -18,7 +18,7 @@ pub fn draw(win: WindowView, art: Art, mut v: ui.View<Act>) {
     v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         hot(mut v, win.keys)
         if win.filled {
-            if !win.notice.is_empty() { notice(mut v, win.notice, notice_box(page_box(win, look.w, look.h)), look) }
+            if !win.notice.is_empty() { notice(mut v, win.notice, notice_box(page_box(win, look.w, look.h), win.notice), look) }
             return
         }
         if win.body is .Bare { fill(mut v, "bare", page_area(win.frame, look.w, look.h, win.page_side()), look.p.page) }
@@ -28,7 +28,8 @@ pub fn draw(win: WindowView, art: Art, mut v: ui.View<Act>) {
             if look.feels { feels_pool(mut v, look) }
         }
         if out < 1.0 && !win.is_new_tab() { ready_pool(mut v, win, look) }
-        if win.body is .Pair(pair) { panes(mut v, pair, page_area(win.frame, look.w, look.h, win.page_side()), look) }
+        if win.body is .Pair(pair) { panes(mut v, pair, win.pages_area(look.w, look.h), win.panel is .Some(p) && p.on, look) }
+        if win.panel is .Some(p) { side_panel(mut v, win, p, look) }
         if win.strip is .Some(s) && win.has_pages() { strip(mut v, s, strip_and_page(win.asking_box(look.w, look.h), true).0, look) }
         if out < 1.0 { sliver(mut v, win, look) }
         if out > 0.0 && !over { drawer(mut v, win, b, out, false, look) }
@@ -38,12 +39,14 @@ pub fn draw(win: WindowView, art: Art, mut v: ui.View<Act>) {
         if win.find is .Some(f) && win.has_pages() { find(mut v, f, find_box(win.used_box(look.w, look.h)), look) }
         if win.frame == .Linux { title_bar(mut v, win.title, !win.is_new_tab() || look.has_picture(), look) }
         if win.command is .Some(c) { command(mut v, win, c, look) }
-        if !win.notice.is_empty() { notice(mut v, win.notice, notice_box(page_box(win, look.w, look.h)), look) }
+        if !win.notice.is_empty() { notice(mut v, win.notice, notice_box(page_box(win, look.w, look.h), win.notice), look) }
         if win.downloads is .Some(d) { downloads(mut v, win, d, look) }
         if win.offer is .Some(o) { offer(mut v, win, o, look) }
+        if win.extensions is .Some(l) { extensions(mut v, win, l, look) }
+        if win.question is .Some(q) { question(mut v, win, q, look) }
         if win.popup is .Some(p) { popup(mut v, win, p, look) }
         if win.controls is .Some(c) { controls(mut v, win, c, look) }
-        if win.menu is .Some(m) { menu(mut v, m, win.keys, look) }
+        if win.menu is .Some(m) { menu(mut v, win, m, look) }
     }
 }
 

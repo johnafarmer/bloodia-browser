@@ -11,6 +11,8 @@ pub struct WindowView {
     pub light: bool
     /// The window has the keyboard.
     pub focused: bool = true
+    /// The person used the pointer last, not a key. What the keyboard was put on in the settings then shows no ring.
+    pub by_pointer: bool = false
     pub side: f32 = 280.0
     pub side_shown: bool = true
     /// The hidden sidebar is out over the page for a moment. It means nothing while the sidebar is shown.
@@ -32,6 +34,12 @@ pub struct WindowView {
     pub find: Option<FindView> = .None
     /// The downloads list, while it is open.
     pub downloads: Option<DownloadsView> = .None
+    /// The question about an extension.
+    pub question: Option<QuestionView> = .None
+    /// The list of extensions, while it is open. A menu over it is one row's.
+    pub extensions: Option<ExtensionsView> = .None
+    /// An extension's side panel, beside a page or a pair. It is in sight when `panel_parts` has room for it.
+    pub panel: Option<PanelView> = .None
     /// An extension's popup, while its frame is open.
     pub popup: Option<PopupView> = .None
     /// One line about something Bloodia did not do, like "Bloodia can't do this yet". Take it away after `NOTICE_MS`.
@@ -76,6 +84,8 @@ pub struct SidebarView {
     pub profile: str
     /// `None` draws the downloads button off.
     pub downloads: Option<DownloadsButton> = .None
+    /// `None` draws nothing of them.
+    pub extensions: Option<ExtensionsBar> = .None
     /// The engine's committed host. Empty shows the search line.
     pub host: str
     pub safety: Safety = .Secure
@@ -221,9 +231,10 @@ pub struct MenuView {
     pub active: Option<u64> = .None
 }
 
-/// The profile menu has the command bar's double frame and corner diamonds. A context menu has one line.
+/// The profile menu and an extension's have the command bar's double frame and corner diamonds. A context menu has one line.
+/// Nothing in an extension's menu has a check, so its words begin further left.
 @derive(Copy, Eq, Show)
-pub enum MenuKind { Profile, Context }
+pub enum MenuKind { Profile, Context, Extension }
 
 @derive(Eq)
 pub enum MenuItem {
@@ -305,6 +316,23 @@ pub enum Act {
     AskToClear
     /// "All site permissions" in site controls.
     OpenSiteList
+    /// An extension's switch on the settings page, by the engine's name for it and the number of the profile that was drawn.
+    TurnExtension { of: u64, id: str, on: bool }
+    /// The store, for the profile that was drawn there.
+    FindExtensionsFor { of: u64 }
+    /// Opens the extension's page from its row there.
+    ShowExtension { of: u64, id: str }
+    /// The way back from an extension's page to all of them.
+    LeaveExtension
+    /// What is done on an extension's page names that page, see `ReachView.of`.
+    PickReach { of: str, to: Reach }
+    /// Tab past what an extension may do, to the next control or the one before.
+    PassRights { down: bool }
+    /// Takes a site away from the extension, by the engine's pattern for it.
+    DropReach { of: str, site: str }
+    EditGrant { of: str, edit: Edit }
+    /// Enter in the field for a site.
+    AddGrant { of: str }
     /// The list of answered sites on the settings page, by the engine's names for a site and a kind.
     UnfoldSite { origin: str }
     AskSiteAnswer { origin: str, kind: str }
@@ -385,6 +413,16 @@ pub enum Act {
     LetSplitGo
     /// A double click on the gap makes the panes as wide as each other.
     EvenSplit
+    /// The gap beside the side panel is being dragged, with the pointer here. It begins and ends as the other one does. See
+    /// `panel_width_at`.
+    DragPanel { x: f32 }
+    /// A double click there makes the panel as wide as it is at first.
+    EvenPanel
+    /// The panel's header was clicked.
+    EnterPanel
+    ClosePanel
+    /// The gear in it.
+    OpenPanelSettings
     EditCommand { edit: Edit }
     /// Up, Down, Tab or Enter in the command bar.
     CommandKey { key: ui.KeyIn, mods: ui.Mods }
@@ -396,6 +434,42 @@ pub enum Act {
     FindNext
     FindPrevious
     CloseFind
+    /// The puzzle button.
+    ToggleExtensions
+    CloseExtensions
+    ScrollExtensions { by: f32 }
+    /// A press on a row of the list.
+    PickExtension { id: str }
+    PinExtension { id: str, on: bool }
+    /// "Decide", which turns the extension on. The engine then asks.
+    DecideExtension { id: str }
+    /// The gear in a row, which opens the extension's page in the settings.
+    OpenExtension { id: str }
+    /// "All extension settings".
+    OpenAllExtensions
+    /// "Find more in the Chrome Web Store".
+    FindExtensions
+    /// A right click on a row.
+    AskListedExtensionMenu { id: str, x: f32, y: f32 }
+    /// An answer to the question about an extension that was drawn.
+    AnswerExtension { request: str, yes: bool }
+    /// "Remove" on that question.
+    RemoveAskedExtension { request: str }
+    /// Escape or a press outside, which is a no, or "Close".
+    CloseExtensionQuestion
+    ScrollExtensionQuestion { by: f32 }
+    /// A click on an extension's button, or Enter there.
+    PressExtension { id: str }
+    /// The button went down on an extension's button while a popup or an extension's menu was open. The same one only closes it.
+    SwitchExtension { id: str }
+    /// A right click on it.
+    AskExtensionMenu { id: str }
+    /// The button went down on an extension's button. `PressExtension` or `DropExtension` always follows.
+    TakeExtension
+    /// It is being dragged, with the pointer here. `extension_at` says where that lands.
+    DragExtension { id: str, x: f32 }
+    /// It was let go. `kept` is false when the drag was called off.
+    DropExtension { id: str, kept: bool }
     ToggleDownloads
     CloseDownloads
     ClearDownloads

@@ -1,0 +1,46 @@
+namespace app
+
+test "the file has the shape every browser reads, with folders, names, addresses and dates" {
+    let b = Bookmarks.new()
+    let _ = b.save("https://first.test/", "First", into(BOOKMARKS_BAR), 1700000001999)
+    let _ = b.make_folder("Empty folder", into(BOOKMARKS_BAR), 1700000002000)
+    let tools = b.make_folder("Tools", into(BOOKMARKS_BAR), 1700000003000) ?? OTHER_BOOKMARKS
+    let _ = b.save("https://tool.test/?q=\"x\"&y='1'", "Tool <beta> \u{2713}", into(tools), 1700000004000)
+    let _ = b.save("https://loose.test/", "", into(OTHER_BOOKMARKS), 1700000005000)
+    assert b.to_html() == """
+        <!DOCTYPE NETSCAPE-Bookmark-file-1>
+        <!-- This is an automatically generated file.
+             It will be read and overwritten.
+             DO NOT EDIT! -->
+        <META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+        <TITLE>Bookmarks</TITLE>
+        <H1>Bookmarks</H1>
+        <DL><p>
+            <DT><H3 PERSONAL_TOOLBAR_FOLDER="true">Bookmarks bar</H3>
+            <DL><p>
+                <DT><A HREF="https://first.test/" ADD_DATE="1700000001">First</A>
+                <DT><H3 ADD_DATE="1700000002">Empty folder</H3>
+                <DL><p>
+                </DL><p>
+                <DT><H3 ADD_DATE="1700000003">Tools</H3>
+                <DL><p>
+                    <DT><A HREF="https://tool.test/?q=&quot;x&quot;&amp;y=&#39;1&#39;" ADD_DATE="1700000004">Tool &lt;beta&gt; \u{2713}</A>
+                </DL><p>
+            </DL><p>
+            <DT><H3 UNFILED_BOOKMARKS_FOLDER="true">Other bookmarks</H3>
+            <DL><p>
+                <DT><A HREF="https://loose.test/" ADD_DATE="1700000005"></A>
+            </DL><p>
+        </DL><p>
+
+        """
+}
+
+test "nothing a page calls itself can end its line or add to the file" {
+    let b = Bookmarks.new()
+    let id = b.save("https://a.test/\"><script>", "</A>\n<DT><A HREF=\"https://evil.test/\">&lt;", into(BOOKMARKS_BAR), 1000)
+    assert id.is_some()
+    let html = b.to_html()
+    assert html.contains("<DT><A HREF=\"https://a.test/&quot;&gt;&lt;script&gt;\" ADD_DATE=\"1\">&lt;/A&gt; &lt;DT&gt;&lt;A HREF=&quot;https://evil.test/&quot;&gt;&amp;lt;</A>\n")
+    assert html.split("<A HREF=").len() == 2 && html.split("</A>").len() == 2
+}

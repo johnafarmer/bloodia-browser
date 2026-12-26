@@ -116,8 +116,24 @@ const ICON_PIXELS: u64 = 1024 * 1024
 
 /// A site's icon, the PNG that the engine keeps of it. Anything that is no picture gives none.
 pub fn site_icon(mut sh: ui.Window, bytes: [u8]) -> ui.ImageId needs { ui.WindowHost } {
-    let .Ok(img) = try decode_icon(bytes) else { return ui.ImageId.none() }
+    let .Ok(img) = try decode_icon(bytes, ICON_SIDE) else { return ui.ImageId.none() }
     icon_image(mut sh, img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+}
+
+/// An extension's own picture, at most `most` pixels across. `gray` is for one that is off.
+pub fn extension_icon(mut sh: ui.Window, bytes: [u8], most: u32, gray: bool) -> ui.ImageId needs { ui.WindowHost } {
+    let .Ok(img) = try decode_icon(bytes, most) else { return ui.ImageId.none() }
+    if gray { drain(mut img.pixels) }
+    icon_image(mut sh, img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+}
+
+/// Takes the color out of RGBA pixels.
+pub fn drain(mut pixels: Vec<u8>) {
+    for i in 0..pixels.len() / 4 {
+        let at = i * 4
+        let shade = (0.2126 * pixels[at].to_f32() + 0.7152 * pixels[at + 1].to_f32() + 0.0722 * pixels[at + 2].to_f32()).round().to_u8()
+        for k in at..at + 3 { pixels[k] = shade }
+    }
 }
 
 /// `site_icon` from its RGBA pixels.
@@ -154,8 +170,8 @@ fn backed(pixels: [u8]) -> Vec<u8> {
     out
 }
 
-priv fn decode_icon(bytes: [u8]) -> image.Image fails { image.Error } {
-    fit(image.decode(bytes, image.Caps { max_pixels: ICON_PIXELS })?, ICON_SIDE)?
+priv fn decode_icon(bytes: [u8], most: u32) -> image.Image fails { image.Error } {
+    fit(image.decode(bytes, image.Caps { max_pixels: ICON_PIXELS })?, most)?
 }
 
 /// Decodes a picture, made smaller when a side is over `most`.

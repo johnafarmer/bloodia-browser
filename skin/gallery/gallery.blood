@@ -26,7 +26,7 @@ pub fn main() -> u8 {
 /// How many scenes could not be drawn.
 priv fn draw_all(out: str, only: str, own: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } fails { skin.pictures.Missing } {
     let failed: u8 = 0
-    let none = [ui.ImageId.none(); 24]
+    let none = [ui.ImageId.none(); 25]
     for i in 0..scenes(none).len() {
         // A window's images are its own, so the scene is made again with this window's.
         let sized = scenes(none)
@@ -62,10 +62,10 @@ priv fn draw_all(out: str, only: str, own: str) -> u8 needs { ui.WindowHost, std
     failed
 }
 
-/// Cuts `sites.png`, a row of 32 point squares, into images. The last is `ink_mark`.
-priv fn site_icons(mut sh: ui.Window) -> [ui.ImageId; 24] needs { ui.WindowHost, std.sys.Fs } fails { skin.pictures.Missing } {
+/// Cuts `sites.png`, a row of 32 point squares, into images. After them come `ink_mark` and a gray one.
+priv fn site_icons(mut sh: ui.Window) -> [ui.ImageId; 25] needs { ui.WindowHost, std.sys.Fs } fails { skin.pictures.Missing } {
     let path = "skin/gallery/sites.png"
-    let ids = [ui.ImageId.none(); 24]
+    let ids = [ui.ImageId.none(); 25]
     try {
         let strip = image.decode(std.sys.Fs.read(path)?, image.Caps.default())?
         for i in 0..SITES {
@@ -75,6 +75,10 @@ priv fn site_icons(mut sh: ui.Window) -> [ui.ImageId; 24] needs { ui.WindowHost,
                 for k in from..from + 128 { cell.push(strip.pixels[k]) }
             }
             ids[i] = skin.pictures.icon_image(mut sh, cell.view_of(), 32, 32)
+            if i == CAMERA {
+                skin.pictures.drain(mut cell)
+                ids[GRAY] = skin.pictures.icon_image(mut sh, cell.view_of(), 32, 32)
+            }
         }
     } catch { _ => fail skin.pictures.Missing { path } }
     ids[INK] = skin.pictures.icon_image(mut sh, ink_mark().view_of(), 32, 32)
@@ -114,8 +118,10 @@ priv fn paint(s: Shot, mut v: ui.View<skin.Act>) {
         let at = skin.page_box(win, s.scene.w, s.scene.h)
         // A blank page stands in for a web page.
         spot(mut v, "page", at, .Some(ui.Color.srgb(255, 255, 255, 1.0))) { mut _v => }
+        if win.panel_parts(s.scene.w, s.scene.h) is .Some(parts) { spot(mut v, "panel-page", parts.page, .Some(ui.Color.srgb(255, 255, 255, 1.0))) { mut _v => } }
         // A system dims a page by its color numbers. This picture blends light, so the rest of the dimming is here.
         if win.command is .Some(c) && !c.closing && win.tints_page { spot(mut v, "dim", at, .Some(ui.Color.srgb(0, 0, 0, 0.56))) { mut _v => } }
+        if win.command is .Some(c) && !c.closing && win.tints_page && win.panel_parts(s.scene.w, s.scene.h) is .Some(parts) { spot(mut v, "panel-dim", parts.page, .Some(ui.Color.srgb(0, 0, 0, 0.56))) { mut _v => } }
         v.stack("window-of", ui.Box { h: .Fill }) { mut v => skin.draw(win, s.art, mut v) }
         popup_stand_in(mut v, s)
         // macOS draws these itself.
@@ -180,7 +186,9 @@ priv fn picture(mut sh: ui.Window, move scene: Scene, art: skin.Art, path: str) 
     // The app gives a question the keyboard. The command bar has it before that.
     let asks = shot.scene.win.strip.is_some() && shot.scene.win.command.is_none()
     if asks { w.input_with(mut shot, .Focus { id: window.child("strip").child("in").child("refuse").child("in").child("hit") }, paint, ignore) }
-    if tabs > 0 || typing || asks { show(mut sh, mut w, shot) }
+    let answers = shot.scene.win.question.is_some()
+    if shot.scene.win.question is .Some(q) { w.input_with(mut shot, .Focus { id: window.child("question").child("in").child("panel").child("in").child("asks-${q.n}").child("in").child("no").child("in").child("hit") }, paint, ignore) }
+    if tabs > 0 || typing || asks || answers { show(mut sh, mut w, shot) }
     if closing > 0 {
         w.input_with(mut shot, .Tick { now_ns: 1_000_000_000 }, paint, ignore)
         show(mut sh, mut w, shot)

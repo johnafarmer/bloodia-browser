@@ -1,0 +1,98 @@
+namespace skin
+
+priv fn lined(frame: Frame, n: u64) -> Desk {
+    let d = desk(frame, .Page)
+    d.win.sidebar.extensions = .Some(ExtensionsBar { buttons: [ExtensionButton { id: "x$i", name: "X $i", badge: "12", on: i != 2 } for i in 0..n] })
+    d
+}
+
+test "one button has room at 200, three at 280, eight at 400" {
+    assert [extension_room(w) for w in [100.0f32, 200.0, 243.0, 244.0, 280.0, 400.0]] == [1, 1, 1, 2, 3, 8]
+    for w in [200.0f32, 280.0, 400.0] {
+        let n = extension_room(w)
+        // The host keeps its room between the lock and the first button.
+        assert extension_box(w, 0.0, n, 0).x - 41.0 >= 86.0
+        for i in 0..n { assert extension_at(w, n, extension_box(w, 0.0, n, i).x + 13.0) == i }
+        assert extension_at(w, n, -50.0) == 0 && extension_at(w, n, 5000.0) == n - 1
+    }
+}
+
+test "a click presses a button, and a drag moves it" {
+    let d = lined(.Mac, 3)
+    let w = open(d)
+    // The address line is from 98 to 134, and the buttons from 161 to 239.
+    click(mut w, mut d, 174.0, 116.0)
+    assert d.did == [Act.TakeExtension, Act.PressExtension { id: "x0" }]
+    d.did.clear()
+    w.input_with(mut d, .Down { x: 174.0, y: 116.0 }, paint_desk, on_desk)
+    step(mut w, d)
+    w.input_with(mut d, .Move { x: 210.0, y: 117.0 }, paint_desk, on_desk)
+    step(mut w, d)
+    w.input_with(mut d, .Up { x: 210.0, y: 117.0 }, paint_desk, on_desk)
+    assert d.did.contains(Act.DragExtension { id: "x0", x: 210.0 }) && d.did[d.did.len() - 1] == Act.DropExtension { id: "x0", kept: true }
+    // The address and site controls keep their places.
+    d.did.clear()
+    click(mut w, mut d, 120.0, 116.0)
+    click(mut w, mut d, 252.0, 116.0)
+    assert d.did == [Act.EditAddress, Act.OpenControls]
+}
+
+test "the puzzle button stands before downloads, and is not there while extensions are unseen" {
+    let d = lined(.Mac, 0)
+    let w = open(d)
+    click(mut w, mut d, 187.0, 73.0)
+    assert d.did == [Act.ToggleExtensions]
+    d.did.clear()
+    d.win.sidebar.extensions = .None
+    w.invalidate()
+    step(mut w, d)
+    click(mut w, mut d, 187.0, 73.0)
+    click(mut w, mut d, 200.0, 116.0)
+    assert d.did == [Act.EditAddress]
+}
+
+/// Three buttons in the line, from 161 to 239, with `over` lying over the window.
+priv fn beside(frame: Frame, over: |mut WindowView| -> ()) -> Desk {
+    let d = lined(frame, 3)
+    over(mut d.win)
+    d
+}
+
+test "beside a popup or an extension's menu a press goes to the button, once, and anywhere else it only closes" {
+    let menu = MenuView { kind: .Extension, x: 160.0, y: 170.0, w: EXTENSION_MENU_W, items: [.Entry { id: 0, label: "Options", keys: "", enabled: true, checked: false }] }
+    for (frame, y) in [(Frame.Mac, 116.0f32), (.Linux, 144.0)] {
+        for (is_popup, close) in [(true, Act.ClosePopup), (false, .CloseMenu)] {
+            let d = beside(frame) { mut win => if is_popup { win.popup = .Some(PopupView { name: "Tide Timer", w: 240.0, h: 176.0 }) } else { win.menu = .Some(menu.clone()) } }
+            let w = open(d)
+            click(mut w, mut d, 200.0, y)
+            click(mut w, mut d, 120.0, y)
+            assert d.did == [Act.SwitchExtension { id: "x1" }, close.clone()]
+        }
+    }
+}
+
+test "a right click beside a popup only closes it" {
+    for (button, id) in [(ui.Button.Left, "x"), (.Right, ""), (.Middle, "")] {
+        let e = ui.InputEvent { kind: .Down { button, clicks: 1 }, x: 5.0, y: 5.0, rect: ui.Rect.new(0.0, 0.0, 9.0, 9.0), mods: ui.Mods {}, time_ns: 0 }
+        let hit = pressed_beside(e, [("x", ui.Rect.new(0.0, 0.0, 9.0, 9.0))])
+        assert if id.is_empty() { hit.is_none() } else { hit == .Some(Act.SwitchExtension { id: id.clone() }) }
+    }
+}
+
+test "nothing goes through to a button that is covered, or by a menu of something else" {
+    let menu = MenuView { kind: .Context, x: 160.0, y: 300.0, w: 200.0, items: [.Entry { id: 0, label: "Copy", keys: "", enabled: true, checked: false }] }
+    let d = beside(.Mac) { mut win => win.menu = .Some(menu.clone()) }
+    let w = open(d)
+    click(mut w, mut d, 200.0, 116.0)
+    assert d.did == [Act.CloseMenu]
+    // A tall page's panel goes up through the address line, which is covered above it.
+    let tall = beside(.Mac) { mut win => win.popup = .Some(PopupView { name: "Tide Timer", w: 240.0, h: 517.0 }) }
+    assert tall.win.popup is .Some(p) && popup_box(tall.win, p, 1000.0, 700.0).y == 112.0
+    let t = open(tall)
+    click(mut t, mut tall, 200.0, 107.0)
+    assert tall.did == [Act.ClosePopup]
+    let listed = beside(.Mac) { mut win => win.extensions = .Some(ExtensionsView { rows: [] }); win.menu = .Some(MenuView { kind: .Extension, ..menu.clone() }) }
+    let l = open(listed)
+    click(mut l, mut listed, 200.0, 116.0)
+    assert listed.did == [Act.CloseMenu]
+}

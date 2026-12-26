@@ -1,0 +1,120 @@
+namespace app
+
+fn times(v: Visited) -> Vec<u64> {
+    let all = [e.at for e in v.earlier]
+    all.push(v.last)
+    all
+}
+
+fn page_seen(at: Vec<u64>) -> Visited {
+    let v = Visited { address: "https://a.test/", title: "A", last: at[0], count: 1, titled: at[0] }
+    for i in 1..at.len() { v.visit(at[i]) }
+    v
+}
+
+test "a page keeps the time of each visit" {
+    let h = History.new()
+    for (address, at) in [("https://a.test/", 5u64), ("https://b.test/", 6), ("https://a.test/", 9), ("https://a.test/", 9)] { h.visit(address, at) }
+    assert [times(v) for v in h.pages] == [[6u64], [5u64, 9]]
+    assert h.pages[1].count == 3 && h.pages[1].earlier == [Earlier { at: 5, count: 1 }]
+    // The clock was set back.
+    h.visit("https://b.test/", 2)
+    assert times(h.pages[1]) == [6u64, 9]
+}
+
+test "a page from an older file keeps its count, and its new visits get times" {
+    let v = std.json.decode<Visited>("{\"address\":\"https://a.test/\",\"title\":\"A\",\"last\":100,\"count\":7}")?
+    v.check(1000)
+    assert v.last == 100 && v.count == 7 && v.earlier.is_empty()
+    v.visit(500)
+    assert v.count == 8 && v.earlier == [Earlier { at: 100, count: 7 }]
+    assert std.json.decode<Visited>(std.json.encode<Visited>(v))? == v
+}
+
+test "many visits in an hour do not push out the one of last week" {
+    let week = 7 * DAY_MS
+    let v = page_seen([1000])
+    for i in 0..500 { v.visit(week + i * 7000) }
+    assert v.count == 501 && v.earlier.len() == MAX_EARLIER
+    assert v.earlier[0] == Earlier { at: 1000, count: 1 }
+    assert v.last == week + 499 * 7000
+}
+
+test "however often a page is visited, it keeps each day of the last four weeks and one before them" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let v = page_seen([0])
+    let days: Set<u64> = Set.new()
+    for day in 1..90 {
+        if t.pick(4) == 0 { continue }
+        let _ = days.insert(day)
+        let at = day * DAY_MS
+        for _ in 0..1 + t.pick(9) {
+            at += t.pick(DAY_MS / 9)
+            v.visit(at)
+        }
+    }
+    let kept = times(v)
+    for day in 62..90 { assert !days.contains(day) || kept.any({ k => k / DAY_MS == day }) }
+    assert kept[0] < 62 * DAY_MS
+}
+
+test "whatever the visits, times stay in order and no visit counts for a time before it" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let v = page_seen([1])
+    let all: Vec<u64> = [1]
+    let now: u64 = 1
+    let steps = [0u64, 1, 60000, 3600000, DAY_MS, 9 * DAY_MS]
+    for _ in 0..200 {
+        now += steps[t.pick(steps.len())]
+        all.push(now)
+        v.visit(now)
+    }
+    let whole = v.clone()
+    v.check(now)
+    assert v == whole && v.count == all.len() && v.last == now
+    let counted: u64 = 0
+    for e in v.earlier {
+        counted += e.count
+        assert all.contains(e.at) && [x for x in all if x <= e.at].len() >= counted
+    }
+}
+
+test "times in a file are good up to the first that can not be true, and the page stays" {
+    let one = Earlier { at: 3, count: 1 }
+    let bad: Vec<(Vec<Earlier>, u64)> = [
+        ([Earlier { at: 9, count: 1 }], 0)
+        ([one, one], 1)
+        ([one, Earlier { at: 2, count: 1 }], 1)
+        ([Earlier { at: 3, count: 0 }], 0)
+        ([Earlier { at: 3, count: 5 }], 0)
+        ([one, Earlier { at: 4, count: std.u64.MAX }, Earlier { at: 5, count: std.u64.MAX }], 1)
+    ]
+    for (earlier, good) in bad {
+        let v = Visited { address: "https://a.test/", title: "", last: 9, count: 5, earlier: earlier.clone() }
+        v.check(1000)
+        assert v.last == 9 && v.count == 5 && v.earlier.len() == good
+    }
+    let many = Visited { address: "https://a.test/", title: "", last: 900, count: 500, earlier: [Earlier { at: i + 1, count: 1 } for i in 0..MAX_EARLIER + 9] }
+    many.check(1000)
+    assert many.earlier.len() == MAX_EARLIER && many.count == 500
+    let huge = Visited { address: "https://a.test/", title: "", last: 9, count: std.u64.MAX }
+    huge.check(1000)
+    huge.visit(1001)
+    assert huge.count == MOST_VISITS + 1
+}
+
+test "after the clock was set back, visits before now keep their times" {
+    let v = page_seen([100, 900, 1000])
+    v.check(800)
+    assert v.last == 800 && v.count == 3 && v.earlier == [Earlier { at: 100, count: 1 }]
+}
+
+test "the short day on which clocks go forward keeps its only visit" {
+    // Late the evening before, once on the day itself, and just after the midnight that ends it, 23 hours after it began.
+    let hour: u64 = 3600000
+    let midnight = 100 * DAY_MS
+    let v = page_seen([10 * DAY_MS])
+    for at in [midnight - 60000, midnight + 12 * hour, midnight + 23 * hour + 60000] { v.visit(at) }
+    for i in 0..300 { v.visit(midnight + 40 * hour + i * 3 * hour) }
+    assert times(v).contains(midnight + 12 * hour)
+}

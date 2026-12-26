@@ -1,0 +1,77 @@
+namespace importer
+
+/// Safe to report by kind. Never include a path or anything read from a profile.
+@derive(Copy, Eq, Show)
+pub enum ReadError { Missing, Refused, Damaged, NoCopy, Locked, Changed }
+
+pub extern service Source {
+    fn plist(bytes: [u8], tabs: i32, mut handle: u64) -> i32 = "bloodia_plist"
+    fn plist_entry(handle: u64, index: u64, mut info: PlistInfo, mut bytes: [u8]) -> i32 = "bloodia_plist_entry"
+    fn plist_close(handle: u64) = "bloodia_plist_close"
+    fn resolve(profile: std.ffi.CStr, mut out: [u8]) -> i32 = "bloodia_resolve"
+    fn sessions(profile: std.ffi.CStr, firefox: i32, mut names: [u8]) -> i32 = "bloodia_sessions"
+    fn open(profile: std.ffi.CStr, name: std.ffi.CStr, limit: u64, mut size: u64) -> i32 = "bloodia_source"
+    fn read(fd: i32, mut data: [u8]) -> i32 = "bloodia_read"
+    fn clear(root: std.ffi.CStr) -> i32 = "bloodia_clear_import"
+    fn close(fd: i32) = "bloodia_done"
+}
+
+fn checked(code: i32) fails { ReadError } {
+    if code == -1 { fail .Missing }
+    if code == -2 { fail .Refused }
+    if code == -4 { fail .NoCopy }
+    if code == -5 { fail .Locked }
+    if code == -6 { fail .Changed }
+    if code < 0 { fail .Damaged }
+}
+
+fn path_arg(path: str) -> std.ffi.CStr needs { std.mem.Arena } fails { ReadError } {
+    if path.len() > 4096 { fail .Damaged }
+    std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail .Damaged }
+}
+
+fn canonical(profile: str) -> str needs { Source } fails { ReadError } {
+    provide { std.mem.Arena } {
+        let path = std.bytes.Bytes.zeroed(4096)
+        let n = Source.resolve(path_arg(profile)?, mut path.slice_mut(0, 4096))
+        checked(n)?
+        path.truncate(n.to_u64())
+        std.bytes.Bytes.into_str(move path) catch { std.Malformed { .. } => fail .Damaged }
+    }
+}
+
+/// Pass the absolute profile folder from discovery, which may have links on
+/// the way to it. The relative file name must have none. For databases use Rows.
+pub fn read_file(profile: str, name: str, limit: u64) -> Vec<u8> needs { Source } fails { ReadError } {
+    read_resolved(canonical(profile)?, name, limit)?
+}
+
+fn read_resolved(profile: str, name: str, limit: u64) -> Vec<u8> needs { Source } fails { ReadError } {
+    once_more() { try file_bytes(profile, name, limit) }?
+}
+
+// Discard partial results before a fresh attempt, including a failure on the last row.
+fn once_more<T>(read: || -> Result<T, ReadError>) -> T fails { ReadError } {
+    let first = read()
+    let last = if first is .Err(.Changed) { read() } else { move first }
+    if last is .Err(.Changed) { fail .Damaged }
+    last?
+}
+
+priv fn file_bytes(profile: str, name: str, limit: u64) -> Vec<u8> needs { Source } fails { ReadError } {
+    provide { std.mem.Arena } {
+        let size: u64 = 0
+        let fd = Source.open(path_arg(profile)?, path_arg(name)?, std.num.min(limit, 134217728), mut size)
+        checked(fd)?
+        defer Source.close(fd)
+        let data = std.bytes.Bytes.zeroed(size)
+        checked(Source.read(fd, mut data.slice_mut(0, size)))?
+        std.bytes.Bytes.into_vec(move data)
+    }
+}
+
+/// At the start of an import, even one without databases, clear an abandoned
+/// copy under the same owned Bloodia scratch folder used by the readers.
+pub fn clear_copies(scratch: str) needs { Source } fails { ReadError } {
+    provide { std.mem.Arena } { checked(Source.clear(path_arg(scratch)?))? }
+}

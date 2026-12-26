@@ -1,0 +1,16 @@
+/// What is being cleared, in `state/clearing` from before the first thing goes until the last answer is in. A start that finds
+/// it goes on with what the run before did not finish.
+namespace store
+
+fn clearing_slot(root: str) -> Slot { Slot { path: std.path.join(state_folder(root), "clearing"), kind: "clearing" } }
+
+/// For `Browser.unfinished`. Empty when nothing was left unfinished.
+pub fn load_clearing(root: str) -> str needs { std.sys.Fs } { clearing_slot(root).load<str>({ body => .Some(body.clone()) }).value ?? "" }
+
+/// Notes this, or that all is done for an empty `body`.
+pub fn keep_clearing(root: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let slot = clearing_slot(root)
+    if !body.is_empty() { return slot.save_only(body)? }
+    if std.sys.Fs.exists(slot.path)? { std.sys.Fs.remove(slot.path)? }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(state_folder(root)))?
+}

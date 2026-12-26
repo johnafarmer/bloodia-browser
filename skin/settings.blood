@@ -1,6 +1,10 @@
 /// The settings page, `bloodia://settings`: a list of its sections and the chosen one's options.
 namespace skin
 
+/// The button that opens choices, and those.
+priv const CHOICES_BUTTON: f32 = 130.0
+pub const CHOICES_W: f32 = 232.0
+
 /// How far the arrow keys scroll.
 const LINE_STEP: f32 = 48.0
 
@@ -18,8 +22,10 @@ fn settings(mut v: ui.View<Act>, win: WindowView, s: SettingsView, look: Look) {
         place(mut v, "page", all, ui.StyleId.none()) { mut v =>
             sections(mut v, if at.stacked { at.nav } else { at.nav.offset(0.0, s.scroll) }, at, s, look)
             let c = at.column
-            say(mut v, "title", if s.search.results is .Some(r) { r.title } else { s.section.sign().name }, ui.Rect.new(c.x, c.y, c.w, 37.0), 34.0, p.bright)
-            trim(mut v, ui.Rect.new(c.x, c.y + 56.0, c.w, TRIM_H), p.surface, look)
+            let lower: f32 = 0.0
+            if s.search.results.is_none() && s.head is .Some(e) { extension_head(mut v, e, c, at.stacked, look); lower = HEAD_LOWER }
+            else { say(mut v, "title", if s.search.results is .Some(r) { r.title } else { s.section.sign().name }, ui.Rect.new(c.x, c.y, c.w, 37.0), 34.0, p.bright) }
+            trim(mut v, ui.Rect.new(c.x, c.y + lower + 56.0, c.w, TRIM_H), p.surface, look)
             if s.search.results is .Some(r) { found_settings(mut v, s, r, at, win, look) }
             else { for i in 0..s.groups.len() { group(mut v, s.groups[i], at.groups[i], c, i, at.stacked && i == 0, win, look) } }
         }
@@ -64,6 +70,12 @@ fn in_sight_anew(mut v: ui.View<Act>, at: ui.Rect) {
 /// not go.
 fn goes_up(mut v: ui.View<Act>) { v.on_key(.Tab, ui.Mods { shift: true }, .ToSections) }
 
+/// Has Tab, or Shift and Tab, go from the control just drawn past the list of what an extension may do. That has nothing to stop at
+/// and can be higher than the window, and Tab does not go out of sight.
+fn hops(mut v: ui.View<Act>, hop: Hop) {
+    match hop { .None => {}, .Down => v.on_key(.Tab, ui.Mods {}, .PassRights { down: true }), .Up => v.on_key(.Tab, ui.Mods { shift: true }, .PassRights { down: false }) }
+}
+
 /// The title, the field, and a row for each section. In a low window the rows scroll below the field.
 priv fn sections(mut v: ui.View<Act>, at: ui.Rect, shape: SettingsShape, s: SettingsView, look: Look) {
     let p = look.p
@@ -97,7 +109,7 @@ priv fn section(mut v: ui.View<Act>, which: Section, s: SettingsView, at: ui.Rec
     place(mut v, sign.key, at, v.style(ui.Style { radius: 3.0, bg: .Some(under) })) { mut v =>
         press(mut v, if on { "${sign.name}, chosen" } else { sign.name }, at.w, at.h, look, false, .PickSection { section: which })
         if shape.stacked { stays_in_sight(mut v, ui.Rect.new(at.x, at.y + NAV_TOP, at.w, at.h + if which == s.sections[s.sections.len() - 1] { TITLED * 2.0 } else { 0.0 })) } else { list_row(mut v, at.offset(0.0, s.list_scroll), shape.list_room() > 0.0) }
-        ring(mut v, at.w, at.h)
+        if !look.by_pointer { ring(mut v, at.w, at.h) }
         icon(mut v, "icon", sign.icon, ui.Rect.new(11.0, 9.5, 15.0, 15.0), if on { p.text } else if away { p.off } else { p.icon })
         say(mut v, "name", sign.name, ui.Rect.new(37.0, 0.0, at.w - 48.0, at.h), 14.5, if on { p.bright } else if away && !over { p.quiet } else { p.text })
     }
@@ -136,6 +148,12 @@ fn group_body(mut v: ui.View<Act>, g: SettingGroup, at: GroupShape, n: u64, top:
         .Options { of } => options(mut v, "options-${of[0].id}", of, at, win, look)
         .Open { section } => open_section(mut v, section, at.at, look)
         .Sites { of, blank } => site_list(mut v, of, blank, at.at, win.sight(look.h), look)
+        .Extensions { key, profile, of, blank, .. } => {
+            if g.body.store_above() { store_over(mut v, profile, at.at, look) }
+            extension_entries(mut v, key, profile, of, blank, at.at, win, look)
+        }
+        .May { of, below } => may_do(mut v, of, below, at.at, look)
+        .Reach { of } => reach(mut v, of, at.at, win.sight(look.h), look)
         .Locked => locked(mut v, at.at, look)
         .NoLogins => no_logins(mut v, at.at, look)
         .Logins { field, rows } => {
@@ -186,14 +204,15 @@ priv fn choice_row(mut v: ui.View<Act>, id: str, c: ChoiceRow, i: u64, on: bool,
     }
 }
 
-/// A name with its note below, `w` wide, in a tall row. Without a note the name stands in the middle.
-priv fn two_lines(mut v: ui.View<Act>, name: str, note: str, w: f32, ink: Ink, win: WindowView, look: Look) {
-    let at = if note.is_empty() { ui.Rect.new(16.0, 0.0, w, TALL_ROW - 1.0) } else { ui.Rect.new(16.0, 12.0, w, 22.0) }
+/// A name with its note below in the color `quiet`, from `x` on and `w` wide, in a tall row. Without a note the name stands in the
+/// middle.
+fn two_lines(mut v: ui.View<Act>, name: str, note: str, w: f32, ink: Ink, win: WindowView, look: Look, x: f32 = 16.0, quiet: Option<ui.Color> = .None) {
+    let at = if note.is_empty() { ui.Rect.new(x, 0.0, w, TALL_ROW - 1.0) } else { ui.Rect.new(x, 12.0, w, 22.0) }
     words(mut v, "name", name, at, ink)
     mark_line(mut v, "name", name, at, 16.0, win.typed(), look)
     if note.is_empty() { return }
-    let below = ui.Rect.new(16.0, 34.0, w, 19.0)
-    words(mut v, "note", note, below, Ink { size: 14.0, color: look.p.second, ..ink })
+    let below = ui.Rect.new(x, 34.0, w, 19.0)
+    words(mut v, "note", note, below, Ink { size: 14.0, color: quiet ?? look.p.second, ..ink })
     mark_line(mut v, "note", note, below, 14.0, win.typed(), look)
 }
 
@@ -220,33 +239,62 @@ priv fn option(mut v: ui.View<Act>, o: OptionRow, w: f32, seen: ui.Rect, win: Wi
             if grip.y > TALL_ROW / 2.0 { w - 16.0 } else { grip.x - 12.0 }
         }
         .Switch { on } => {
-            place(mut v, "switch", ui.Rect.new(w - 56.0, 18.0, 44.0, 28.0), ui.StyleId.none()) { mut v =>
-                press(mut v, o.name, 44.0, 28.0, look, false, .PickSetting { id: id.clone(), value: if on { "off" } else { "on" } })
-                v.describe_switch(on)
-                stays_in_sight(mut v, seen)
-                ring(mut v, 44.0, 28.0)
-                let st = v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(if on { p.second } else { p.frame }), bg: .Some(if on { p.second } else { p.raised }) })
-                place(mut v, "track", ui.Rect.new(4.0, 4.0, 36.0, 20.0), st) { mut _v => }
-                let knob = v.style(ui.Style { radius: 1.0, bg: .Some(if on { p.surface } else { p.icon }) })
-                place(mut v, "knob", ui.Rect.new(if on { 24.0 } else { 8.0 }, 8.0, 12.0, 12.0), knob) { mut _v => }
-            }
+            switch_button(mut v, o.name, on, w - 56.0, seen, .PickSetting { id: id.clone(), value: if on { "off" } else { "on" } }, look, o.hop)
             w - 68.0
         }
         .Button { words: said } => {
-            let wide = words_width(mut v, said, Ink { size: 14.5, ..ink }).ceil() + 28.0
-            let at = ui.Rect.new(w - 16.0 - wide, 16.0, wide, 32.0)
+            let x = box_button(mut v, "button", said, w - 16.0, seen.h - 49.0, seen, .PressSetting { id: id.clone() }, look, "", "${one_line(o.name)}: $said", 32.0, o.hop)
+            if o.is_below(w + 2.0) { w - 16.0 } else { x - 12.0 }
+        }
+        .Question { yes, no } => {
+            // The keyboard goes from the left to the right.
+            let x = w - 16.0 - v.measure_text(yes, ui.Font.sized(14.5, FACE)).ceil() - 30.0
+            let start = box_button(mut v, "no", no, x - 10.0, seen.h - 49.0, seen, .PickSetting { id: id.clone(), value: "no" }, look)
+            let _ = box_button(mut v, "yes", yes, w - 16.0, seen.h - 49.0, seen, .PickSetting { id: id.clone(), value: "yes" }, look)
+            icon(mut v, "bin", icons.TRASH, ui.Rect.new(16.0, 24.5, 16.0, 16.0), p.icon)
+            if o.is_below(w + 2.0) { w - 16.0 } else { start - 12.0 }
+        }
+        .Nothing => w - 16.0
+        .Choices { now } => {
+            let at = ui.Rect.new(w - 16.0 - CHOICES_BUTTON, seen.h - 49.0, CHOICES_BUTTON, 32.0)
             let over = v.hover_within(v.scope_id().child("button").child("in"))
             let under = if over { p.pressed } else { p.raised }
             place(mut v, "button", at, v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(p.frame), bg: .Some(under) })) { mut v =>
-                press(mut v, "${o.name}: $said", wide, 32.0, look, false, .PressSetting { id: id.clone() })
-                stays_in_sight(mut v, seen)
-                ring(mut v, wide, 32.0)
-                let _ = words_before(mut v, "words", said, wide - 14.0, 32.0, Ink { size: 14.5, color: if over { p.bright } else { p.text }, under, under_end: under })
+                press(mut v, "${o.name}: ${one_line(now)}", at.w, 32.0, look, false, .PressSetting { id: id.clone() })
+                in_sight_anew(mut v, seen)
+                if !look.by_pointer { ring(mut v, at.w, 32.0) }
+                words(mut v, "words", now, ui.Rect.new(12.0, 0.0, at.w - 36.0, 32.0), Ink { size: 14.5, color: if over { p.bright } else { p.text }, under, under_end: under })
+                icon(mut v, "arrow", icons.DOWN, ui.Rect.new(at.w - 22.0, 9.5, 13.0, 13.0), p.second)
             }
-            at.x - 12.0
+            if o.is_below(w + 2.0) { w - 16.0 } else { at.x - 12.0 }
         }
     }
-    two_lines(mut v, o.name, o.note, left - 16.0, ink, win, look)
+    let x: f32 = if o.control is .Question { .. } { 49.0 } else { 16.0 }
+    let quiet = if o.warns { p.amber_text } else { p.second }
+    let (names, lines) = (o.name_lines(w + 2.0), o.note_lines(w + 2.0))
+    if names == 1.0 && lines == 1.0 { return two_lines(mut v, o.name, o.note, left - x, ink, win, look, x, .Some(quiet)) }
+    // Neither reaches past its lines, whatever it says.
+    let clip = v.style(ui.Style { clip_children: true })
+    let below = 12.0 + names * NAME_LINE + 5.0
+    if names == 1.0 { words(mut v, "name", o.name, ui.Rect.new(x, 12.0, left - x, 22.0), ink) }
+    else { place(mut v, "name", ui.Rect.new(x, 13.0, left - x, names * NAME_LINE + 2.0), clip) { mut v => paragraph(mut v, "lines", one_line(o.name), ui.Rect.new(0.0, 0.0, left - x, names * NAME_LINE + 2.0), 16.0, ink.color) } }
+    place(mut v, "note", ui.Rect.new(x, below, left - x, lines * NOTE_LINE + 3.0), clip) { mut v => paragraph(mut v, "lines", o.note, ui.Rect.new(0.0, 0.0, left - x, lines * NOTE_LINE + 3.0), 14.0, quiet) }
+}
+
+/// A switch in a tall row. `x` is where its place starts, 44 wide, and `seen` is the row on the page.
+fn switch_button(mut v: ui.View<Act>, name: str, on: bool, x: f32, seen: ui.Rect, act: Act, look: Look, hop: Hop = .None) {
+    let p = look.p
+    place(mut v, "switch", ui.Rect.new(x, 18.0, 44.0, 28.0), ui.StyleId.none()) { mut v =>
+        press(mut v, one_line(name), 44.0, 28.0, look, false, act)
+        v.describe_switch(on)
+        hops(mut v, hop)
+        stays_in_sight(mut v, seen)
+        ring(mut v, 44.0, 28.0)
+        let st = v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(if on { p.second } else { p.frame }), bg: .Some(if on { p.second } else { p.raised }) })
+        place(mut v, "track", ui.Rect.new(4.0, 4.0, 36.0, 20.0), st) { mut _v => }
+        let knob = v.style(ui.Style { radius: 1.0, bg: .Some(if on { p.surface } else { p.icon }) })
+        place(mut v, "knob", ui.Rect.new(if on { 24.0 } else { 8.0 }, 8.0, 12.0, 12.0), knob) { mut _v => }
+    }
 }
 
 /// One line of our own words, in the middle of `at`'s height, with no fade.

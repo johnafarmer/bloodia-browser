@@ -1,0 +1,207 @@
+namespace importer
+
+/// The first complete version 3 snapshot, newest number first. The marker
+/// commits the initial state. Later records can be appended one at a time.
+pub fn chromium_tabs(profile: str) -> OpenTabs needs { Source } fails { ReadError } {
+    let root = canonical(profile)?
+    let error = ReadError.Missing
+    for name in session_files(root, false)? {
+        let source = try read_resolved(root, name, 32 * 1024 * 1024)
+        let .Ok(bytes) = source else { error = source.err() ?? .Damaged; continue }
+        let result = try chromium_session(bytes)
+        if result is .Ok(tabs) { return move tabs }
+        error = .Damaged
+    }
+    fail error
+}
+
+@derive(Copy)
+priv struct Command { id: u64, kind: u8, at: u64, end: u64 }
+
+priv struct Log {
+    windows: Vec<Command> = []
+    tabs: Vec<Command> = []
+    groups: Vec<TabGroup> = []
+}
+
+priv fn commands(data: [u8]) -> Log fails { ReadError } {
+    if data.len() < 8 || dword(data, 0) != 0x53534e53 || dword(data, 4) != 3 { fail .Damaged }
+    let log = Log {}
+    let at: u64 = 8
+    let count: u64 = 0
+    let complete = false
+    while at + 2 <= data.len() {
+        let size = word(data, at)
+        if size == 0 || at + 2 + size > data.len() { break }
+        count += 1
+        if count > 250000 { fail .Damaged }
+        let kind = data[at + 2]
+        let end = at + 2 + size
+        at += 3
+        let n = end - at
+        if kind == 255 && n == 0 {
+            complete = true
+        } else if kind == 9 || kind == 17 {
+            if n < 4 || (kind == 9 && n < 8) { fail .Damaged }
+            log.windows.push(Command { id: dword(data, at), kind, at, end })
+        } else if kind == 27 {
+            if n < 24 || log.groups.len() >= 50000 { fail .Damaged }
+            log.groups.push(TabGroup { id: group_id(data, at + 4), title: wide(data[at + 20..end])? })
+        } else if kind == 0 || kind == 2 || kind == 5 || kind == 6 || kind == 7 ||
+                  kind == 11 || kind == 12 || kind == 16 || kind == 24 || kind == 25 {
+            let need: u64 = match kind {
+                12 => 5, 16 => 4, 24 => 12, 25 => 25, _ => 8
+            }
+            if n < need { fail .Damaged }
+            let id = dword(data, if kind == 0 || kind == 6 { at + 4 } else { at })
+            log.tabs.push(Command { id, kind, at, end })
+        }
+        at = end
+    }
+    if !complete { fail .Damaged }
+    log.tabs.sort_by { a, b => order(a, b) }
+    log.windows.sort_by { a, b => order(a, b) }
+    log
+}
+
+priv fn order(a: Command, b: Command) -> Ordering {
+    if a.id == b.id { a.at.cmp(b.at) } else { a.id.cmp(b.id) }
+}
+
+priv fn group_id(data: [u8], at: u64) -> str {
+    let id = std.bytes.Bytes.new()
+    for part in 0..2 {
+        for i in 0..8 { id.push_hex(data[at + part * 8 + 7 - i].to_u64(), 2, .Upper) }
+    }
+    id.to_str() ?? ""
+}
+
+priv fn wide(data: [u8]) -> str fails { ReadError } {
+    if data.len() < 4 { fail .Damaged }
+    let n = dword(data, 0)
+    if 4 + 2 * n > data.len() { fail .Damaged }
+    let units: Vec<u16> = []
+    for i in 0..n { units.push(word(data, 4 + 2 * i).to_u16()) }
+    std.utf16.utf16_to_utf8_strict(units) catch { std.Malformed { .. } => fail .Damaged }
+}
+
+priv fn navigation(data: [u8]) -> (str, str) fails { ReadError } {
+    if data.len() < 16 { fail .Damaged }
+    let n = dword(data, 12)
+    let end = 16 + n
+    if end > data.len() || (end + 3) / 4 * 4 > data.len() { fail .Damaged }
+    let url = std.text.from_utf8_slice(data[16..end]) catch { std.Malformed { .. } => fail .Damaged }
+    let title = wide(data[(end + 3) / 4 * 4..data.len()])?
+    if url.starts_with("containers+") {
+        let colon = url.find(":") ?? url.len()
+        if colon < url.len() && url[colon + 1..url.len()].contains(":") {
+            return (url[colon + 1..url.len()].clone(), move title)
+        }
+    }
+    (move url, move title)
+}
+
+@derive(Copy)
+priv struct Strip {
+    id: u64
+    window: u64 = 0
+    position: u64 = 0
+    pinned: bool = false
+    group: u64 = 0
+    current: i64 = 0
+    from: u64 = 0
+    to: u64 = 0
+}
+
+priv fn prune(data: [u8], c: Command) -> (i64, i64) {
+    if c.kind == 11 { return (0, dword(data, c.at + 4).to_i64()) }
+    (dword(data, c.at + 4).to_i64(), dword(data, c.at + 8).to_i64())
+}
+
+// First replay the selection and tab strip. Each id has one contiguous run
+// of commands, so even repeated pruning never moves a list of old pages.
+priv fn strip(data: [u8], changes: Vec<Command>, from: u64, to: u64) -> Strip {
+    let id = changes[from].id
+    let t = Strip { id, from, to }
+    for i in from..to {
+        let c = changes[i]
+        match c.kind {
+            0 => t.window = dword(data, c.at),
+            2 => t.position = dword(data, c.at + 4),
+            7 => t.current = dword(data, c.at + 4).to_i64(),
+            12 => t.pinned = data[c.at + 4] != 0,
+            16 => t = Strip { id, from: i + 1, to },
+            25 => t.group = if data[c.at + 24] != 0 { c.at + 8 } else { 0 },
+            11 | 24 => {
+                let (at, count) = prune(data, c)
+                if at + count <= 2147483647 && t.current >= at {
+                    t.current = if t.current < at + count { at - 1 } else { t.current - count }
+                }
+            },
+            _ => {}
+        }
+    }
+    t
+}
+
+// Walk backwards to the last update of exactly the selected page, undoing
+// each index shift. Never substitute a past page for a missing selection.
+priv fn selected(data: [u8], changes: Vec<Command>, t: Strip) -> OpenTab fails { ReadError } {
+    let wanted = t.current
+    if wanted < 0 || wanted > 2147483647 { fail .Damaged }
+    let i = t.to
+    while i > t.from {
+        i -= 1
+        let c = changes[i]
+        if c.kind == 6 {
+            if c.end - c.at < 12 { fail .Damaged }
+            if dword(data, c.at + 8).to_i64() != wanted { continue }
+            let (address, title) = navigation(data[c.at..c.end])?
+            if address.is_empty() || address.contains("\0") || title.contains("\0") || title.len() > 65536 { fail .Damaged }
+            let group = if t.group == 0 { "" } else { group_id(data, t.group) }
+            return OpenTab { window: t.window, address: move address, title: move title, pinned: t.pinned, group: move group }
+        }
+        if c.kind == 5 && wanted >= dword(data, c.at + 4).to_i64() { fail .Damaged }
+        if c.kind == 11 || c.kind == 24 {
+            let (at, count) = prune(data, c)
+            if at + count <= 2147483647 && wanted >= at { wanted += count }
+        }
+    }
+    fail .Damaged
+}
+
+fn chromium_session(data: [u8]) -> OpenTabs fails { ReadError } {
+    let log = commands(data)?
+    let tabs: Vec<Strip> = []
+    let i: u64 = 0
+    while i < log.tabs.len() {
+        let from = i
+        while i < log.tabs.len() && log.tabs[i].id == log.tabs[from].id { i += 1 }
+        let t = strip(data, log.tabs, from, i)
+        if t.window != 0 { tabs.push(t) }
+    }
+    tabs.sort_by { a, b =>
+        if a.window != b.window { a.window.cmp(b.window) }
+        else if a.position != b.position { a.position.cmp(b.position) }
+        else { a.id.cmp(b.id) }
+    }
+    let out = OpenTabs {}
+    let w: u64 = 0
+    let number: u64 = 0
+    let last: u64 = 0
+    for t in tabs {
+        while w < log.windows.len() && log.windows[w].id <= t.window { w += 1 }
+        if w == 0 { continue }
+        let window = log.windows[w - 1]
+        // Only regular windows. Private sessions are never persisted here.
+        if window.id != t.window || window.kind != 9 || dword(data, window.at + 4) != 0 { continue }
+        let page = selected(data, log.tabs, t) catch { ReadError.Damaged => { out.skipped += 1; continue }, _ => ? }
+        if out.tabs.len() >= 50000 { fail .Damaged }
+        if last != t.window && last != 0 { number += 1 }
+        last = t.window
+        page.window = number
+        out.tabs.push(move page)
+    }
+    out.groups = move log.groups
+    out
+}

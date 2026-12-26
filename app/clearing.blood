@@ -1,0 +1,207 @@
+/// Clearing what was browsed: how far back, which kinds, and how each of them went. It is for the profile of one window.
+///
+/// Bloodia keeps history itself, in `History`, the closed tabs and the icons it has read, and the engine keeps one of its own.
+/// Both have to go before history counts as cleared. The rest but bookmarks is the engine's.
+///
+/// Nothing goes before a note of what will is safely on disk, and a kind counts as cleared once it is struck off there. So a run
+/// that is cut short is taken up again at the next start. The files' own answers decide: without the note every kind has failed
+/// and nothing was touched. A note that could not be taken away has the next start clear cookies, the cache, the downloads or
+/// the engine's history once more, which does no harm.
+///
+/// Bookmarks are never in the note, nor taken from one: those made since could not be had back. Their file is replaced whole or
+/// not at all, so after a crash there are all of them or none, and its own save says how it went.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum ClearRange { Hour, Day, Week, FourWeeks, All }
+
+pub const CLEAR_RANGES: [ClearRange; 5] = [.Hour, .Day, .Week, .FourWeeks, .All]
+
+/// When it begins, in milliseconds. 0 is from the beginning.
+fn ClearRange.since(r: ClearRange, now: u64) -> u64 {
+    let length: u64 = match r { .Hour => 3600000, .Day => DAY_MS, .Week => 7 * DAY_MS, .FourWeeks => 28 * DAY_MS, .All => return 0 }
+    // 0 would be from the beginning.
+    std.num.max(now - std.num.min(now, length), 1)
+}
+
+/// Saved passwords are not among them: the engine has no call to clear them.
+@derive(Copy, Eq, Show)
+pub enum ClearKind {
+    /// Where the person was. Open tabs stay.
+    History
+    /// Cookies, and what else sites have stored. It signs the person out.
+    SiteData
+    Cache
+    /// The list. Files stay, and so does what is still coming in.
+    Downloads
+    /// All of them, whatever the range. Only for a person who picked it.
+    Bookmarks
+}
+
+pub const CLEAR_KINDS: [ClearKind; 5] = [.History, .SiteData, .Cache, .Downloads, .Bookmarks]
+
+/// The engine's word for it, and the one in the note on disk.
+fn ClearKind.word(k: ClearKind) -> str {
+    match k { .History => "history", .SiteData => "siteData", .Cache => "cache", .Downloads => "downloads", .Bookmarks => "bookmarks" }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ClearState { Going, Cleared, Failed }
+
+@derive(Copy, Eq, Show)
+pub struct ClearPart {
+    pub kind: ClearKind
+    pub state: ClearState = .Going
+    /// How many answers are still to come.
+    waits: u64 = 1
+    failed: bool = false
+    /// The note that strikes it off, once all answers are in.
+    note: u64 = 0
+}
+
+@derive(Eq, Show)
+pub struct Clearing {
+    pub profile: ProfileId
+    /// From when to when. The engine knows no end, so what it keeps goes up to now.
+    since: u64
+    until: u64
+    pub parts: Vec<ClearPart>
+    /// The first note, while nobody has said that it is on disk.
+    note: u64 = 0
+    /// Bloodia's own part of the history is gone from its files. What it writes from then on is newer, and a next start leaves it
+    /// alone.
+    own_done: bool = false
+}
+
+pub fn Clearing.is_going(c: Clearing) -> bool { c.parts.any { p => p.state == .Going } }
+
+@derive(std.Json)
+priv struct SavedClearing { profile: str, since: u64, until: u64, kinds: Vec<str> }
+
+/// In the note, for a history that only the engine still has.
+priv const ENGINE_HISTORY: str = "engineHistory"
+
+/// What a next start would have to do, as it is noted on disk. Empty when nothing is.
+priv fn Clearing.to_saved(c: Clearing) -> str {
+    let kinds = [if p.kind == .History && c.own_done { ENGINE_HISTORY.clone() } else { p.kind.word() } for p in c.parts if p.waits > 0 && p.kind != .Bookmarks]
+    if kinds.is_empty() { return "" }
+    std.json.encode<SavedClearing>(SavedClearing { profile: c.profile.to_hex(), since: c.since, until: c.until, kinds })
+}
+
+priv fn part_of(kind: ClearKind, own_done: bool) -> ClearPart { ClearPart { kind, waits: if kind == .History && !own_done { 2 } else { 1 } } }
+
+fn Browser.note_clearing(mut b: Browser, body: str) -> u64 {
+    if !body.is_empty() { b.import.is_noted() }
+    let n = b.tick()
+    b.out.push(.KeepClearing { n, body: body.clone() })
+    n
+}
+
+/// Clears these kinds in the profile `window` shows. `clearing` says how it goes. False when nothing was picked, or an earlier
+/// clearing is still going.
+pub fn Browser.clear(mut b: Browser, window: WindowId, range: ClearRange, kinds: Vec<ClearKind>) -> bool {
+    let profile = if b.model.window(window) is .Some(w) { w.shows } else { return false }
+    b.begin_clearing(profile, range.since(b.clock), kinds)
+}
+
+/// Clears once more what failed, over the same time. What came since then goes too.
+pub fn Browser.clear_again(mut b: Browser) -> bool {
+    let c = (b.clearing ?? return false).clone()
+    b.begin_clearing(c.profile, c.since, [p.kind for p in c.parts if p.state == .Failed])
+}
+
+/// The person has seen how it went.
+pub fn Browser.end_clearing(mut b: Browser) { if b.clearing is .Some(c) && !c.is_going() { b.clearing = .None } }
+
+/// Goes on with what the last run did not finish. It is noted already, so it begins at once, before any page opens: the first
+/// windows are still to come up.
+fn Browser.finish_clearing(mut b: Browser) {
+    let body = std.mem.take(mut b.unfinished)
+    if body.is_empty() { return }
+    if clearing_from(body) is .Some(c) && b.model.profile_index(c.profile).is_some() {
+        b.clearing = .Some(move c)
+        return b.carry_out_clearing()
+    }
+    let _ = b.note_clearing("")
+}
+
+priv fn clearing_from(body: str) -> Option<Clearing> {
+    let saved = std.json.decode<SavedClearing>(body) catch { std.json.Bad { .. } => return .None }
+    let own_done = saved.kinds.contains(ENGINE_HISTORY)
+    let parts = [part_of(k, own_done) for k in CLEAR_KINDS if k != .Bookmarks && (saved.kinds.contains(k.word()) || (k == .History && own_done))]
+    if parts.is_empty() { return .None }
+    .Some(Clearing { profile: ProfileId.from_hex(saved.profile)?, since: saved.since, until: saved.until, parts, own_done })
+}
+
+/// Notes it. The rest waits for `clearing_kept`, unless there is nothing to note.
+priv fn Browser.begin_clearing(mut b: Browser, profile: ProfileId, since: u64, kinds: Vec<ClearKind>) -> bool {
+    let .Some(p) = b.model.profile_index(profile) else { return false }
+    if kinds.is_empty() || (b.clearing is .Some(c) && c.is_going()) { return false }
+    // After the clock was set back there can be visits still to come. They go as well.
+    let until = std.num.max(std.num.max(b.clock, since), b.model.profiles[p].history.latest())
+    let c = Clearing { profile, since, until, parts: [part_of(k, false) for k in CLEAR_KINDS if kinds.contains(k)] }
+    let body = c.to_saved()
+    if !body.is_empty() { c.note = b.note_clearing(body) }
+    b.clearing = .Some(move c)
+    if body.is_empty() { b.carry_out_clearing() }
+    true
+}
+
+/// Whether the note is on disk: the first one, from which the clearing starts, or one that strikes kinds off.
+fn Browser.clearing_kept(mut b: Browser, n: u64, ok: bool) {
+    let .Some(c) = std.mem.take(mut b.clearing) else { return }
+    let first = c.note == n
+    if first { c.note = 0 }
+    for part in mut c.parts {
+        if first && !ok { part.state = .Failed }
+        if !first && part.note == n { part.state = if ok && !part.failed { .Cleared } else { .Failed } }
+    }
+    b.clearing = .Some(move c)
+    if !first { return }
+    // It may be there all the same, and the next start must not do what was said to have failed.
+    if ok { b.carry_out_clearing() } else { let _ = b.note_clearing("") }
+}
+
+priv fn Browser.carry_out_clearing(mut b: Browser) {
+    let c = (b.clearing ?? return).clone()
+    let (profile, since) = (c.profile, c.since)
+    let .Some(p) = b.model.profile_index(profile) else { return }
+    for part in c.parts {
+        if part.kind == .History && !c.own_done {
+            b.model.profiles[p].history.clear(since, c.until)
+            b.model.forget_closed(profile, .Since { from: since })
+            b.show_history_again(profile)
+            b.out.push(.SaveWithoutTrace { profile, what: .History })
+        }
+        if part.kind == .Bookmarks {
+            b.model.profiles[p].bookmarks.clear()
+            b.show_history_again(profile)
+            b.out.push(.SaveWithoutTrace { profile, what: .Bookmarks })
+        } else { b.out.push(.CallClear { profile, call: .Kind { kind: part.kind, since } }) }
+    }
+}
+
+/// The files hold Bloodia's own part of the history no more, or could not be written. Then the note keeps both parts.
+fn Browser.own_history_saved(mut b: Browser, profile: ProfileId, ok: bool) {
+    if std.mem.take(mut b.clearing) is .Some(c) {
+        c.own_done = c.own_done || (ok && c.profile == profile)
+        b.clearing = .Some(move c)
+    }
+    b.clearing_heard(profile, .History, ok)
+}
+
+/// One of the answers a kind waits for. It is cleared only if all of them say so, and once it is struck off where it was noted.
+fn Browser.clearing_heard(mut b: Browser, profile: ProfileId, kind: ClearKind, ok: bool) {
+    let .Some(c) = std.mem.take(mut b.clearing) else { return }
+    let heard: Option<u64> = .None
+    for i in 0..c.parts.len() { if c.profile == profile && c.parts[i].kind == kind && c.parts[i].waits > 0 { heard = .Some(i) } }
+    if heard is .Some(i) {
+        c.parts[i].waits -= 1
+        c.parts[i].failed = c.parts[i].failed || !ok
+        if kind == .Bookmarks { c.parts[i].state = if ok { .Cleared } else { .Failed } } else {
+            let n = b.note_clearing(c.to_saved())
+            if c.parts[i].waits == 0 { c.parts[i].note = n }
+        }
+    }
+    b.clearing = .Some(move c)
+}

@@ -1,0 +1,63 @@
+namespace importer
+
+/// Statements are constants in sqlite.c. To add one, append its file, table and
+/// SELECT there and a matching case here. Never pass SQL from the profile.
+@derive(Copy)
+pub enum Query { ChromiumHistory, FirefoxHistory, FirefoxBookmarks, SafariHistory, SafariTabs }
+
+pub extern service SQLite {
+    fn open(root: std.ffi.CStr, profile: std.ffi.CStr, which: u32, mut handle: u64) -> i32 = "bloodia_rows_open"
+    fn total(handle: u64) -> u64 = "bloodia_rows_total"
+    fn next(handle: u64) -> i32 = "bloodia_rows_next"
+    fn integer(handle: u64, column: u32, mut value: i64) -> i32 = "bloodia_rows_int"
+    fn text(handle: u64, column: u32, mut bytes: [u8]) -> i32 = "bloodia_rows_text"
+    fn close(handle: u64) = "bloodia_rows_close"
+}
+
+/// One read-only statement on a private copy. Provide SQLite at the root.
+/// Pass the actual paths of an existing Bloodia scratch folder and the profile.
+/// The high-level readers resolve the profile once before either copy.
+/// `let rows = Rows.open(scratch, profile, .ChromiumHistory)?`
+/// `defer rows.close()` before the first `while rows.next()? { ... }`.
+/// Columns start at zero. Text is owned, NULL gives empty text or zero.
+/// A failed step invalidates the result. A failed field invalidates just this row.
+pub linear struct Rows { priv handle: u64 }
+
+pub fn Rows.open(scratch: str, profile: str, query: Query) -> Rows needs { SQLite } fails { ReadError } {
+    let which: u32 = match query {
+        .ChromiumHistory => 0, .FirefoxHistory => 1, .FirefoxBookmarks => 2, .SafariHistory => 3, .SafariTabs => 4
+    }
+    let handle: u64 = 0
+    provide { std.mem.Arena } {
+        checked(SQLite.open(path_arg(scratch)?, path_arg(profile)?, which, mut handle))?
+    }
+    Rows { handle }
+}
+
+pub fn Rows.close(move r: Rows) needs { SQLite } { let Rows { handle } = move r; SQLite.close(handle) }
+
+pub fn Rows.total(r: Rows) -> u64 needs { SQLite } { SQLite.total(r.handle) }
+
+pub fn Rows.next(mut r: Rows) -> bool needs { SQLite } fails { ReadError } {
+    loop {
+        let code = SQLite.next(r.handle)
+        checked(code)?
+        if code != 2 { return code == 1 }
+    }
+}
+
+pub fn Rows.integer(r: Rows, column: u32) -> i64 needs { SQLite } fails { ReadError } {
+    let value: i64 = 0
+    checked(SQLite.integer(r.handle, column, mut value))?
+    value
+}
+
+pub fn Rows.text(r: Rows, column: u32) -> str needs { SQLite } fails { ReadError } {
+    let data = std.bytes.Bytes.new()
+    let n = SQLite.text(r.handle, column, mut data.slice_mut(0, 0))
+    checked(n)?
+    if n == 0 { return "" }
+    data.resize(n.to_u64(), 0)
+    if SQLite.text(r.handle, column, mut data.slice_mut(0, n.to_u64())) != n { fail .Damaged }
+    std.bytes.Bytes.into_str(move data) catch { std.Malformed { .. } => fail .Damaged }
+}

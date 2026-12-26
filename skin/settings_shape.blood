@@ -27,6 +27,7 @@ const NOTED: f32 = 24.0
 /// One more line of a note, and how wide its letters are, a little more than most.
 const NOTE_LINE: f32 = 17.0
 const NOTE_LETTER: f32 = 6.5
+const NOTE_SIZE: f32 = 14.0
 /// A row with a note below its name, and one with the note beside it, the line above the row included.
 const TALL_ROW: f32 = 66.0
 const LOW_ROW: f32 = 42.0
@@ -79,11 +80,12 @@ pub fn settings_shape(frame: Frame, w: f32, h: f32, side: f32, v: SettingsView) 
     let wide = std.num.max(std.num.min(COLUMN_W, area.w - left - GUTTER * 2.0), 0.0)
     let x = (left + (area.w - left - wide) / 2.0).floor()
     let top = if stacked { nav.h + if finds { 11.0 } else { 24.0 } } else { 54.0 }
-    let y = top + 62.0
+    let lower = if v.head.is_some() && !finds { HEAD_LOWER } else { 0.0 }
+    let y = top + lower + 62.0
     let groups: Vec<GroupShape> = []
     for i in 0..v.groups.len() {
         let g: view SettingGroup = v.groups[i]
-        let from = y + if v.search.results is .Some(r) { g.named() + if r.heads(i).is_some() { TITLED } else { NEXT_FOUND } } else { TITLED + if g.note.is_empty() { 0.0 } else { NOTED + g.more_note(wide) } }
+        let from = y + if v.search.results is .Some(r) { g.named() + if r.heads(i).is_some() { TITLED } else { NEXT_FOUND } } else if g.title.is_empty() { UNTITLED } else { TITLED + g.body.store_line(wide) + if g.note.is_empty() { 0.0 } else { NOTED + g.more_note(wide) } }
         match g.body {
             .Cards { of, .. } => {
                 let c = cards_shape(y, ui.Rect.new(x, from, wide, 0.0))
@@ -104,6 +106,18 @@ pub fn settings_shape(frame: Frame, w: f32, h: f32, side: f32, v: SettingsView) 
             .Sites { of, .. } => {
                 groups.push(GroupShape { top: y, at: ui.Rect.new(x, from, wide, sites_height(of, wide)) })
                 y = from + sites_height(of, wide)
+            }
+            .Extensions { of, blank, .. } => {
+                groups.push(GroupShape { top: y, at: ui.Rect.new(x, from, wide, extensions_height(of, blank, wide)) })
+                y = groups[groups.len() - 1].at.bottom()
+            }
+            .May { of, below } => {
+                groups.push(GroupShape { top: y, at: ui.Rect.new(x, from, wide, may_height(of, wide)) })
+                y = groups[groups.len() - 1].at.bottom() + below_height(below, wide)
+            }
+            .Reach { of } => {
+                groups.push(GroupShape { top: y, at: ui.Rect.new(x, from, wide, of.height()) })
+                y = groups[groups.len() - 1].at.bottom()
             }
             .Open { .. } => {
                 groups.push(GroupShape { top: y, at: ui.Rect.new(x, from, wide, LOW_ROW) })
@@ -138,7 +152,32 @@ fn SettingGroup.more_note(g: SettingGroup, w: f32) -> f32 {
 }
 
 /// How high the option's row is in a column `w` wide, the line above it included.
-fn OptionRow.height(o: OptionRow, w: f32) -> f32 { if o.control is .Slider { .. } && w < BESIDE_LEAST { TALL_ROW + SLIDER_ROOM } else { TALL_ROW } }
+fn OptionRow.height(o: OptionRow, w: f32) -> f32 {
+    if o.control is .Slider { .. } && w < BESIDE_LEAST { return TALL_ROW + SLIDER_ROOM }
+    TALL_ROW + (o.name_lines(w) - 1.0) * NAME_LINE + (o.note_lines(w) - 1.0) * NOTE_LINE + if o.is_below(w) { BUTTON_LINE } else { 0.0 }
+}
+
+/// A box narrower than this has a question's two buttons below its words.
+priv const ASK_BESIDE: f32 = 620.0
+
+/// Whether the control has a line of its own below the words.
+fn OptionRow.is_below(o: OptionRow, w: f32) -> bool {
+    match o.control { .Choices { .. } => w < ONE_LINE_LEAST, .Button { .. } => o.lines > 1 && w < ONE_LINE_LEAST, .Question { .. } => w < ASK_BESIDE, _ => false }
+}
+
+/// The room its words have in a column `w` wide.
+fn OptionRow.room(o: OptionRow, w: f32) -> f32 {
+    let beside = if o.is_below(w) { 0.0 } else { match o.control { .Switch { .. } => 52.0, .Button { words } => words.len().to_f32() * 7.5 + 42.0, .Question { yes, no } => (yes.len() + no.len()).to_f32() * 7.5 + 82.0, _ => 0.0 } }
+    w - 34.0 - beside - if o.control is .Question { .. } { 33.0 } else { 0.0 }
+}
+
+/// How many lines its name and its note take. Only one that may have several has any more than one of each.
+fn OptionRow.name_lines(o: OptionRow, w: f32) -> f32 { if o.lines <= 1 { 1.0 } else { std.num.min(line_count(o.name, NAME_SIZE, o.room(w)), 4.0) } }
+fn OptionRow.note_lines(o: OptionRow, w: f32) -> f32 { if o.lines <= 1 { 1.0 } else { std.num.min(line_count(o.note, NOTE_SIZE, o.room(w)), o.lines.to_f32()) } }
+
+/// One more line of a name, and the size of its letters.
+const NAME_LINE: f32 = 19.0
+priv const NAME_SIZE: f32 = 16.0
 
 /// Option `i`'s row in the box around them, `at.w` wide.
 pub fn GroupShape.option(g: GroupShape, of: Vec<OptionRow>, i: u64) -> ui.Rect {

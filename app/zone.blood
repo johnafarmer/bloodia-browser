@@ -1,0 +1,43 @@
+/// The person's own time zone, over the time their history covers. `app` has no clock, so the platform reads it from the
+/// system: see `EngineOp.AskZone`.
+namespace app
+
+/// How far local time is from UTC, in seconds, from each moment on. The first one also holds for all time before it.
+@derive(Eq, Show)
+pub struct Zone { steps: Vec<(u64, i64)> }
+
+/// Shorter than any stretch of summer or winter time, that of Ramadan in Morocco included.
+priv const WEEK_MS: u64 = 604800000
+
+/// Finds every change of the clocks between two times, in milliseconds. `offset` is the system's word for one moment.
+pub fn Zone.read(from: u64, to: u64, offset: (u64) -> i64) -> Zone {
+    let steps = [(from, offset(from))].to_vec()
+    let at = from
+    while at < to {
+        let next = std.num.min(at + WEEK_MS, to)
+        let (was, is) = (steps[steps.len() - 1].1, offset(next))
+        if is != was {
+            let (before, after) = (at, next)
+            while after - before > 1000 {
+                let middle = before + (after - before) / 2
+                if offset(middle) == was { before = middle } else { after = middle }
+            }
+            // Clocks change on the full second.
+            steps.push((after / 1000 * 1000, is))
+        }
+        at = next
+    }
+    Zone { steps }
+}
+
+priv fn Zone.offset(z: Zone, at: u64) -> i64 {
+    let i = z.steps.len() - 1
+    while i > 0 && z.steps[i].0 > at { i -= 1 }
+    z.steps[i].1
+}
+
+/// The local date and time.
+pub fn Zone.local(z: Zone, at: u64) -> std.time.DateTime { std.time.at_offset(std.time.Timestamp { ns: (at * 1000000).to_i64() }, z.offset(at)) }
+
+/// The local day, counted from 1970-01-01. The one before today's is yesterday, whatever the clocks did.
+pub fn Zone.day(z: Zone, at: u64) -> i64 { std.time.days_from_civil(z.local(at).date) }

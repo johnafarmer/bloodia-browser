@@ -1,0 +1,79 @@
+namespace skin
+
+priv fn quill() -> PanelView { PanelView { name: "Side Quill", page: PaneView { id: 1, host: "nga.gov" } } }
+
+priv fn paneled(move body: Body, frame: Frame = .Mac) -> Desk {
+    let d = desk(frame, move body)
+    d.win.panel = .Some(quill())
+    d
+}
+
+test "the parts stand where the picture has them" {
+    let .Some(s) = panel_shape(page_area(.Mac, 1440.0, 960.0, 280.0), 360.0, false) else { assert false; return }
+    assert s.head == ui.Rect.new(1080.0, 0.0, 360.0, 40.0) && s.page == ui.Rect.new(1080.0, 40.0, 360.0, 920.0)
+    assert s.gap == ui.Rect.new(1073.0, 0.0, 7.0, 960.0) && s.rest == ui.Rect.new(281.0, 0.0, 792.0, 960.0)
+}
+
+test "the pages keep their least width, the panel gives way first, and without room there is none" {
+    let area = ui.Rect.new(281.0, 36.0, 0.0, 700.0)
+    // The room, whether two pages share it, and how wide a panel of 600 gets.
+    for (w, pair, wide) in [(1200.0f32, false, 600.0f32), (700.0, false, 473.0), (547.0, false, 320.0), (546.0, false, 0.0), (1000.0, true, 546.0), (774.0, true, 320.0), (773.0, true, 0.0)] {
+        let got = if panel_shape(area.with_w(w), 600.0, pair) is .Some(s) { s.page.w } else { 0.0 }
+        assert got == wide
+        if panel_shape(area.with_w(w), 600.0, pair) is .Some(s) { assert s.rest.w >= rest_least(pair) && s.rest.right() == s.gap.x && s.gap.right() == s.page.x && s.page.right() == 281.0 + w }
+    }
+    assert panel_shape(area.with_w(1200.0), 10.0, false) is .Some(s) && s.page.w == PANEL_LEAST
+    let room = area.with_w(1159.0)
+    assert panel_width_at(room, 0.0) == PANEL_MOST && panel_width_at(room, 9999.0) == PANEL_LEAST && panel_width_at(room, room.right() - 403.5) == 400.0
+}
+
+test "a page beside the panel lies below a header of its own, and its question lies there too" {
+    let d = paneled(.Page, .Linux)
+    assert page_box(d.win, 1000.0, 700.0) == ui.Rect.new(281.0, 76.0, 352.0, 624.0)
+    d.win.filled = true
+    assert page_box(d.win, 1000.0, 700.0) == ui.Rect.new(0.0, 0.0, 1000.0, 700.0) && d.win.panel_parts(1000.0, 700.0).is_none()
+    // Too narrow: as if there were none.
+    let small = paneled(.Page)
+    assert page_box(small.win, 700.0, 700.0) == page_area(.Mac, 700.0, 700.0, 280.0)
+}
+
+test "a pair is parted in what the panel leaves" {
+    let pair = PairView { left: PaneView { id: 1, host: "nga.gov" }, right: PaneView { id: 2, host: "gutenberg.org" }, on_right: true }
+    let d = paneled(.Pair(pair))
+    let .Some(at) = d.win.panel_parts(1200.0, 700.0) else { assert false; return }
+    assert used_box(d.win, 1200.0, 700.0) == split_shape(at.rest, 0.5).right && at.rest.right() < at.page.x
+}
+
+test "only the handles lie over the pages, and what opens goes over the panel too" {
+    let d = paneled(.Page)
+    let .Some(at) = d.win.panel_parts(1000.0, 700.0) else { assert false; return }
+    let list = covers(d.win, 1000.0, 700.0)
+    assert list.len() == 5
+    for r in list { assert r.x < at.gap.x && r.right() > at.page.x && r.w <= 13.0 }
+    d.win.command = .Some(CommandView { field: ui.TextField {}, rows: [] })
+    // Dimmed by us, the whole place is ours, the panel's page included.
+    assert covers(d.win, 1000.0, 700.0).contains(page_area(.Mac, 1000.0, 700.0, 280.0))
+    d.win.command = .None
+    // A menu that lies over the panel's page alone.
+    d.win.menu = .Some(MenuView { x: 700.0, ..small_menu() })
+    assert covers(d.win, 1000.0, 700.0).len() == 6
+}
+
+test "the header goes to the panel, its buttons do what they say, and the page's header stays the page's" {
+    let d = paneled(.Page)
+    let w = open(d)
+    // At 1000 wide the panel begins at 640.
+    click(mut w, mut d, 720.0, 20.0)
+    click(mut w, mut d, 1000.0 - 59.0, 20.0)
+    click(mut w, mut d, 1000.0 - 21.0, 20.0)
+    click(mut w, mut d, 400.0, 20.0)
+    click(mut w, mut d, 633.0 - 21.0, 20.0)
+    assert d.did == [Act.EnterPanel, Act.OpenPanelSettings, Act.ClosePanel, Act.EnterPane { id: 1 }, Act.CloseTab { id: 1 }]
+}
+
+test "the gap drags the panel's edge" {
+    let d = paneled(.Page)
+    let w = open(d)
+    for input in [ui.Input.Move { x: 636.0, y: 600.0 }, .Down { x: 636.0, y: 600.0 }, .Move { x: 600.0, y: 600.0 }, .Up { x: 600.0, y: 600.0 }] { w.input_with(mut d, input, paint_desk, on_desk) }
+    assert d.did == [Act.TakeSplit, Act.DragPanel { x: 600.0 }, Act.LetSplitGo]
+}

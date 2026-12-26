@@ -1,0 +1,92 @@
+/// The pictures of extensions. An extension can draw a new one at any moment, and its picture is far larger than the number
+/// it goes by here: so each different file gets a number once, when the engine tells of it, and each window makes an image of
+/// it once, when it shows it.
+///
+/// The files come from whoever made the extension. `extension_news.blood` lets only small PNGs through, and a file that turns
+/// out to be no picture leaves its place to a plain sign.
+namespace app
+
+/// A file and its number. 0 stands for no picture.
+struct Face { n: u64, file: Vec<u8> }
+
+/// A picture as some part of the window shows it.
+@derive(Copy, Eq, Show)
+pub struct FaceAt {
+    pub n: u64
+    /// The most pixels it has across.
+    pub px: u32
+    /// Without color, for an extension that is off or has no use for the page.
+    pub gray: bool = false
+}
+
+/// An image a window made of one.
+@derive(Copy)
+struct FaceImage { at: FaceAt, image: ui.ImageId }
+
+/// A button's picture is 16 points wide.
+priv const BUTTON_PX: u32 = 32
+
+fn FaceAt.button(n: u64, on: bool) -> FaceAt { FaceAt { n, px: BUTTON_PX, gray: !on } }
+
+/// The number of this file.
+fn Browser.face(mut b: Browser, file: Vec<u8>) -> u64 {
+    if file.is_empty() { return 0 }
+    if b.ext.faces.find_index({ f => f.file == file }) is .Some(i) { return b.ext.faces[i].n }
+    b.ext.last_face += 1
+    b.ext.faces.push(Face { n: b.ext.last_face, file: file.clone() })
+    b.ext.last_face
+}
+
+/// Forgets the files that nothing goes by any more.
+fn Browser.drop_faces(mut b: Browser) {
+    if b.ext.faces.is_empty() { return }
+    let used: Vec<u64> = [b.ext.ublock_face]
+    for s in b.ext.shelves { for e in s.items { used.push(e.face); used.push(e.button_face) } }
+    for r in b.ext.rows { for x in r.buttons { used.push(x.face) } }
+    if b.ext.pending is .Some(p) { used.push(p.face) }
+    if b.ext.adding is .Some(a) { used.push(a.face) }
+    b.ext.faces.retain { f => used.contains(f.n) }
+}
+
+/// The pictures `window` shows and has no image of. The platform makes one of each with `skin.pictures.extension_icon` and
+/// hands it to `set_face`, `ImageId.none()` for a file that is no picture.
+pub fn Browser.missing_faces(b: Browser, window: WindowId) -> Vec<(FaceAt, Vec<u8>)> {
+    let missing: Vec<(FaceAt, Vec<u8>)> = []
+    let .Some(s) = b.screen(window) else { return missing }
+    if b.ext.faces.is_empty() { return missing }
+    for at in b.faces_in_sight(s) {
+        if b.screens[s].faces.any({ f => f.at == at }) || missing.any({ m => m.0 == at }) { continue }
+        if b.ext.faces.find_index({ f => f.n == at.n }) is .Some(i) { missing.push((at, b.ext.faces[i].file.clone())) }
+    }
+    missing
+}
+
+pub fn Browser.set_face(mut b: Browser, window: WindowId, at: FaceAt, image: ui.ImageId) {
+    if b.screen(window) is .Some(s) { b.screens[s].faces.push(FaceImage { at, image }) }
+}
+
+/// Images whose file is forgotten, for the platform to free.
+pub fn Browser.take_unused_faces(mut b: Browser, window: WindowId) -> Vec<ui.ImageId> {
+    let unused: Vec<ui.ImageId> = []
+    let .Some(s) = b.screen(window) else { return unused }
+    if b.screens[s].faces.is_empty() { return unused }
+    let known = [f.n for f in b.ext.faces]
+    for f in b.screens[s].faces { if !known.contains(f.at.n) && !f.image.is_none() { unused.push(f.image) } }
+    b.screens[s].faces.retain { f => known.contains(f.at.n) }
+    unused
+}
+
+fn Screen.face(s: Screen, at: FaceAt) -> ui.ImageId {
+    if s.faces.find_index({ f => f.at == at }) is .Some(i) { s.faces[i].image } else { ui.ImageId.none() }
+}
+
+priv fn Browser.faces_in_sight(b: Browser, s: u64) -> Vec<FaceAt> {
+    let all = [b.button_face(s, id) for id in b.buttons_in_line(s)]
+    if b.screens[s].chrome.extensions.is_some() && b.shelf(b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE) is .Some(i) {
+        for e in b.ext.shelves[i].items { all.push(e.listed_face()) }
+    }
+    if b.asked_face(b.screens[s].id) is .Some(at) { all.push(at) }
+    for view in [b.popup(s), b.panel_in(s)] { if view is .Some(v) { all.push(b.button_face(s, v.extension)) } }
+    all.append_move(b.entry_faces(s))
+    all
+}

@@ -1,0 +1,416 @@
+/// One extension's page in the settings. What it may do changes only by a press on this page, for this extension and this
+/// profile, and the page says exactly what the engine says.
+namespace app
+
+const MOTH_ID: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+priv const LAMP_ID: str = "ccccccccccccccccdddddddddddddddd"
+
+fn a_moth() -> Extension {
+    Extension {
+        name: "Word Moth", version: "2.4.1", about: "Looks up the word you mark", from: .Store, may: ["Read data you copy and paste"], sites: .Chosen
+        chosen: ["*://a.test/*", "https://*.b.test/*"], options: "chrome-extension://$MOTH_ID/o.html", pinned: .Some(0), has_button: true, ..plain_extension(MOTH_ID)
+    }
+}
+
+/// The page of `e`, with another one beside it.
+fn paged_desk(e: Extension, two: bool = false, waiting: u64 = 0) -> Desk {
+    let d = linux_desk(1)
+    d.browser.ext.shown = true
+    if two { let _ = d.browser.model.make_profile("Work", SEVENTH.n) }
+    let _ = d.event(.WindowFocused { window: d.at })
+    let _ = d.press(.Char { ch: ',' }, COMMAND)
+    let _ = d.browser.act_on(.PickSection { section: .Extensions })
+    d.holds_now([e.clone(), Extension { name: "Lamp", ..plain_extension(LAMP_ID) }], waiting)
+    let _ = d.browser.act_on(.OpenExtension { id: e.id.clone() })
+    // The page asked anew.
+    d.holds_now([e.clone(), Extension { name: "Lamp", ..plain_extension(LAMP_ID) }], waiting)
+    d
+}
+
+/// The engine lists these, all with the buttons they say they have.
+fn Desk.holds_now(mut d: Desk, items: Vec<Extension>, waiting: u64 = 0, profile: ProfileId = DEFAULT_PROFILE) {
+    d.browser.has_extensions(profile, items, waiting)
+    d.draw()
+}
+
+priv fn Desk.head(d: Desk) -> str { if d.page() is .Some(v) { if v.head is .Some(h) { return h.name.clone() } }; "" }
+
+/// The titles, and under each its rows: options as `name: note`, sentences and sites as they are read.
+fn Desk.page_lines(d: Desk) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(v) = d.page() else { return out }
+    for g in v.groups {
+        match g.body {
+            .Options { of } => for o in of { out.push("${o.name}: ${o.note}") }
+            .May { of, .. } => for m in of { out.push(m.words.clone()) }
+            .Reach { of } => {
+                out.push("reach ${match of.now { .All => "all", .Chosen => "chosen", .OnPress => "press" }}${if of.open { " open" } else { "" }}")
+                for x in of.sites { out.push("site ${x.words}") }
+                if !of.problem.is_empty() { out.push("problem ${of.problem}") }
+            }
+            _ => out.push("other")
+        }
+    }
+    out
+}
+
+fn Desk.says(d: Desk, line: str) -> bool { d.page_lines().any({ x => x == line }) }
+
+test "a press on a row opens the extension's page, and the way back leads to that row" {
+    let d = paged_desk(a_moth())
+    assert d.browser.act_on(.LeaveExtension) == ""
+    d.draw()
+    let .Some(v) = d.page() else { assert false; return }
+    assert v.head.is_none() && v.control(MOTH_ID) == .Some(d.scene.focused())
+    let .Some(row) = d.browser.settings_shape(0).spot(v, MOTH_ID) else { assert false; return }
+    let (x, y) = d.spot(ui.Rect.new(row.x, row.y, 200.0, row.h))
+    assert d.click(x, y) == "list-extensions 0" && d.head() == "Word Moth" && d.scene.focused() == skin.extension_back()
+    let _ = d.press(.Enter, NONE)
+    assert d.head() == "" && d.press(.Enter, NONE) == "list-extensions 0" && d.head() == "Word Moth"
+}
+
+test "the page says everything the engine does, in order" {
+    let d = paged_desk(a_moth(), true)
+    assert d.page_lines() == [
+        "On: Looks up the word you mark", "Read what you copy", "Read and change pages on the sites below", "reach chosen open", "site a.test", "site https://b.test and every site under it"
+        "Show in the sidebar: Its button stands beside the address", "Its own options: Opens in a tab"
+        "Version 2.4.1: From the Chrome Web Store. Updates by itself", "Remove from this profile: What it saved goes too"
+    ]
+    // A part with nothing to say is not there.
+    d.holds_now([Extension { name: "Plain", on: true, sites: .Nowhere, version: "1", may_change: true, id: MOTH_ID }])
+    assert d.page_lines() == ["On: ", "Nothing special", "Version 1: Not from the Chrome Web Store", "Remove from this profile: What it saved goes too"]
+}
+
+test "what it may do is never told as less than it is" {
+    for (sites, chosen, line) in [
+        (SiteAccess.All, "<all_urls>", EVERY_WEBSITE), (.All, "https://a.test/* *://*/*", EVERY_WEBSITE), (.Chosen, "http://*/*", EVERY_WEBSITE)
+        (.All, "", "Read and change pages on every site it asks for"), (.All, "https://a.test/* *://b.test/*", "Read and change pages on https://a.test and b.test")
+        (.OnPress, "", "Read and change the page you click it on")
+    ] {
+        let e = Extension { sites, chosen: if chosen.is_empty() { [] } else { chosen.split(" ") }, ..a_moth() }
+        assert e.may_do().any({ m => m.words == line })
+    }
+    let many = Extension { sites: .All, chosen: ["*://s$i.test/*" for i in 0..7], ..a_moth() }
+    assert many.may_do().any({ m => m.words == "Read and change pages on s0.test, s1.test, s2.test and 4 more" })
+    // A sentence nobody has put into other words stands as it is.
+    let odd = Extension { may: ["Do a new thing", "Display notifications"], ..a_moth() }
+    assert [m.words.clone() for m in odd.may_do()] == ["Do a new thing", "Show you notifications", "Read and change pages on the sites below"]
+}
+
+test "a pattern is read as exactly the sites it covers" {
+    for (pattern, words) in [
+        ("*://a.test/*", "a.test"), ("https://a.test/*", "https://a.test"), ("http://a.test/*", "http://a.test"), ("*://*.a.test/*", "a.test and every site under it")
+        ("https://*/*", "every website with a safe connection"), ("*://*/*", "every website"), ("<all_urls>", "every website"), ("https://a.test/part/*", "https://a.test/part/*"), ("file:///*", "file:///*"), ("odd", "odd")
+    ] { assert site_words(pattern) == words }
+}
+
+test "each choice of sites is the engine's, and shows at once" {
+    let d = paged_desk(a_moth())
+    assert d.browser.act_on(.PickReach { of: d.browser.paged_name(0), to: .All }) == "configure 0 {options:{siteAccess:allSites}}" && d.says("reach all")
+    d.holds_now([Extension { sites: .All, chosen: ["<all_urls>"], ..a_moth() }])
+    assert d.says("reach all") && d.says(EVERY_WEBSITE)
+    assert d.browser.act_on(.PickReach { of: d.browser.paged_name(0), to: .OnPress }) == "configure 0 {options:{siteAccess:onClick}}"
+    // Choosing sites takes away what goes further at once, and gives none.
+    assert d.browser.act_on(.PickReach { of: d.browser.paged_name(0), to: .Chosen }) == "configure 0 {options:{siteAccess:specificSites}}"
+    d.holds_now([Extension { sites: .OnPress, chosen: [], ..a_moth() }])
+    assert d.says("reach press open") && d.scene.focused() == skin.grant_field(d.browser.paged_name(0))
+    // From there it only opens the field.
+    let _ = d.browser.act_on(.PickReach { of: d.browser.paged_name(0), to: .OnPress })
+    assert d.says("reach press") && d.browser.act_on(.PickReach { of: d.browser.paged_name(0), to: .Chosen }) == "" && d.says("reach press open")
+}
+
+test "a typed site is added as that host alone, by a key pressed anew, and the field empties once the engine has it" {
+    let d = paged_desk(a_moth())
+    let _ = d.browser.act_on(.PickReach { of: d.browser.paged_name(0), to: .Chosen })
+    d.draw()
+    assert !d.browser.edits_text(0)
+    d.kind("c.test")
+    assert d.browser.edits_text(0)
+    d.holds(ENTER)
+    assert d.browser.screens[0].chrome.extension_settings.edit.asked.is_empty()
+    assert d.press(.Enter, NONE) == "configure 0 {options:{grantSite:*://c.test/*}}"
+    assert d.browser.screens[0].chrome.extension_settings.edit.field.value == "c.test"
+    let more = a_moth()
+    more.chosen.push("*://c.test/*")
+    d.holds_now([move more])
+    assert d.says("site c.test") && d.browser.screens[0].chrome.extension_settings.edit.field.value.is_empty()
+    // One that is there already needs no asking.
+    d.kind("a.test")
+    assert d.press(.Enter, NONE) == "" && d.browser.screens[0].chrome.extension_settings.edit.field.value.is_empty()
+    assert d.press(.Enter, NONE) == ""
+}
+
+test "what names no site is never sent, and a site the extension does not ask for is told until the text changes" {
+    let d = paged_desk(a_moth())
+    let _ = d.browser.act_on(.PickReach { of: d.browser.paged_name(0), to: .Chosen })
+    d.draw()
+    for typed in ["*", "<all_urls>", "*.test", "two words", "file:///x"] {
+        d.kind(typed)
+        assert d.press(.Enter, NONE) == "" && d.says("problem Type a site, such as example.test")
+        let _ = d.press(.Char { ch: 'a' }, COMMAND)
+        let _ = d.press(.Backspace, NONE)
+        assert !d.says("problem Type a site, such as example.test")
+    }
+    d.kind("other.test")
+    let _ = d.press(.Enter, NONE)
+    let _ = d.event(.Extension { news: .NotChanged { profile: DEFAULT_PROFILE, extension: MOTH_ID, change: .Site { site: "*://other.test/*", on: true } } })
+    assert d.says("problem Word Moth does not ask for this site") && !d.says("site other.test")
+    d.kind("x")
+    assert !d.says("problem Word Moth does not ask for this site")
+}
+
+test "the X takes away its own site, and the last one leaves the extension its click" {
+    let d = paged_desk(a_moth())
+    assert d.browser.act_on(.DropReach { of: d.browser.paged_name(0), site: "https://*.b.test/*" }) == "configure 0 {options:{revokeSite:https://*.b.test/*}}"
+    assert d.browser.act_on(.DropReach { of: d.browser.paged_name(0), site: "https://other.test/*" }) == ""
+    d.holds_now([Extension { sites: .OnPress, chosen: [], ..a_moth() }])
+    assert d.says("reach press")
+}
+
+test "the switches and buttons do what they say, for this extension alone" {
+    let d = paged_desk(a_moth())
+    let _ = d.browser.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: MOTH_ID, has_button: true, has_panel: false }] } })
+    assert d.browser.act_on(.PickSetting { id: d.browser.on_page(0, PAGE_PIN), value: "off" }) == "configure 0 {options:{pinned:false}}"
+    // Nothing is said of private windows, which Bloodia does not have.
+    assert !d.page_lines().any({ x => x.contains("private") }) && d.browser.act_on(.PickSetting { id: "extension-private", value: "on" }) == ""
+    assert d.browser.act_on(.PickSetting { id: d.browser.on_page(0, PAGE_ON), value: "off" }).starts_with("set_enabled 0 {enabled:false}")
+    let _ = d.browser.act_on(.PressSetting { id: d.browser.on_page(0, PAGE_STORE) })
+    assert d.browser.model.selected(d.at) is .Some(t) && d.browser.model.tab(t) is .Some(x) && x.address() == "https://chromewebstore.google.com/detail/$MOTH_ID"
+    let o = paged_desk(a_moth())
+    let _ = o.browser.act_on(.PressSetting { id: o.browser.on_page(0, PAGE_OPTIONS) })
+    assert o.browser.model.selected(o.at) is .Some(t) && o.browser.model.tab(t) is .Some(x) && x.address() == "chrome-extension://$MOTH_ID/o.html"
+}
+
+test "removing takes a press on the page and then a yes, with the keyboard on the way out" {
+    let d = paged_desk(a_moth(), true)
+    assert d.browser.act_on(.PickSetting { id: d.browser.on_page(0, PAGE_REMOVE), value: "yes" }) == ""
+    assert d.browser.act_on(.PressSetting { id: d.browser.on_page(0, PAGE_REMOVE) }) == ""
+    d.draw()
+    assert d.says("Remove Word Moth from Personal?: What it saved goes too. Other profiles keep theirs.")
+    // A key that is held on answers nothing, and pressed anew it keeps.
+    d.holds(ENTER)
+    assert d.says("Remove Word Moth from Personal?: What it saved goes too. Other profiles keep theirs.")
+    assert d.press(.Enter, NONE) == "" && d.says("Remove from this profile: What it saved goes too")
+    assert d.page() is .Some(v) && v.control(d.browser.on_page(0, PAGE_REMOVE)) == .Some(d.scene.focused())
+    let _ = d.press(.Enter, NONE)
+    assert d.press(.Tab, NONE) == "" && d.press(.Enter, NONE) == "uninstall 0 {}"
+    assert d.head() == "" && d.page() is .Some(_)
+    d.holds_now([])
+    assert d.browser.view(d.at).notice == ""
+}
+
+test "an extension that goes takes its page along, and one that the engine has not listed yet does not" {
+    let d = paged_desk(a_moth())
+    let _ = d.browser.act_on(.PressSetting { id: d.browser.on_page(0, PAGE_REMOVE) })
+    d.holds_now([])
+    assert d.head() == "" && d.browser.view(d.at).notice == "Word Moth is not there any more"
+    assert d.browser.act_on(.PickSetting { id: d.browser.on_page(0, PAGE_REMOVE), value: "yes" }) == ""
+    let e = linux_desk(1)
+    e.browser.ext.shown = true
+    e.browser.ext.shelves.clear()
+    let _ = e.browser.act_on(.OpenExtension { id: MOTH_ID })
+    assert e.browser.screens[0].chrome.extension_page.is_some()
+    e.holds_now([a_moth()])
+    assert e.head() == "Word Moth"
+}
+
+test "a change from elsewhere shows on the page at once" {
+    let d = paged_desk(a_moth())
+    d.holds_now([Extension { on: false, version: "3.0", ..a_moth() }], 1)
+    assert d.page_lines()[0] == "Off: The new version wants more" && d.says("Version 3.0: From the Chrome Web Store. Updates by itself")
+    assert !d.page_lines().any({ x => x.starts_with("Its own options") || x.starts_with("Show in the sidebar") })
+    assert d.browser.act_on(.PressSetting { id: d.browser.on_page(0, PAGE_ON) }) == "set_enabled 0 {enabled:true}"
+    d.holds_now([Extension { may_change: false, ..a_moth() }])
+    assert d.page_lines()[0] == "On: Set by a rule on this computer" && !d.page_lines().any({ x => x.starts_with("reach") || x.starts_with("Remove") || x.starts_with("Allow") })
+    for act in [skin.Act.PickReach { of: d.browser.paged_name(0), to: .All }, .PickSetting { id: d.browser.on_page(0, PAGE_ON), value: "off" }, .PressSetting { id: d.browser.on_page(0, PAGE_REMOVE) }] { assert d.browser.act_on(act) == "" }
+}
+
+test "uBlock Origin can be turned off on its page and nothing else" {
+    let ours = Extension { name: "Another name", version: "1.78.2", options: "chrome-extension://$BUILT_IN_ID/d.html", sites: .All, chosen: ["<all_urls>"], may: ["Read your browsing history"], ..plain_extension(BUILT_IN_ID) }
+    let d = paged_desk(ours)
+    assert d.head() == "uBlock Origin"
+    assert d.page_lines() == [
+        "On: Blocks ads and trackers", EVERY_WEBSITE, "Stop pages from loading ads and trackers", "See the pages you visited", "Its own options: Filter lists and rules. Opens in a tab"
+        "Version 1.78.2: Built into Bloodia and updated with it. It can be turned off, not removed"
+    ]
+    for act in [skin.Act.PickReach { of: d.browser.paged_name(0), to: .OnPress }, .DropReach { of: d.browser.paged_name(0), site: "<all_urls>" }, .PressSetting { id: d.browser.on_page(0, PAGE_REMOVE) }, .PickSetting { id: d.browser.on_page(0, PAGE_REMOVE), value: "yes" }] { assert d.browser.act_on(act) == "" }
+    assert d.browser.act_on(.PickSetting { id: d.browser.on_page(0, PAGE_ON), value: "off" }).contains("ublock=off")
+    d.holds_now([])
+    assert d.head() == "uBlock Origin" && d.page_lines()[0] == "Off: Ads and trackers load"
+}
+
+test "the page of another profile's extension changes that profile alone, and the engine's question about it can be answered" {
+    let d = paged_desk(a_moth(), true)
+    let _ = d.browser.act_on(.LeaveExtension)
+    let _ = d.browser.act_on(.PressSetting { id: EXTENSIONS_OF })
+    let _ = d.browser.act_on(.PickMenu { id: 1 })
+    d.holds_now([Extension { on: false, ..a_moth() }], 1, SEVENTH)
+    let _ = d.browser.act_on(.OpenExtension { id: MOTH_ID })
+    assert d.page_lines()[0] == "Off: The new version wants more"
+    assert d.browser.act_on(.PickReach { of: d.browser.paged_name(0), to: .OnPress }).starts_with("configure 7 ")
+    assert d.browser.act_on(.PressSetting { id: d.browser.on_page(0, PAGE_ON) }) == "set_enabled 7 {enabled:true}"
+    let ask = ExtensionQuestion { request: "q1", kind: .Again, profile: SEVENTH, extension: MOTH_ID, name: "Word Moth" }
+    let _ = d.browser.on(.Extension { news: .Asked { request: "q1", page: .None, question: .Some(ask.clone()) } })
+    assert d.browser.extension_question(d.at).is_some()
+    // It goes, as a no, when the page shows something else.
+    assert d.browser.act_on(.PickSection { section: .General }).contains("no q1") && d.browser.extension_question(d.at).is_none()
+    let _ = d.browser.on(.Extension { news: .Asked { request: "q2", page: .None, question: .Some(ExtensionQuestion { request: "q2", ..ask }) } })
+    assert d.browser.extension_question(d.at).is_none()
+}
+
+test "the page is still there after a look at another tab, without its question, and another profile starts with its list" {
+    let d = paged_desk(a_moth(), true)
+    let _ = d.browser.act_on(.PressSetting { id: d.browser.on_page(0, PAGE_REMOVE) })
+    let _ = d.press(.Char { ch: '1' }, COMMAND)
+    let _ = d.press(.Char { ch: ',' }, COMMAND)
+    assert d.head() == "Word Moth" && d.says("Remove from this profile: What it saved goes too")
+    let _ = d.browser.on(.Message { window: d.at, msg: .ShowProfile { profile: SEVENTH } })
+    let _ = d.press(.Char { ch: ',' }, COMMAND)
+    assert d.head() == "" && d.browser.lists_extensions(0) == .Some(SEVENTH)
+}
+
+test "a page that opens with a new settings tab has the keyboard on its way back, in every way there" {
+    for removing in [false, true] {
+        let d = linux_desk(1)
+        d.browser.ext.shown = true
+        let _ = d.event(.WindowFocused { window: d.at })
+        d.holds_now([a_moth()])
+        d.browser.open_extension_settings(0, .Some(ExtensionPage { id: MOTH_ID, removing }))
+        let _ = d.event(.Tick)
+        d.draw()
+        assert d.head() == "Word Moth" && (d.scene.focused() == skin.extension_back()) != removing
+        if d.page() is .Some(v) { assert (v.control(d.browser.on_page(0, PAGE_REMOVE)) == .Some(d.scene.focused())) == removing }
+    }
+}
+
+test "a search over the page leaves it as it was, and a press on what is found opens that one" {
+    let d = paged_desk(a_moth())
+    let _ = d.press(.Char { ch: 'f' }, COMMAND)
+    d.kind("lamp")
+    assert d.head() == "" && d.browser.act_on(.PickReach { of: d.browser.paged_name(0), to: .All }) == ""
+    let _ = d.press(.Escape, NONE)
+    assert d.head() == "Word Moth"
+    d.kind("lamp")
+    let _ = d.browser.act_on(.OpenExtension { id: LAMP_ID })
+    assert d.head() == "Lamp"
+}
+
+test "Tab passes what the extension may do, however long that is, and comes back over it" {
+    let many: Vec<str> = ["The engine's sentence number $i, about something that it may do" for i in 0..40]
+    for (e, next) in [(Extension { may: many.clone(), ..a_moth() }, skin.first_reach("0 $MOTH_ID")), (Extension { may: many, sites: .Nowhere, ..a_moth() }, ui.Id.none())] {
+        let d = paged_desk(e)
+        let _ = d.press(.Tab, NONE)
+        let .Some(v) = d.page() else { assert false; return }
+        assert v.control(d.browser.on_page(0, PAGE_ON)) == .Some(d.scene.focused())
+        let _ = d.press(.Tab, NONE)
+        assert d.scene.focused() == (if next.is_none() { v.control(d.browser.on_page(0, PAGE_PIN)) ?? next } else { next }) && d.scrolled() > 500.0
+        let _ = d.press(.Tab, ui.Mods { shift: true })
+        assert v.control(d.browser.on_page(0, PAGE_ON)) == .Some(d.scene.focused())
+    }
+}
+
+test "in a small window every control of the page is reached by keyboard, in sight" {
+    let d = paged_desk(a_moth())
+    let _ = d.browser.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: MOTH_ID, has_button: true, has_panel: false }] } })
+    let _ = d.event(.WindowResized { window: d.at, width: 560.0, height: 460.0 })
+    d.scene = ui.Scene.open<skin.Act>(2048, 560.0, 460.0)
+    d.draw()
+    for kind in [PAGE_ON, PAGE_PIN, PAGE_OPTIONS, PAGE_STORE, PAGE_REMOVE] {
+        let id = d.browser.on_page(0, kind)
+        let .Some(v) = d.page() else { assert false; return }
+        for _stop in 0..60 { if v.control(id) == .Some(d.scene.focused()) { break }; let _ = d.press(.Tab, NONE) }
+        assert v.control(id) == .Some(d.scene.focused())
+        let .Some(at) = d.browser.settings_shape(0).spot(v, id) else { assert false; return }
+        assert at.y >= d.scrolled() && at.bottom() - d.scrolled() <= d.browser.settings_shape(0).area.h
+    }
+}
+
+priv fn Desk.felt(mut d: Desk, kind: u32) { d.browser.feel(d.at, ui.engine.HostEvent { kind, mods: 0, a: 0, b: 0, t_ns: 0 }) }
+
+test "the keyboard's ring shows on the page and back in the list only once a key was used" {
+    let d = paged_desk(a_moth())
+    for (act, spot) in [(skin.Act.LeaveExtension, MOTH_ID), (.OpenExtension { id: MOTH_ID }, "")] {
+        d.felt(ui.engine.EV_DOWN)
+        let _ = d.browser.act_on(act)
+        d.draw()
+        // The keyboard is there all the same, so the next key goes on from it.
+        if d.page() is .Some(v) && !spot.is_empty() { assert v.control(spot) == .Some(d.scene.focused()) }
+        assert !d.scene.focused().is_none() && d.browser.view(d.at).by_pointer
+        d.felt(ui.engine.EV_MOVE)
+        assert d.browser.view(d.at).by_pointer
+        d.felt(ui.engine.EV_KEY)
+        assert !d.browser.view(d.at).by_pointer
+    }
+    d.felt(ui.engine.EV_DOWN)
+    let _ = d.event(.KeyPressed { window: d.at, chord: Chord { key: "Escape" } })
+    assert !d.browser.view(d.at).by_pointer
+}
+
+test "nothing pressed on one page counts for another extension or another profile" {
+    let d = paged_desk(a_moth(), true)
+    let _ = d.browser.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: MOTH_ID, has_button: true, has_panel: false }] } })
+    d.browser.need_extensions(SEVENTH)
+    d.holds_now([a_moth()], 0, SEVENTH)
+    for of in ["7 $MOTH_ID", "0 $LAMP_ID", "", "0"] {
+        for act in [skin.Act.PickReach { of: of.clone(), to: .All }, .DropReach { of: of.clone(), site: "*://a.test/*" }, .AddGrant { of: of.clone() }] { assert d.browser.act_on(act) == "" }
+        for (kind, value) in [(PAGE_ON, "off"), (PAGE_PIN, "off"), (PAGE_REMOVE, "yes")] { assert d.browser.act_on(.PickSetting { id: "$kind $of", value: value.clone() }) == "" }
+        for kind in [PAGE_ON, PAGE_OPTIONS, PAGE_STORE, PAGE_REMOVE] { assert d.browser.act_on(.PressSetting { id: "$kind $of" }) == "" }
+        assert d.browser.model.selected(d.at) is .Some(t) && d.browser.settings_tab(0) == .Some(t) && !d.browser.screens[0].chrome.extension_page.is_none()
+    }
+    assert d.browser.act_on(.ShowExtension { of: 7, id: LAMP_ID }) == "" && d.head() == "Word Moth"
+    // The same with a real press that is held while the page changes.
+    let (.Some(v), at) = (d.page(), d.browser.settings_shape(0)) else { assert false; return }
+    let .Some(row) = at.spot(v, d.browser.on_page(0, PAGE_ON)) else { assert false; return }
+    let (x, y) = (at.area.x + row.right() - 38.0, at.area.y + row.y + row.h / 2.0 - v.scroll)
+    let _ = d.input(.Down { x, y })
+    d.browser.screens[0].chrome.extension_settings.of = .Some(SEVENTH)
+    d.draw()
+    assert d.head() == "Word Moth" && d.browser.paged_name(0) == "7 $MOTH_ID" && d.input(.Up { x, y }) == ""
+    assert d.click(x, y).starts_with("set_enabled 7 {enabled:false}")
+}
+
+test "every way from the sidebar leads to the page of that extension in the window's own profile, and Remove to its question" {
+    for way in 0..5 {
+        let d = paged_desk(Extension { name: "At work", ..a_moth() }, true)
+        // The settings were last at another one of another profile.
+        d.browser.need_extensions(SEVENTH)
+        d.holds_now([Extension { name: "At home", ..a_moth() }, Extension { name: "Lamp", ..plain_extension(LAMP_ID) }], 0, SEVENTH)
+        d.browser.screens[0].chrome.extension_settings.of = .Some(SEVENTH)
+        let _ = d.browser.act_on(.ShowExtension { of: 7, id: LAMP_ID })
+        assert d.browser.paged_name(0) == "7 $LAMP_ID"
+        let _ = d.press(.Char { ch: '1' }, COMMAND)
+        assert d.head() == "" && d.browser.shown_page(d.at).is_some()
+        let parts: Vec<ExtensionParts> = [ExtensionParts { id: MOTH_ID, has_button: true, has_panel: false }]
+        let _ = d.browser.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts } })
+        match way {
+            // The gear in the list behind the puzzle button, and the way to all of them.
+            0 | 1 => {
+                let _ = d.browser.act_on(.ToggleExtensions)
+                let _ = d.browser.act_on(if way == 0 { .OpenExtension { id: MOTH_ID } } else { .OpenAllExtensions })
+            }
+            // The button's menu.
+            2 | 3 => {
+                let _ = d.browser.act_on(.AskExtensionMenu { id: MOTH_ID })
+                let _ = d.browser.act_on(.PickMenu { id: way + 1 })
+            }
+            // The gear of its popup.
+            _ => {
+                let page = d.browser.shown_page(d.at) ?? PageId { n: 0 }
+                let _ = d.browser.on(.Extension { news: .Buttons { page, buttons: [ExtensionButton { id: MOTH_ID, popup: "chrome-extension://$MOTH_ID/p.html" }] } })
+                let _ = d.browser.send(.UseExtension { profile: DEFAULT_PROFILE, act: .Press { id: MOTH_ID } })
+                let _ = d.browser.on(.Extension { news: .Pressed { page, extension: MOTH_ID, opens: .Some(.Popup) } })
+                let _ = d.browser.act_on(.OpenPopupSettings)
+            }
+        }
+        d.draw()
+        if way == 1 { assert d.head() == "" && d.browser.lists_extensions(0) == .Some(DEFAULT_PROFILE); continue }
+        assert d.browser.paged_name(0) == "0 $MOTH_ID" && d.head() == "At work"
+        assert d.page_lines().any({ x => x.starts_with("Remove At work from ") }) == (way == 3)
+        // The question has the keyboard, on its no.
+        let .Some(v) = d.page() else { assert false; return }
+        assert (v.control(d.browser.on_page(0, PAGE_REMOVE)) == .Some(d.scene.focused())) == (way == 3)
+        if way != 3 { continue }
+        let .Some(at) = d.browser.settings_shape(0).spot(v, d.browser.on_page(0, PAGE_REMOVE)) else { assert false; return }
+        assert at.y >= d.scrolled() && at.bottom() - d.scrolled() <= d.browser.settings_shape(0).area.h
+    }
+}

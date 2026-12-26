@@ -1,0 +1,140 @@
+/// The extensions' own buttons in the address line, and the puzzle button in the profile row. Their names, badges and
+/// pictures come from whoever made them. A badge never takes the color its extension asks for: many use red, and red is
+/// Bloodia's own.
+namespace skin
+
+@derive(Eq)
+pub struct ExtensionsBar {
+    /// From the left. The app gives no more than `extension_room`.
+    pub buttons: Vec<ExtensionButton>
+    /// What the puzzle button opens is open.
+    pub open: bool = false
+    /// An extension waits for the person to decide.
+    pub waits: bool = false
+}
+
+@derive(Eq)
+pub struct ExtensionButton {
+    pub id: str
+    /// What it says of itself, for screen readers.
+    pub name: str
+    pub icon: ui.ImageId = ui.ImageId.none()
+    /// Four signs at most.
+    pub badge: str = ""
+    /// It has a use for this page. The app gives a gray `icon` for one that has not.
+    pub on: bool = true
+    /// Its popup, side panel or menu is open.
+    pub open: bool = false
+}
+
+const EXTENSION_W: f32 = 26.0
+/// From the sidebar's edge to the right end of the last button.
+const EXTENSIONS_END: f32 = 41.0
+pub const EXTENSION_MENU_W: f32 = 236.0
+
+/// How many buttons have room beside the address in a sidebar this wide.
+pub fn extension_room(side: f32) -> u64 { std.num.max((std.num.max(side - 192.0, 0.0) / EXTENSION_W).to_u64(), 1) }
+
+/// Button `i` of `count`. `y` is the address line's top.
+fn extension_box(side: f32, y: f32, count: u64, i: u64) -> ui.Rect {
+    ui.Rect.new(side - EXTENSIONS_END - (count - i).to_f32() * EXTENSION_W, y + 5.0, EXTENSION_W, EXTENSION_W)
+}
+
+/// The place among `count` buttons, more than none, that is under the pointer at `x`, or nearest to it.
+pub fn extension_at(side: f32, count: u64, x: f32) -> u64 {
+    let from = side - EXTENSIONS_END - count.to_f32() * EXTENSION_W
+    std.num.min((std.num.max(x - from, 0.0) / EXTENSION_W).to_u64(), count - 1)
+}
+
+/// Where the menu of button `i` goes: clear of its badge, and across the sidebar's edge.
+pub fn extension_menu_spot(frame: Frame, side: f32, count: u64, i: u64) -> (f32, f32) {
+    let at = extension_box(side, parts(frame, side, 0).address, count, i)
+    (at.x - 37.0, at.bottom() + 8.0)
+}
+
+fn extension_buttons(mut v: ui.View<Act>, list: Vec<ExtensionButton>, y: f32, look: Look) {
+    for i in 0..list.len() { extension_button(mut v, list[i], extension_box(look.side, y, list.len(), i), look) }
+    // A badge reaches over the button beside it.
+    for i in 0..list.len() { badge(mut v, list[i], extension_box(look.side, y, list.len(), i), look) }
+}
+
+/// The extensions' buttons in sight beside an open popup or an extension's menu at `at`, and where they are.
+fn WindowView.extensions_beside(win: WindowView, at: ui.Rect, look: Look) -> Vec<(str, ui.Rect)> {
+    let hangs = win.popup.is_some() || (win.menu is .Some(m) && m.kind == .Extension)
+    // The list and the question lie over the line.
+    if !hangs || win.extensions.is_some() || win.question.is_some() || !(win.side_shown || win.peek) { return [] }
+    let .Some(bar) = win.sidebar.extensions else { return [] }
+    let y = parts(win.frame, win.side, 0).address
+    // A tall popup's panel lies over them, or cuts through them.
+    if at.y < y + 5.0 + EXTENSION_W { return [] }
+    [(bar.buttons[i].id.clone(), extension_box(look.side, y, bar.buttons.len(), i)) for i in 0..bar.buttons.len()]
+}
+
+priv fn extension_button(mut v: ui.View<Act>, b: ExtensionButton, at: ui.Rect, look: Look) {
+    let id = b.id.clone()
+    let style = if b.open { v.style(ui.Style { bg: .Some(look.p.pressed), radius: 3.0 }) } else { ui.StyleId.none() }
+    place(mut v, "extension-$id", at, style) { mut v =>
+        press(mut v, b.name, at.w, at.h, look, !b.open, .PressExtension { id: id.clone() })
+        works_button(mut v, id)
+        ring(mut v, at.w, at.h)
+        extension_icon(mut v, b.icon, ui.Rect.new(5.0, 5.0, 16.0, 16.0), b.on, look)
+    }
+}
+
+priv fn works_button(mut v: ui.View<Act>, id: str) {
+    v.on_drag() { e => extension_drag(e, id) }
+    v.on_input() { move e => if asks_menu(e) { .Send(.AskExtensionMenu { id: id.clone() }) } else { .Pass } }
+}
+
+/// A control that can be dragged gets no click, so a press that hardly moved is told as one.
+priv fn extension_drag(e: ui.DragEvent, id: str) -> Option<Act> {
+    let moved = e.dx.abs() >= DRAG_FROM || e.dy.abs() >= DRAG_FROM
+    match e.kind {
+        .Start => .Some(.TakeExtension)
+        .Move => if moved { .Some(.DragExtension { id: id.clone(), x: e.x }) } else { .None }
+        .End => .Some(if moved { .DropExtension { id: id.clone(), kept: true } } else { .PressExtension { id: id.clone() } })
+        .Cancel => .Some(.DropExtension { id: id.clone(), kept: false })
+    }
+}
+
+/// An extension's picture, or `sign` for one without. One that is off is half as strong.
+fn extension_icon(mut v: ui.View<Act>, image: ui.ImageId, at: ui.Rect, on: bool, look: Look, sign: str = icons.PUZZLE) {
+    if image.is_none() {
+        icon(mut v, "icon", sign, ui.Rect.new(at.x + 1.0, at.y + 1.0, at.w - 2.0, at.h - 2.0), if on { look.p.icon } else { look.p.off })
+        return
+    }
+    if look.light > 0.0 && on {
+        let ring = v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(look.p.icon_ring) })
+        place(mut v, "icon-ring", ui.Rect.new(at.x - 1.0, at.y - 1.0, at.w + 2.0, at.h + 2.0), ring) { mut _v => }
+    }
+    let round = v.style(ui.Style { radius: 2.0, clip_children: true, opacity: if on { 1.0 } else { 0.5 } })
+    place(mut v, "icon", at, round) { mut v =>
+        v.image("image", ui.Size { w: at.w, h: at.h }, image)
+        v.decorative()
+    }
+}
+
+priv fn badge(mut v: ui.View<Act>, b: ExtensionButton, at: ui.Rect, look: Look) {
+    let p = look.p
+    if one_line(b.badge).is_empty() { return }
+    let ink = Ink { size: 10.0, bold: true, color: p.chrome, under: p.text, under_end: p.text }
+    let wide = words_width(mut v, b.badge, ink).ceil()
+    let w = std.num.max(wide + 4.0, 11.0)
+    let box = ui.Rect.new(at.right() + 1.0 - w, at.bottom() + 4.0 - 11.0, w, 11.0)
+    let back = v.style(ui.Style { bg: .Some(if b.open { p.pressed } else { p.chrome }), radius: 3.0 })
+    place(mut v, "badge-back-${b.id}", ui.Rect.new(box.x - 1.0, box.y - 1.0, w + 2.0, 13.0), back) { mut _v => }
+    place(mut v, "badge-${b.id}", box, v.style(ui.Style { bg: .Some(p.text), radius: 2.0, clip_children: true })) { mut v =>
+        let _ = words_before(mut v, "text", one_line(b.badge), (w + wide + 1.0) / 2.0, 11.0, ink)
+    }
+}
+
+/// The puzzle button, 30 by 30 at `at`.
+priv fn puzzle_button(mut v: ui.View<Act>, b: ExtensionsBar, at: ui.Rect, look: Look) {
+    let p = look.p
+    let ink = if b.open { p.bright } else if look.focused { p.second } else { mid(p.second, p.off) }
+    place(mut v, "extensions", at, v.style(ui.Style { radius: 3.0, bg: if b.open { .Some(p.pressed) } else { .None } })) { mut v =>
+        hit(mut v, if b.waits { "Extensions, one waits for you" } else { "Extensions" }, at.w, at.h, look, !b.open, .ToggleExtensions)
+        icon(mut v, "icon", icons.PUZZLE, ui.Rect.new(7.0, 7.0, 16.0, 16.0), ink)
+        if b.waits { diamond(mut v, "mark", 23.5, 6.5, 7.0, p.amber, p.amber) }
+    }
+}

@@ -8,7 +8,6 @@ static NSMutableDictionary<NSNumber *, ArdiaCoreTab *> *offers;
 static uint64_t lastOffer;
 // Set while the engine makes a page because Blood asked.
 static bool opening;
-static NSColor *pageColor;
 
 @interface BloodiaPage ()
 // What the person sees in place of a page that crashed. On macOS the engine leaves the place empty.
@@ -19,6 +18,8 @@ static NSColor *pageColor;
 @property bool closing;
 // What the engine last drew before the page left the screen. Its owner is gone by the time the page is back.
 @property id oldPicture;
+// The color `layGround` last put behind the page.
+@property id ground;
 // What Blood was last told.
 @property NSString *toldURL, *toldTitle, *toldIcon;
 @property bool toldFailed, toldLoading, toldSound;
@@ -28,7 +29,6 @@ static NSColor *pageColor;
 - (instancetype)initWithIdent:(uint64_t)ident window:(BloodiaWindow *)window;
 - (void)take:(ArdiaCoreTab *)tab;
 - (void)show;
-- (void)comeForward;
 - (void)report;
 @end
 
@@ -69,7 +69,7 @@ static NSView *crashNotice(NSRect frame) {
 - (void)take:(ArdiaCoreTab *)tab {
     _tab = tab;
     tab.delegate = self;
-    tab.contentsBackgroundColor = pageColor;
+    tab.contentsBackgroundColor = pageGround();
     // A page in the background is laid out at the size it will be shown in.
     tab.view.frame = self.frame;
     tell((Notice){.kind = NoticeOpened, .page = _ident}, nil);
@@ -88,6 +88,7 @@ static NSView *crashNotice(NSRect frame) {
 
 - (void)setPlace:(NSRect)place {
     _place = place;
+    [self layGround];
     _tab.view.frame = self.frame;
     if (_window.shown == self) _window.shown = self;
 }
@@ -155,15 +156,14 @@ static NSView *crashNotice(NSRect frame) {
 
 // The engine keeps the page's picture two layers below the view that draws it, and puts a new one there when it draws again.
 - (id)picture {
-    for (NSView *view in _tab.view.subviews) {
-        if (![NSClassFromString(@"ArdiaCorePageView") isPageView:view]) continue;
-        for (CALayer *tree in view.layer.sublayers) {
-            CALayer *layer = tree.sublayers.lastObject;
-            if (layer) return layer.contents ?: layer;
-        }
+    for (CALayer *tree in pageLayer(_tab).sublayers) {
+        CALayer *layer = tree.sublayers.lastObject;
+        if (layer) return layer.contents ?: layer;
     }
     return nil;
 }
+
+- (void)layGround { _ground = layGround(_tab, _ground); }
 
 // The engine calls these in the middle of its own work, several for one change. Blood hears the outcome afterwards.
 - (void)note {
@@ -425,14 +425,7 @@ void bloodia_load(uint64_t page, const uint8_t *url, size_t length) {
     [numbered(page).tab loadURL:text(url, length) userInitiated:YES];
 }
 
-// What lies behind every page, until its first frame.
-void bloodia_page_color(uint32_t rgb) {
-    static uint32_t given;
-    if (pageColor && rgb == given) return;
-    given = rgb;
-    pageColor = [NSColor colorWithSRGBRed:(rgb >> 16) / 255.0 green:(rgb >> 8 & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:1];
-    for (BloodiaPage *page in pages.objectEnumerator) page.tab.contentsBackgroundColor = pageColor;
-}
+void colorPages(void) { for (BloodiaPage *page in pages.objectEnumerator) page.tab.contentsBackgroundColor = pageGround(); }
 
 void bloodia_leave_full_screen(uint64_t page) { [numbered(page).tab exitFullscreen]; }
 void bloodia_zoom(uint64_t page, uint32_t percent) { numbered(page).tab.zoomFactor = percent / 100.0; }
@@ -454,6 +447,7 @@ void bloodia_place_pane(uint64_t page, float x, float y, float width, float heig
 
 void bloodia_focus(uint64_t page) {
     if (numbered(page).window.shown != numbered(page)) [numbered(page) comeForward];
+    leaveViews();
     [numbered(page).tab focus];
     // Update the active text input client before AppKit delivers another key.
     [NSApp updateWindows];

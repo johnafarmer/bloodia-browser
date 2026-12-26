@@ -1,0 +1,101 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index c641cbd..ff036f4 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -552,6 +552,8 @@ pub extern service NativeWindowHost {
+     fn wayland_drop_child(host: u64, surface: u64) = "blood_ui_wayland_drop_child"
+     /// Move a child, together with the next `wayland_region`.
+     fn wayland_move_child(host: u64, surface: u64, x: i32, y: i32) = "blood_ui_wayland_move_child"
++    /// Put a child above this window, together with its next frame. It takes its own input there, without a box in `wayland_region`.
++    fn wayland_raise_child(host: u64, surface: u64) = "blood_ui_wayland_raise_child"
+     /// The first `frames` boxes belong to children and the rest cover them, each x,y,width,height in surface
+     /// coordinates. Empty when all input belongs to this window. Where a child has drawn nothing yet the color `ground`
+     /// shows, if the desktop has the viewporter protocol.
+@@ -573,6 +575,13 @@ pub extern service NativeWindowHost {
+     /// With `on`, call it before the owner makes a native child larger: the new part is `rgb` until the child draws, not what
+     /// the screen had there. Without `on` the screen keeps what it shows, as after `replace_child`.
+     fn ground_children(host: u64, rgb: u32, on: u32) = "blood_ui_ground_children"
++    /// Has the owner of a window that is not in this one yet draw it at this size, in pixels.
++    fn size_child(host: u64, window: u64, w: u32, h: u32) = "blood_ui_size_child"
++    /// Puts a window of another connection into this one, above everything, or moves it there. What it has not drawn yet shows
++    /// `ground`, as 0xRRGGBB. In pixels.
++    fn place_child(host: u64, window: u64, x: i32, y: i32, w: u32, h: u32, ground: u32) = "blood_ui_place_child"
++    /// Gives a window that `place_child` put here the keyboard.
++    fn focus_child(host: u64, window: u64) = "blood_ui_focus_child"
+     /// Sequence native child key presses through the owner's event loop. Call it after each new child is mapped.
+     fn order_child_keys(host: u64) = "blood_ui_order_child_keys"
+     /// Whether X11 holds the keyboard at a press until the program says where it goes, with one of the next two. Keep a
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 56beece..87ffac2 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2478,6 +2478,35 @@ void blood_ui_order_child_keys(uint64_t host) {
+     x11_child_buttons(s);
+     xcb_flush(s->xcb);
+ }
++void blood_ui_size_child(uint64_t host, uint64_t window, uint32_t w, uint32_t h) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->kind != UI_SURFACE_XCB || !window) return;
++    xcb_configure_window(s->xcb, (xcb_window_t)window, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, (uint32_t[]){ w, h });
++    xcb_flush(s->xcb);
++}
++void blood_ui_place_child(uint64_t host, uint64_t window, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t ground) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->kind != UI_SURFACE_XCB || !window) return;
++    xcb_window_t child = (xcb_window_t)window;
++    xcb_query_tree_reply_t *tree = xcb_query_tree_reply(s->xcb, xcb_query_tree(s->xcb, child), NULL);
++    if (!tree) return;
++    bool here = tree->parent == s->xwin;
++    free(tree);
++    // What is drawn stays when it grows. The top byte is the alpha of a window that has one.
++    xcb_change_window_attributes(s->xcb, child, XCB_CW_BACK_PIXEL | XCB_CW_BIT_GRAVITY,
++                                 (uint32_t[]){ 0xff000000u | ground, XCB_GRAVITY_NORTH_WEST });
++    if (!here) xcb_reparent_window(s->xcb, child, s->xwin, (int16_t)x, (int16_t)y);
++    xcb_configure_window(s->xcb, child, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT | XCB_CONFIG_WINDOW_STACK_MODE,
++                         (uint32_t[]){ (uint32_t)x, (uint32_t)y, w, h, XCB_STACK_MODE_ABOVE });
++    if (!here) xcb_map_window(s->xcb, child);
++    xcb_flush(s->xcb);
++}
++void blood_ui_focus_child(uint64_t host, uint64_t window) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->kind != UI_SURFACE_XCB || !window) return;
++    xcb_set_input_focus(s->xcb, XCB_INPUT_FOCUS_PARENT, (xcb_window_t)window, XCB_CURRENT_TIME);
++    x11_catch_up(s);
++}
+ uint64_t blood_ui_replay_child_key(uint64_t host) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !s->x11_held) return 0u;
+@@ -2895,6 +2924,11 @@ void blood_ui_window_icon(uint64_t host, const uint8_t *rgba, uint64_t len, uint
+     (void)host; (void)rgba; (void)len; (void)w; (void)h;
+ }
+ void blood_ui_order_child_keys(uint64_t host) { (void)host; }
++void blood_ui_size_child(uint64_t host, uint64_t window, uint32_t w, uint32_t h) { (void)host; (void)window; (void)w; (void)h; }
++void blood_ui_place_child(uint64_t host, uint64_t window, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t ground) {
++    (void)ground; (void)host; (void)window; (void)x; (void)y; (void)w; (void)h;
++}
++void blood_ui_focus_child(uint64_t host, uint64_t window) { (void)host; (void)window; }
+ uint64_t blood_ui_holds_key(uint64_t host) { (void)host; return 0u; }
+ uint64_t blood_ui_held_key(uint64_t host, uint8_t *name, uint64_t cap) { (void)host; (void)name; (void)cap; return 0u; }
+ uint64_t blood_ui_replay_child_key(uint64_t host) { (void)host; return 0u; }
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index 7d53936..a9cae84 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -1450,6 +1450,17 @@ static void move_ground(LinuxShell *s) {
+     wl_surface_commit(s->wl_ground);
+ }
+ 
++void blood_ui_wayland_raise_child(uint64_t host, uint64_t surface) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead) return;
++    for (uint32_t i = 0; i < s->wl_children; i++) {
++        if ((uintptr_t)wl_subsurface_get_user_data(s->wl_child[i]) != surface) continue;
++        wl_subsurface_place_above(s->wl_child[i], s->wl_surf);
++        if (!s->wl_scale_pending) wl_surface_commit(s->wl_surf);
++        if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
++    }
++}
++
+ // Surface coordinates stay logical at every buffer scale. Only the covers take input over the children.
+ void blood_ui_wayland_region(uint64_t host, const int32_t *rects, uint64_t count, uint64_t frames, uint32_t ground) {
+     BORROW_SHELL(s, host);

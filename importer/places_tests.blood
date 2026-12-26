@@ -1,0 +1,70 @@
+namespace importer
+
+test "dates use a common clock, visits have room to grow and skipped entries are counted" {
+    let h = History {}
+    let epoch: i64 = 11644473600000000
+    h.record("https://a.test/", "A", 0, epoch + 1234999, epoch)
+    h.record("http://b.test/", "B", std.i64.MAX, 1234000, 0)
+    h.record("file:///a", "", 1, 1234000, 0)
+    h.record("https://c.test/", "", 1, std.i64.MIN, epoch)
+    assert h.skipped == 2 && h.pages.len() == 2
+    assert h.pages[0].last == 1234 && h.pages[1].last == 1234
+    assert h.pages[0].count == 1 && h.pages[1].count == 1000000000
+    assert milliseconds(std.i64.MAX, 0) == 0
+}
+
+fn roots() -> Vec<PlaceRow> {
+    [
+        PlaceRow { id: 8, parent: 0, kind: 2, guid: "root________" },
+        PlaceRow { id: 3, parent: 8, kind: 2, guid: "menu________" },
+        PlaceRow { id: 6, parent: 8, kind: 2, guid: "toolbar_____", added: 1234 },
+        PlaceRow { id: 5, parent: 8, kind: 2, guid: "mobile______" },
+        PlaceRow { id: 4, parent: 8, kind: 2, guid: "unfiled_____" }
+    ]
+}
+
+test "fixed places, ordered folders and pages with dates, without separators, queries or tags" {
+    let all = roots()
+    all.push(PlaceRow { id: 21, parent: 6, position: 2, kind: 1, address: "https://b.test/" })
+    all.push(PlaceRow { id: 12, parent: 6, position: 1, kind: 2, title: "Folder" })
+    all.push(PlaceRow { id: 13, parent: 12, kind: 1, address: "https://a.test/", added: 42 })
+    all.push(PlaceRow { id: 15, parent: 12, kind: 3 })
+    all.push(PlaceRow { id: 16, parent: 12, kind: 1, address: "place:sort=1" })
+    all.push(PlaceRow { id: 17, parent: 8, kind: 2, guid: "tags________" })
+    for id in [3i64, 4, 5, 17] {
+        all.push(PlaceRow { id: id + 50, parent: id, kind: 1, address: "https://a.test/" })
+    }
+    let items = place_tree(move all)?
+    assert items.len() == 10
+    assert items[0].role == .Some(.Toolbar) && items[0].added == 1234
+    assert items[1].title == "Folder" && items[1].parent == .Some(0)
+    assert items[2].address == "https://a.test/" && items[2].added == 42 && items[2].parent == .Some(1)
+    assert items[3].address == "https://b.test/" && items[3].parent == .Some(0)
+    assert items[4].role == .Some(.Menu) && items[6].role == .Some(.Other) && items[8].role == .Some(.Mobile)
+}
+
+test "bad ids and excessive depth cannot make the reader follow an endless chain" {
+    let doubled = roots()
+    doubled.push(PlaceRow { id: 6, parent: 6, kind: 2 })
+    assert (try place_tree(move doubled)).err() == .Some(.Damaged)
+    let deep = roots()
+    let parent: i64 = 6
+    for i in 0..70 {
+        let id = i.to_i64() + 100
+        deep.push(PlaceRow { id, parent, kind: 2 })
+        parent = id
+    }
+    assert (try place_tree(move deep)).err() == .Some(.Damaged)
+}
+
+test "missing pages and entries beyond the first fifty thousand are counted" {
+    let all = roots()
+    all.push(PlaceRow { id: 21, parent: 6, kind: 1 })
+    for i in 1..=50001 {
+        let n = i.to_i64()
+        all.push(PlaceRow { id: n + 21, parent: 6, kind: 1, position: n, address: "a", added: i })
+    }
+    let tree = counted_tree(move all, 50002)?
+    assert tree.total == 50002 && tree.skipped == 2 && tree.items.len() == 50001
+    assert tree.items[0].role == .Some(.Toolbar) && tree.items[50000].added == 50000
+}

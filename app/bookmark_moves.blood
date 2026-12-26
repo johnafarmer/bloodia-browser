@@ -1,0 +1,104 @@
+/// Moving bookmarks, removing them, and putting back what was removed last.
+namespace app
+
+/// Something that was removed, with all it held. The first of `nodes` was at `at` in `parent`.
+struct Cut { parent: BookmarkId, at: u64, nodes: Vec<Bookmark> }
+
+/// Moves these, in the order given. One that lies in another of them goes along with it. A folder never goes into itself.
+pub fn Bookmarks.move_to(mut b: Bookmarks, ids: Vec<BookmarkId>, place: BookmarkPlace) -> bool {
+    let tops = b.tops(ids)
+    let (parent, at) = b.spot(place) ?? return false
+    if tops.is_empty() || b.is_under(parent, set_of(tops)) { return false }
+    for id in tops { if !b.fits(id, parent) { return false } }
+    let moving = set_of(tops)
+    if b.get(parent) is .Some(folder) { for i in 0..at { if moving.contains(folder.inside[i].n) { at -= 1 } } }
+    // The place counts only what stays, so all are out before the first goes in.
+    for id in tops { b.detach(id) }
+    for id in tops {
+        b.attach(id, parent, at)
+        at += 1
+    }
+    b.revision += 1
+    true
+}
+
+/// Removes these with all they hold. `put_back` undoes it until something else is removed.
+pub fn Bookmarks.remove(mut b: Bookmarks, ids: Vec<BookmarkId>) -> bool {
+    let tops = b.tops(ids)
+    if tops.is_empty() { return false }
+    let cuts: Vec<Cut> = []
+    for top in tops {
+        let (parent, at) = b.spot_of(top) ?? continue
+        let under = b.under(top)
+        b.detach(top)
+        let nodes: Vec<Bookmark> = []
+        for id in under { if b.drop(id) is .Some(m) { nodes.push(move m) } }
+        cuts.push(Cut { parent, at, nodes })
+    }
+    b.removed = move cuts
+    b.revision += 1
+    true
+}
+
+pub fn Bookmarks.can_put_back(b: Bookmarks) -> bool { !b.removed.is_empty() }
+
+/// Puts what was removed last back in its place, whole or not at all.
+pub fn Bookmarks.put_back(mut b: Bookmarks) -> bool {
+    let (count, text): (u64, u64) = (0, 0)
+    for cut in b.removed { for m in cut.nodes { count += 1; text += m.size() } }
+    if count == 0 || !b.has_room(count, text) { return false }
+    let cuts = std.mem.take(mut b.removed)
+    // The last to go is the first to come back, so each finds its old neighbors.
+    cuts.reverse()
+    for cut in move cuts {
+        let top = cut.nodes[0].id
+        for m in move cut.nodes { b.keep(move m) }
+        // Its folder may have been moved too deep for it since.
+        b.attach(top, cut.parent, cut.at)
+        if !b.fits(top, cut.parent) { b.detach(top); b.attach(top, OTHER_BOOKMARKS, MAX_BOOKMARKS) }
+    }
+    b.revision += 1
+    true
+}
+
+/// Those of `ids` that can go somewhere, each once, less those that lie in another one.
+priv fn Bookmarks.tops(b: Bookmarks, ids: Vec<BookmarkId>) -> Vec<BookmarkId> {
+    let asked = set_of(ids)
+    let seen: Set<u64> = Set.new()
+    let out: Vec<BookmarkId> = []
+    for id in ids {
+        let .Some(m) = b.get(id) else { continue }
+        if !id.is_fixed() && !b.is_under(m.parent, asked) && seen.insert(id.n) { out.push(id) }
+    }
+    out
+}
+
+priv fn set_of(ids: Vec<BookmarkId>) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    for id in ids { let _ = out.insert(id.n) }
+    out
+}
+
+/// Whether the bookmark is one of `ids` or lies in one.
+priv fn Bookmarks.is_under(b: Bookmarks, id: BookmarkId, ids: Set<u64>) -> bool {
+    let at = id
+    loop {
+        if ids.contains(at.n) { return true }
+        if at.is_fixed() { return false }
+        let .Some(m) = b.get(at) else { return false }
+        at = m.parent
+    }
+}
+
+/// Whether the folders from `top` down may lie in `parent`.
+priv fn Bookmarks.fits(b: Bookmarks, top: BookmarkId, parent: BookmarkId) -> bool {
+    let (from, most): (u64, u64) = (b.depth(top), 0)
+    for id in b.under(top) { if b.get(id) is .Some(m) { if m.is_folder() { most = std.num.max(most, b.depth(id) - from + 1) } } }
+    b.depth(parent) + most < MAX_BOOKMARK_DEPTH
+}
+
+priv fn Bookmarks.detach(mut b: Bookmarks, id: BookmarkId) {
+    let .Some(i) = b.spots.get_cloned(id.n) else { return }
+    let .Some(p) = b.spots.get_cloned(b.all[i].parent.n) else { return }
+    b.all[p].inside.retain { c => c != id }
+}

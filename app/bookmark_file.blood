@@ -1,0 +1,31 @@
+/// The HTML file that browsers pass bookmarks on in, as Netscape first wrote it. Chrome, Firefox and Safari read it.
+namespace app
+
+/// All bookmarks as the text of such a file. The bar is marked as Chrome and Firefox mark it, and the rest as Firefox does.
+/// Browsers that don't know the second mark make a folder of it.
+pub fn Bookmarks.to_html(b: Bookmarks) -> str {
+    let out = "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<!-- This is an automatically generated file.\n     It will be read and overwritten.\n     DO NOT EDIT! -->\n"
+    out.push("<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n")
+    b.write_folder(BOOKMARKS_BAR, " PERSONAL_TOOLBAR_FOLDER=\"true\"", "    ", mut out)
+    b.write_folder(OTHER_BOOKMARKS, " UNFILED_BOOKMARKS_FOLDER=\"true\"", "    ", mut out)
+    out.push("</DL><p>\n")
+    out
+}
+
+/// No deeper than `MAX_BOOKMARK_DEPTH`, like the tree itself.
+priv fn Bookmarks.write_folder(b: Bookmarks, id: BookmarkId, mark: str, pad: str, mut out: str) {
+    let .Some(folder) = b.get(id) else { return }
+    out.push("$pad<DT><H3${date(folder)}$mark>${escaped(folder.title)}</H3>\n$pad<DL><p>\n")
+    let inner = "$pad    "
+    for i in 0..folder.inside.len() {
+        let .Some(m) = b.get(folder.inside[i]) else { continue }
+        if m.is_folder() { b.write_folder(m.id, "", inner, mut out); continue }
+        out.push("$inner<DT><A HREF=\"${escaped(m.address)}\"${date(m)}>${escaped(m.title)}</A>\n")
+    }
+    out.push("$pad</DL><p>\n")
+}
+
+/// The file counts in seconds. The two fixed places have no date.
+priv fn date(b: Bookmark) -> str { if b.added == 0 { "" } else { " ADD_DATE=\"${b.added / 1000}\"" } }
+
+priv fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;") }

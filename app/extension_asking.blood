@@ -1,0 +1,170 @@
+/// The panel with the question about an extension: what it says, when it comes and goes, and what follows a yes until the
+/// extension is there. `extension_question.blood` decides what an answer is worth.
+namespace app
+
+/// The person said yes, and the engine is adding it. It tells of a success, and never of a failure.
+struct Adding {
+    window: WindowId
+    question: ExtensionQuestion
+    n: u64
+    face: u64
+    from_store: bool
+    /// When to give up. `None` once that has happened.
+    due: Option<u64>
+}
+
+/// It took 1.6 seconds at most when it worked.
+const ADDING_MS: u64 = 30000
+
+priv const STORE_HOST: str = "chromewebstore.google.com"
+
+/// The number of the question that the window has, or of what followed it.
+priv fn Browser.asking_number(b: Browser, window: WindowId) -> Option<u64> {
+    if b.ext.pending is .Some(p) && p.window == window { return .Some(p.n) }
+    if b.ext.adding is .Some(a) && a.window == window { return .Some(a.n) }
+    .None
+}
+
+/// Called after every event: brings up the panel for a new question, in place of whatever was open, and takes it away with its
+/// question. Anything that opens over it later ends it, which is a no.
+fn Browser.show_question(mut b: Browser) {
+    for s in 0..b.screens.len() {
+        let (window, was) = (b.screens[s].id, b.screens[s].chrome.asking)
+        let now = b.asking_number(window)
+        if was.is_none() && now.is_none() { continue }
+        if now.is_some() && was != now {
+            b.close_other_panels(s)
+            b.bring_side(s)
+            b.screens[s].chrome.asking = now
+            b.screens[s].chrome.asking_scroll = 0.0
+            b.give_keyboard(window)
+        }
+        if now.is_some() {
+            let c: view Chrome = b.screens[s].chrome
+            let over = c.bar.open || c.menu.is_some() || c.controls.is_some() || c.popup.is_some() || c.extensions.is_some() || c.downloads.is_some()
+            let fits = if b.question_view(s) is .Some(q) { skin.question_fits(b.frame_of(s), b.screens[s].width, b.screens[s].height, SIDEBAR, q) } else { true }
+            if !over && fits && (c.side_shown || c.peek) { continue }
+            b.drop_question(window)
+            if !fits { b.say(window, "Make the window larger for this") }
+        }
+        b.screens[s].chrome.asking = .None
+        b.end_peek(s)
+        b.give_keyboard(window)
+    }
+}
+
+/// With the sidebar hidden, it comes out for as long as something hangs from it.
+fn Browser.bring_side(mut b: Browser, s: u64) {
+    if b.screens[s].chrome.side_shown || b.screens[s].chrome.peek { return }
+    b.screens[s].chrome.peek = true
+    b.screens[s].chrome.peek_due = .None
+    // The pointer is not over it, so it goes with what hangs from it.
+    b.screens[s].chrome.peek_over = true
+}
+
+/// Whether the page is one of the store's.
+fn Browser.is_store_page(b: Browser, page: Option<PageId>) -> bool {
+    let .Some(at) = b.model.spot_of_page(page ?? return false) else { return false }
+    let url = b.model.at(at).url.clone()
+    url.starts_with("https://") && host_of(url) == STORE_HOST
+}
+
+/// The engine has listed the profile's extensions: one that was being added may be there.
+fn Browser.look_for_added(mut b: Browser, profile: ProfileId) {
+    let there = if b.ext.adding is .Some(a) && a.question.profile == profile && b.extension(profile, a.question.extension) is .Some(e) { e.on } else { false }
+    if there { b.ext.adding = .None }
+}
+
+fn Browser.asking_due(b: Browser) -> Option<u64> {
+    let ready: Option<u64> = if b.ext.pending is .Some(p) && b.clock < p.since + READ_MS { .Some(p.since + READ_MS) } else { .None }
+    let late: Option<u64> = if b.ext.adding is .Some(a) { a.due } else { .None }
+    if ready is .Some(x) && late is .Some(y) { .Some(std.num.min(x, y)) } else if ready.is_some() { ready } else { late }
+}
+
+fn Browser.give_up_adding(mut b: Browser) {
+    if std.mem.take(mut b.ext.adding) is .Some(a) {
+        if a.due is .Some(at) { if b.clock >= at { a.due = .None } }
+        b.ext.adding = .Some(a)
+    }
+}
+
+fn Browser.question_view(b: Browser, s: u64) -> Option<skin.QuestionView> {
+    let c: view Chrome = b.screens[s].chrome
+    if c.asking.is_none() { return .None }
+    let window = b.screens[s].id
+    let v = if b.ext.pending is .Some(p) && p.window == window {
+        let v = b.asked_view(p.question)
+        v.n = p.n
+        v.stage = .Asks { ready: b.clock >= p.since + READ_MS }
+        v.from_store = b.question_from_store(p)
+        v.icon = b.screens[s].face(question_face(p.face))
+        v
+    } else if b.ext.adding is .Some(a) && a.window == window {
+        let v = if a.due.is_some() { b.asked_view(a.question) } else {
+            skin.QuestionView { n: 0, request: "", name: a.question.name.clone(), after: " was not added", say: "It took too long. Try again on its store page.", no: "Close" }
+        }
+        v.n = a.n
+        v.stage = if a.due.is_some() { .Adding } else { .Failed }
+        v.from_store = a.from_store
+        v.icon = b.screens[s].face(question_face(a.face))
+        v
+    } else { return .None }
+    v.scroll = c.asking_scroll
+    .Some(v)
+}
+
+/// The words for a question.
+priv fn Browser.asked_view(b: Browser, q: ExtensionQuestion) -> skin.QuestionView {
+    let asked = in_plain_words(q.may)
+    let (wide, more) = (asked.wide.is_some(), q.kind == .More)
+    let v = skin.QuestionView { n: 0, request: q.request.clone(), name: q.name.clone(), wide: asked.wide.clone(), rows: asked.rows.clone() }
+    v.lead = if q.may.is_empty() { "It asks for nothing special." } else if v.rows.is_empty() { "" }
+        else if more { if wide { "It would also like to" } else { "It would like to" } }
+        else if wide { "It may also" } else { "It may" }
+    match q.kind {
+        .Add => {
+            v.before = "Add "
+            v.after = "?"
+            let home = if b.model.profile(q.profile) is .Some(p) { p.name.clone() } else { "" }
+            v.note = "For the profile $home. ${if wide { "You can limit it to chosen sites in settings." } else { "It does not run in private windows." }}"
+        }
+        .More => {
+            v.after = " wants more"
+            v.no = "Don't allow"
+            v.yes = "Allow"
+        }
+        .Again => {
+            v.after = " wants more"
+            v.say = "${if q.version.is_empty() { "The new version" } else { "Version ${clip(q.version, LONGEST_VERSION)}" }} is off until you decide. This is everything it may do."
+            v.no = "Keep it off"
+            v.yes = "Allow and turn on"
+            v.removes = true
+        }
+    }
+    v
+}
+
+priv const LONGEST_VERSION: u64 = 24
+
+/// The panel's picture is 36 points wide.
+fn question_face(n: u64) -> FaceAt { FaceAt { n, px: 72 } }
+
+/// The picture on the window's panel.
+fn Browser.asked_face(b: Browser, window: WindowId) -> Option<FaceAt> {
+    if b.ext.pending is .Some(p) && p.window == window { return .Some(question_face(p.face)) }
+    if b.ext.adding is .Some(a) && a.window == window { return .Some(question_face(a.face)) }
+    .None
+}
+
+fn Browser.scroll_question(mut b: Browser, s: u64, by: f32) {
+    let .Some(q) = b.question_view(s) else { return }
+    let most = skin.question_scroll_room(b.frame_of(s), b.screens[s].width, b.screens[s].height, SIDEBAR, q)
+    b.screens[s].chrome.asking_scroll = std.num.clamp(q.scroll + by, 0.0, most)
+}
+
+/// "Remove" on the question about a new version. It leads to where removing is asked about, and is a no to the new version.
+fn Browser.remove_asked(mut b: Browser, s: u64, request: str) {
+    let .Some(q) = b.extension_question(b.screens[s].id) else { return }
+    if q.request != request || b.question_is_new(b.screens[s].id) { return }
+    b.open_extension_settings(s, .Some(ExtensionPage { id: q.extension, removing: true }))
+}

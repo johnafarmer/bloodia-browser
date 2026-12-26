@@ -139,3 +139,21 @@ test "a session written before there were split pairs opens whole" {
     assert [t.title.clone() for t in l.tabs] == ["A", "B"]
     assert l.tabs[0].pinned && l.tabs[1].muted && l.groups[0].name == "Trip" && l.selected == .Some(l.tabs[1].id)
 }
+
+test "a history as large as its bounds allow is saved and comes back" {
+    provide { std.sys.MemFs } {
+        let r = restore("/r", 0)?
+        let m = app.Model.new()
+        let title = std.text.repeat("\u{1}", 512)
+        let tail = std.text.repeat("\"", 2000)
+        let earlier = [app.Earlier { at: 1700000000000 + i, count: 1 } for i in 0..app.MAX_EARLIER]
+        let pages = [app.Visited { address: "https://a.test/$i$tail", title: title.clone(), last: 1700000100000 + i, count: 900, earlier: earlier.clone() } for i in 0..app.MAX_VISITED]
+        m.restore_history(app.DEFAULT_PROFILE, move pages, 1800000000000)
+        let kept = m.profiles[0].history.pages.len()
+        // The latest stay.
+        assert kept > 1000 && kept < app.MAX_VISITED && m.profiles[0].history.pages[kept - 1].last == 1700000100000 + app.MAX_VISITED - 1
+        m.profiles[0].history.revision += 1
+        assert r.store.save_all(m)
+        assert restore("/r", 1800000000000)?.model.profiles[0].history.pages.len() == kept
+    }
+}

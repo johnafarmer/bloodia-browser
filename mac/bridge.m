@@ -162,8 +162,10 @@ static bool clearFirstLock(void) {
     state = 0;
     if (closing) step(closing, true);
     notices = nil;
+    forgetViews();
     forgetPages();
     forgetWindows();
+    forgetExtensions();
     forgetProfiles();
 }
 

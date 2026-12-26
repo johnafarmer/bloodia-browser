@@ -3,7 +3,7 @@ namespace app
 
 fn ExtensionOp.brief(op: ExtensionOp) -> str {
     match op {
-        .List { profile } => "list-extensions ${profile.n}"
+        .List { profile, .. } => "list-extensions ${profile.n}"
         .Change { profile, extension, change } => {
             let (name, args) = change.call(extension)
             "${name["ac_extensions_".len()..name.len()]} ${profile.n} ${args.replace("\"id\":\"$extension\",", "").replace("\"id\":\"$extension\"", "").replace("\"", "")}"
@@ -13,9 +13,12 @@ fn ExtensionOp.brief(op: ExtensionOp) -> str {
         .FindPanel { page, extension } => "find-panel ${page.n} $extension"
         .OpenView { view, address, kind, .. } => "open-view ${view.n} ${if kind == .Popup { "Popup" } else { "Panel" }} $address"
         .PlaceView { view, frame: f } => "place-view ${view.n} ${f.x} ${f.y} ${f.width} ${f.height}"
+        .FindEnginePanel { page } => "find-engine-panel ${page.n}"
+        .HideView { view } => "hide-view ${view.n}"
         .FocusView { view } => "focus-view ${view.n}"
         .CloseView { view } => "close-view ${view.n}"
-        .Report { window, report } => "report ${window.n} [${std.text.join(["${p.n}" for p in report.pages], " ")}] pinned ${report.pinned} active ${if report.active is .Some(p) { p.n } else { 0 }}${if report.focused { " focused" } else { "" }}${if report.filled { " filled" } else { "" }}${if report.done.is_empty() { "" } else { " done ${std.text.join(report.done, " ")}" }}"
+        .ReportClosing { window } => "closing ${window.n}"
+        .Report { window, report } => "report ${window.n} [${std.text.join(["${p.n}" for p in report.pages], " ")}] pinned ${report.pinned} active ${if report.active is .Some(p) { p.n } else { 0 }}${if report.focused { " focused" } else { "" }}${if report.state == .Normal { "" } else { " ${report.state.word()}" }}${if report.done.is_empty() { "" } else { " done ${std.text.join(report.done, " ")}" }}"
         .RefuseWindow { request, .. } => "refuse-window $request"
         .Answer { request, yes } => "${if yes { "yes" } else { "no" }} $request"
     }
@@ -27,10 +30,20 @@ const SEVENTH: ProfileId = ProfileId { n: 7 }
 
 fn plain_extension(id: str) -> Extension { Extension { id: id.clone(), name: "It", on: true, sites: .All, chosen: ["https://a.test/*"] } }
 
-/// The engine's answer to the question that is open.
+/// The engine has done all it was asked for, and this is how the extensions are now.
 fn Browser.has_extensions(mut b: Browser, profile: ProfileId, items: Vec<Extension>, waiting: u64 = 0) {
-    let _ = b.on(.Extension { news: .Waiting { profile, count: waiting } })
-    let _ = b.on(.Extension { news: .Listed { profile, items: items.clone() } })
+    let number = b.asks_again(profile)
+    let _ = b.on(.Extension { news: .Waiting { profile, number, count: waiting } })
+    let _ = b.on(.Extension { news: .Listed { profile, number, items: items.clone() } })
+}
+
+/// Every change is answered, and this is the request for a list after that.
+fn Browser.asks_again(mut b: Browser, profile: ProfileId) -> u64 {
+    let .Some(i) = b.shelf(profile) else { return 0 }
+    b.ext.shelves[i].choices.clear()
+    b.ext.shelves[i].due = .None
+    b.ext.shelves[i].asked += 1
+    b.ext.shelves[i].asked
 }
 
 /// Time passes until the browser wants to do something.
@@ -53,9 +66,8 @@ test "a profile's extensions are asked for with its first page, and again once f
     // Changed while the answer is on its way: it may be too old.
     let changed = "{\"topic\":\"extensions.changed\",\"payload\":{\"profile\":\"\",\"changes\":[]}}"
     for _ in 0..3 { assert brief(b.on(extension_news(changed) ?? .Tick)) == "" }
-    assert b.wake_at().is_none()
-    b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)])
-    assert b.lets_gather() == "list-extensions 0" && b.wake_at().is_none()
+    let _ = b.on(.Extension { news: .Listed { profile: DEFAULT_PROFILE, number: 1, items: [plain_extension(ONE)] } })
+    assert b.extensions(DEFAULT_PROFILE).is_empty() && b.lets_gather() == "list-extensions 0"
     b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE), plain_extension(TWO)])
     assert b.extensions(DEFAULT_PROFILE).len() == 2 && b.extensions(SEVENTH).is_empty()
     // A second page of the profile asks for nothing, and news of a profile nobody has opened is not heard.
@@ -70,7 +82,7 @@ test "a list that did not come leaves the last one, and does not end the asking"
     b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)])
     let _ = b.on(.Extension { news: .Changed { profile: DEFAULT_PROFILE } })
     assert b.lets_gather() == "list-extensions 0"
-    let _ = b.on(extensions_listed(DEFAULT_PROFILE, "{\"error\":\"no\"}"))
+    let _ = b.on(extensions_listed(DEFAULT_PROFILE, b.ext.shelves[0].asked, "{\"error\":\"no\"}"))
     assert b.extensions(DEFAULT_PROFILE).len() == 1
     let _ = b.on(.Extension { news: .Changed { profile: DEFAULT_PROFILE } })
     assert b.lets_gather() == "list-extensions 0"
@@ -122,9 +134,10 @@ test "one that is off wants more only when the engine counts it and the person d
     b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)], 1)
     assert !b.wants_more(DEFAULT_PROFILE, ONE)
 
-    let _ = b.changes(ONE, .Turn { on: false })
     // An answer from before the press still has it on.
-    b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)], 1)
+    let before = b.asks_again(DEFAULT_PROFILE)
+    let _ = b.changes(ONE, .Turn { on: false })
+    let _ = b.on(.Extension { news: .Listed { profile: DEFAULT_PROFILE, number: before, items: [plain_extension(ONE)] } })
     b.has_extensions(DEFAULT_PROFILE, [off.clone()], 1)
     assert !b.wants_more(DEFAULT_PROFILE, ONE)
     // It is remembered from one start to the next.
@@ -137,6 +150,18 @@ test "one that is off wants more only when the engine counts it and the person d
     assert next.lets_gather() == "nothing"
     next.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)])
     assert !next.settings.to_saved().contains("extension-off")
+}
+
+test "with another one off for a reason nobody knows, none is said to want more" {
+    let b = browsing(1)
+    let (one, two) = (Extension { on: false, ..plain_extension(ONE) }, Extension { on: false, ..plain_extension(TWO) })
+    b.has_extensions(DEFAULT_PROFILE, [one.clone(), two.clone()], 1)
+    assert !b.wants_more(DEFAULT_PROFILE, ONE) && !b.wants_more(DEFAULT_PROFILE, TWO)
+    b.has_extensions(DEFAULT_PROFILE, [one.clone(), two.clone()], 2)
+    assert b.wants_more(DEFAULT_PROFILE, ONE) && b.wants_more(DEFAULT_PROFILE, TWO)
+    // One that the owner of the computer has turned off is not counted, and neither is the one that comes with Bloodia.
+    b.has_extensions(DEFAULT_PROFILE, [one.clone(), Extension { may_change: false, ..two }, Extension { on: false, ..plain_extension(BUILT_IN_ID) }], 1)
+    assert b.wants_more(DEFAULT_PROFILE, ONE) && !b.wants_more(DEFAULT_PROFILE, TWO) && !b.wants_more(DEFAULT_PROFILE, BUILT_IN_ID)
 }
 
 test "a removed extension leaves nothing behind in the settings" {
@@ -160,4 +185,16 @@ test "a typed site becomes a pattern for that host alone" {
     let b = browsing(1)
     b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)])
     assert b.send(.UseExtension { profile: DEFAULT_PROFILE, act: .AddSite { id: ONE, typed: "b.test" } }) == "configure 0 {options:{grantSite:*://b.test/*}}"
+}
+
+test "a site the engine would not give is known until the next change" {
+    let b = browsing(1)
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(ONE)])
+    for (change, refused) in [(ExtensionChange.Site { site: "*://b.test/*", on: true }, Option.Some("*://b.test/*")), (.Site { site: "https://a.test/*", on: false }, .None), (.Turn { on: true }, .None)] {
+        let _ = b.on(.Extension { news: .NotChanged { profile: DEFAULT_PROFILE, extension: ONE, change: change.clone() } })
+        assert b.refused_site(DEFAULT_PROFILE, ONE) == refused
+        assert b.refused_site(SEVENTH, ONE).is_none() && b.refused_site(DEFAULT_PROFILE, TWO).is_none()
+        let _ = b.changes(ONE, .Site { site: "*://c.test/*", on: true })
+        assert b.refused_site(DEFAULT_PROFILE, ONE).is_none()
+    }
 }

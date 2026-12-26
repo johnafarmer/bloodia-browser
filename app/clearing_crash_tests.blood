@@ -1,0 +1,136 @@
+/// Clearing with answers that say no and runs that end at any moment, over a disk and an engine that remember what is really gone.
+namespace app
+
+struct World {
+    note: str = ""
+    pages: Vec<Visited>
+    bookmarks: SavedBookmarks
+    /// What the engine has let go of for good.
+    gone: Vec<ClearKind> = []
+    /// The engine took the downloads out, and has not written it down.
+    unwritten: bool = false
+    /// The engine takes its time, so that files are written before it answers.
+    slow: bool = false
+}
+
+fn world(slow: bool) -> World {
+    let b = at_noon()
+    let _ = b.model.profiles[0].bookmarks.save("https://mark.test/", "Mark", .Into { folder: BOOKMARKS_BAR }, 5)
+    World { pages: b.model.profiles[0].history.to_saved(), bookmarks: b.model.profiles[0].bookmarks.to_saved(), slow }
+}
+
+fn World.is_gone(w: World, kind: ClearKind) -> bool {
+    match kind {
+        .History => w.gone.contains(.History) && !w.pages.any { v => v.last >= NOON - 3600000 && v.last <= NOON + 1000 }
+        .Bookmarks => w.bookmarks.bar.is_empty()
+        _ => w.gone.contains(kind)
+    }
+}
+
+/// A run that finds what is on this disk.
+fn World.start(w: World) -> Browser {
+    let b = next_run(w.note, NOON + 1000, w.pages.clone())
+    b.model.restore_bookmarks(DEFAULT_PROFILE, w.bookmarks, NOON + 1000)
+    b
+}
+
+/// Does what `op` asks unless `no`, and gives the answer to it. `None` for one that has none here.
+fn World.answers(mut w: World, b: Browser, op: EngineOp, no: bool) -> Option<Event> {
+    let reply = "{\"ok\":${!no}}"
+    match op {
+        .KeepClearing { n, body } => {
+            if !no { w.note = body.clone() }
+            .Some(.ClearingKept { n, ok: !no })
+        }
+        .SaveWithoutTrace { profile, what } => {
+            if !no && what == .Bookmarks { w.bookmarks = b.model.profiles[0].bookmarks.to_saved() }
+            if !no && what == .History { w.pages = b.model.profiles[0].history.to_saved() }
+            .Some(.SavedWithoutTrace { profile, what, ok: !no })
+        }
+        .CallClear { profile, call } => {
+            match call {
+                .Kind { kind, .. } => if !no { if kind == .Downloads { w.unwritten = true } else { w.gone.push(kind) } }
+                .Settle => if !no && w.unwritten { w.gone.push(.Downloads) }
+                .Pages { .. } => {}
+            }
+            .Some(.ClearReplied { profile, call: call.clone(), reply })
+        }
+        _ => .None
+    }
+}
+
+/// Answers one after the other. The one numbered `refused` is a no, and the run ends before the one numbered `crash`. Returns how
+/// many there were.
+fn World.run(mut w: World, mut b: Browser, move ops: Vec<EngineOp>, refused: u64, crash: u64) -> u64 {
+    let waiting = move ops
+    let n: u64 = 0
+    while !waiting.is_empty() && n < crash {
+        let next = if w.slow { waiting.find_index({ op => !(op is .CallClear { .. }) }) ?? 0 } else { 0 }
+        let .Some(op) = waiting.try_remove(next) else { break }
+        let .Some(event) = w.answers(b, op, n == refused) else { continue }
+        n += 1
+        let more = b.on(event)
+        waiting.append_move(move more)
+        w.says_only_what_is_so(b)
+    }
+    w.unwritten = false
+    n
+}
+
+fn World.says_only_what_is_so(w: World, b: Browser) {
+    if b.clearing is .Some(c) { for p in c.parts { assert p.state != .Cleared || w.is_gone(p.kind) } }
+}
+
+priv const NEVER: u64 = 1000
+/// More than all kinds together have.
+priv const MOST_ANSWERS: u64 = 16
+
+test "whichever answer is a no and wherever the run ends, nothing is called cleared that is not gone" {
+    let picks: Vec<Vec<ClearKind>> = [[k] for k in CLEAR_KINDS]
+    picks.push(all_kinds())
+    for kinds in picks {
+        for slow in [false, true] { for refused in 0..=MOST_ANSWERS { for crash in 0..=MOST_ANSWERS {
+            let w = world(slow)
+            let b = w.start()
+            let _ = b.start("")
+            assert b.clear(b.model.windows[0].id, .Hour, kinds)
+            let asked = b.take_ops()
+            assert w.run(mut b, move asked, refused, crash) < MOST_ANSWERS
+            // The next start, where all say yes.
+            let next = w.start()
+            let finishing = next.start("")
+            let _ = w.run(mut next, move finishing, NEVER, NEVER)
+            assert w.note.is_empty() && !states(next).contains("going") && !states(next).contains("failed")
+        } } }
+    }
+}
+
+test "history whose file could not be written is cleared at the next start, and what came later stays" {
+    let w = world(true)
+    let b = w.start()
+    let _ = b.start("")
+    assert b.clear(b.model.windows[0].id, .Hour, [.History])
+    // The first note, the save that says no, and the note after it. The run ends before the engine answers.
+    let asked = b.take_ops()
+    assert w.run(mut b, move asked, 1, 3) == 3
+    assert states(b) == "history going" && !w.is_gone(.History)
+    w.pages.push(Visited { address: "https://later.test/", title: "", last: NOON + 2000, count: 1 })
+    let next = next_run(w.note, NOON + 3000, w.pages.clone())
+    let finishing = next.start("")
+    let _ = w.run(mut next, move finishing, NEVER, NEVER)
+    assert [(v.address.clone(), v.last) for v in w.pages] == [("https://often.test/", NOON - 7 * DAY_MS), ("https://later.test/", NOON + 2000)]
+    assert states(next) == "history cleared" && w.gone.contains(.History)
+}
+
+test "history that can not be written at the next start either has failed" {
+    let w = world(true)
+    let b = w.start()
+    let _ = b.start("")
+    assert b.clear(b.model.windows[0].id, .Hour, [.History])
+    let asked = b.take_ops()
+    let _ = w.run(mut b, move asked, 1, 3)
+    let next = w.start()
+    let finishing = next.start("")
+    let _ = w.run(mut next, move finishing, 0, NEVER)
+    assert states(next) == "history failed"
+}

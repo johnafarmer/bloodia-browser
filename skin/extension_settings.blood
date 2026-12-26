@@ -1,0 +1,200 @@
+/// The extensions of a profile on the settings page: a row for each, with its switch. Their names come from whoever made them.
+namespace skin
+
+/// `id` is the engine's name for it, and `of` the number of its profile. Every press goes by both.
+@derive(Eq)
+pub struct ExtensionEntry {
+    pub of: u64
+    pub id: str
+    pub name: str
+    pub note: str
+    /// The note asks for attention.
+    pub warns: bool = false
+    /// Gray for one that is off.
+    pub icon: ui.ImageId = ui.ImageId.none()
+    /// The sign it has without a picture.
+    pub plain: str = icons.PUZZLE
+    pub on: bool
+    pub end: RowEnd = .Switch
+}
+
+@derive(Copy, Eq, Show)
+pub enum RowEnd {
+    Switch
+    /// A button in place of the switch: turning it on brings a question.
+    Decide
+    /// The person can not change it.
+    None
+}
+
+/// What stands there while nothing is listed.
+@derive(Copy, Eq, Show)
+pub enum NoExtensions {
+    /// The engine has not said yet.
+    Waiting
+    None
+    Unreadable
+}
+
+/// How large the buttons with a word are here.
+const DECIDE_H: f32 = 28.0
+const STORE_H: f32 = 32.0
+priv const STORE_WORDS: str = "Open the Chrome Web Store"
+priv const STORE_SHORT: str = "Open the store"
+/// What the button for the store takes, a little more than it is wide.
+const STORE_W: f32 = 236.0
+/// A box narrower than this has that button on a line of its own, and so have rows theirs. Their notes take the lines they need there.
+const ONE_LINE_LEAST: f32 = 380.0
+/// What a button on a line of its own adds to a row.
+const BUTTON_LINE: f32 = 44.0
+/// What the arrow at a row's end takes, that leads to the extension's page.
+const ARROW_ROOM: f32 = 31.0
+priv const NOTHING_NOTE: str = "Extensions from the Chrome Web Store work here. You see what each one may do before you add it."
+/// The words of an empty box have this much room at least beside the button.
+priv const NOTHING_LEAST: f32 = 240.0
+
+/// Whether the way to the store stands over the box, and so takes a line of its own in a narrow one.
+fn GroupBody.store_above(g: GroupBody) -> bool { if g is .Extensions { of, blank, store, .. } { store && !(of.is_empty() && blank == .None) } else { false } }
+
+/// What that line adds between the title and the box, `w` wide.
+fn GroupBody.store_line(g: GroupBody, w: f32) -> f32 { if g.store_above() && w < ONE_LINE_LEAST { STORE_H + 12.0 } else { 0.0 } }
+
+/// The empty box: whether the button is beside its words, and how high it is.
+priv fn nothing_shape(w: f32) -> (bool, f32) {
+    let beside = w - STORE_W - 50.0 >= NOTHING_LEAST
+    let room = if beside { w - STORE_W - 50.0 } else { w - 34.0 }
+    let lines = line_count(NOTHING_NOTE, NOTE_SIZE, room)
+    (beside, 68.0 + lines * NOTE_LINE + if beside { 0.0 } else { STORE_H + 12.0 })
+}
+
+/// How many lines the note takes in a narrow row `w` wide.
+priv fn ExtensionEntry.note_lines(e: ExtensionEntry, w: f32) -> f32 {
+    let room = w - 56.0 - if e.end == .Switch { 68.0 } else { 16.0 }
+    std.num.min(line_count(e.note, NOTE_SIZE, std.num.max(room, 1.0)), 4.0)
+}
+
+/// The row in a box `w` wide, the line above it included.
+fn ExtensionEntry.height(e: ExtensionEntry, w: f32) -> f32 {
+    if w >= ONE_LINE_LEAST { return TALL_ROW }
+    TALL_ROW + (e.note_lines(w - 2.0) - 1.0) * NOTE_LINE + if e.end == .Decide { BUTTON_LINE } else { 0.0 }
+}
+
+fn extensions_height(of: Vec<ExtensionEntry>, blank: NoExtensions, w: f32) -> f32 {
+    if !of.is_empty() { entry_spot(ui.Rect.new(0.0, 0.0, w, 0.0), of, of.len() - 1).bottom() + 1.0 } else if blank == .None { nothing_shape(w).1 } else { TALL_ROW + 1.0 }
+}
+
+/// Row `i` on the page, in the box at `at`.
+fn entry_spot(at: ui.Rect, of: Vec<ExtensionEntry>, i: u64) -> ui.Rect {
+    let y = at.y + 1.0
+    if at.w >= ONE_LINE_LEAST { y += i.to_f32() * TALL_ROW } else { for k in 0..i { y += of[k].height(at.w) } }
+    ui.Rect.new(at.x + 1.0, y, at.w - 2.0, of[i].height(at.w) - 1.0)
+}
+
+/// Whether any of the page from `top` to `foot` shows, or nearly.
+fn near_sight(sight: (f32, f32), top: f32, foot: f32) -> bool { foot > sight.0 - AROUND && top < sight.1 + AROUND }
+
+/// The extensions whose rows show in a window `h` high, or nearly: the ones that need their icons.
+pub fn SettingsShape.extensions_in_sight(at: SettingsShape, s: SettingsView, h: f32) -> Vec<str> {
+    let seen: Vec<str> = []
+    for n in 0..s.groups.len() {
+        let .Extensions { of, .. } = s.groups[n].body else { continue }
+        for i in 0..of.len() {
+            let row = entry_spot(at.groups[n].at, of, i)
+            if near_sight((s.scroll, s.scroll + h), row.y, row.bottom()) { seen.push(of[i].id.clone()) }
+        }
+    }
+    seen
+}
+
+/// The way to the store, over the box at `at`.
+fn store_over(mut v: ui.View<Act>, of: u64, at: ui.Rect, look: Look) {
+    let first = at.w < ONE_LINE_LEAST
+    store_button(mut v, of, if first { at.x } else { at.right() - STORE_W }, at.y - STORE_H - 12.0, 0.0, 0.0, first, look)
+}
+
+/// `at` is the box. `key` tells the page's boxes apart. The profile is in the box's name: a press that began in one profile's
+/// box never ends in another's.
+fn extension_entries(mut v: ui.View<Act>, key: str, profile: u64, of: Vec<ExtensionEntry>, blank: NoExtensions, at: ui.Rect, win: WindowView, look: Look) {
+    let sight = win.sight(look.h)
+    boxed(mut v, "extensions-$key-$profile", at, look) { mut v =>
+        if of.is_empty() { no_extensions(mut v, blank, profile, at, look) }
+        for i in 0..of.len() {
+            let row = entry_spot(at, of, i)
+            if !near_sight(sight, row.y, row.bottom()) { continue }
+            let spot = row.offset(-at.x, -at.y)
+            if i > 0 { fill(mut v, "line-$i", ui.Rect.new(spot.x, spot.y - 1.0, spot.w, 1.0), look.p.line) }
+            place(mut v, "extension-${of[i].id}", spot, ui.StyleId.none()) { mut v => extension_entry(mut v, of[i], row, win, look) }
+        }
+    }
+}
+
+/// `seen` is the row on the page.
+priv fn extension_entry(mut v: ui.View<Act>, e: ExtensionEntry, seen: ui.Rect, win: WindowView, look: Look) {
+    let p = look.p
+    let w = seen.w
+    let low = w + 2.0 < ONE_LINE_LEAST
+    // The control is a target of its own in the row, which opens the extension's page.
+    let over = v.hover_within(v.scope_id().child("open").child("in"))
+    let under = if over { p.pressed } else { p.raised }
+    place(mut v, "open", ui.Rect.new(0.0, 0.0, w, seen.h), v.style(ui.Style { bg: .Some(under) })) { mut v =>
+        press(mut v, "${one_line(e.name)}: ${e.note}", w, seen.h, look, false, .ShowExtension { of: e.of, id: e.id.clone() })
+        in_sight_anew(mut v, seen)
+        if !look.by_pointer { ring(mut v, w, seen.h) }
+    }
+    let end = if low { w } else { w - ARROW_ROOM }
+    if !low { icon(mut v, "go", icons.FORWARD, ui.Rect.new(w - 31.0, (seen.h - 15.0) / 2.0, 15.0, 15.0), if over { p.bright } else { p.second }) }
+    let left = match e.end {
+        .Switch => {
+            switch_button(mut v, e.name, e.on, end - 56.0, seen, .TurnExtension { of: e.of, id: e.id.clone(), on: !e.on }, look)
+            end - 68.0
+        }
+        .Decide if low => {
+            let wide = v.measure_text("Decide", ui.Font.sized(14.5, FACE)).ceil() + 30.0
+            let _ = box_button(mut v, "decide", "Decide", 56.0 + wide, seen.h - DECIDE_H - 15.0, seen, .TurnExtension { of: e.of, id: e.id.clone(), on: true }, look, "", "Decide about ${one_line(e.name)}", DECIDE_H)
+            w - 16.0
+        }
+        .Decide => box_button(mut v, "decide", "Decide", end - 16.0, (TALL_ROW - 1.0 - DECIDE_H) / 2.0, seen, .TurnExtension { of: e.of, id: e.id.clone(), on: true }, look, "", "Decide about ${one_line(e.name)}", DECIDE_H) - 12.0
+        .None => end - 16.0
+    }
+    entry_icon(mut v, e.icon, e.plain, e.on, ui.Rect.new(16.0, 20.5, 24.0, 24.0), look)
+    let ink = Ink { size: 16.0, color: if e.on { p.bright } else { p.second }, under, under_end: under }
+    let quiet = if e.warns { p.amber_text } else { p.second }
+    if !low { return two_lines(mut v, e.name, e.note, left - 56.0, ink, win, look, 56.0, .Some(quiet)) }
+    let (name, note) = (ui.Rect.new(56.0, 12.0, left - 56.0, 22.0), ui.Rect.new(56.0, 36.0, left - 56.0, NOTE_LINE * e.note_lines(w) + 2.0))
+    words(mut v, "name", e.name, name, ink)
+    mark_line(mut v, "name", e.name, name, 16.0, win.typed(), look)
+    paragraph(mut v, "note", e.note, note, 14.0, quiet)
+    mark_lines(mut v, "note", e.note, note, 14.0, win.typed(), look)
+}
+
+/// An extension's own picture, or for one that has none the sign `plain` on a ground of its own.
+fn entry_icon(mut v: ui.View<Act>, image: ui.ImageId, plain: str, on: bool, at: ui.Rect, look: Look) {
+    if !image.is_none() { return extension_icon(mut v, image, at, on, look) }
+    place(mut v, "icon", at, v.style(ui.Style { radius: 2.0, bg: .Some(look.p.pressed) })) { mut v =>
+        let size = (at.w * 0.56).round()
+        icon(mut v, "sign", plain, ui.Rect.new((at.w - size) / 2.0, (at.h - size) / 2.0, size, size), if on { look.p.icon } else { look.p.off })
+    }
+}
+
+priv fn no_extensions(mut v: ui.View<Act>, blank: NoExtensions, profile: u64, at: ui.Rect, look: Look) {
+    match blank {
+        .Waiting => {}
+        .Unreadable => two_texts_at(mut v, "Could not read the extensions", "Open this section again to try once more.", 16.0, at.w - 32.0, TALL_ROW, look)
+        .None => {
+            let (beside, h) = nothing_shape(at.w)
+            let room = if beside { at.w - STORE_W - 50.0 } else { at.w - 34.0 }
+            words(mut v, "name", "Nothing added yet", ui.Rect.new(17.0, 21.0, at.w - 34.0, 22.0), Ink { size: 16.0, color: look.p.bright, under: look.p.raised, under_end: look.p.raised })
+            paragraph(mut v, "note", NOTHING_NOTE, ui.Rect.new(17.0, 44.0, room, h - 60.0), 14.0, look.p.second)
+            if beside { store_button(mut v, profile, at.w - 17.0 - STORE_W, (h - STORE_H) / 2.0, at.x, at.y, false, look) } else { store_button(mut v, profile, 17.0, h - STORE_H - 16.0, at.x, at.y, true, look) }
+        }
+    }
+}
+
+/// `x` is where its room starts, `STORE_W` wide. It stands at the end of that, or with `first` at its start. What it is drawn in
+/// is at `left` and `top` on the page.
+priv fn store_button(mut v: ui.View<Act>, of: u64, x: f32, y: f32, left: f32, top: f32, first: bool, look: Look) {
+    let said = if first { STORE_SHORT } else { STORE_WORDS }
+    let wide = v.measure_text(said, ui.Font.sized(14.5, FACE)).ceil() + 53.0
+    let right = if first { x + wide } else { x + STORE_W }
+    let _ = box_button(mut v, "store-$of", said, right, y, ui.Rect.new(left + right - wide, top + y, wide, STORE_H), .FindExtensionsFor { of }, look, icons.STORE, STORE_WORDS)
+}

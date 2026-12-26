@@ -23,6 +23,7 @@ if [ -z "$clang" ] || [ "$("$clang" -dumpversion | cut -d. -f1)" -lt 19 ]; then
 fi
 blood="$(tools/get-blood)"
 engine="$(tools/get-engine)"
+ublock="$(tools/get-ublock)"
 export BLOOD_CC="$PWD/tools/clang"
 
 # The engine loads libardia_app.so from its own folder, which it finds through its real path. So Bloodia gets a folder of
@@ -35,6 +36,10 @@ for file in "$engine"/*; do
   name="$(basename "$file")"
   [ -e "$app/$name" ] || cp -al "$file" "$app/$name"
 done
+# The engine brings a changed uBlock Origin of Ardia's. Bloodia has the original. The engine loads one only from here.
+rm -rf "$app/Resources/Extensions"
+mkdir -p "$app/Resources"
+cp -R "$ublock" "$app/Resources/Extensions"
 # The library reads its font, pictures and icon from beside itself.
 cp -R look/fonts look/assets "$app/look/"
 cp icons/linux/hicolor/128x128/apps/bloodia.png "$app/icon.png"

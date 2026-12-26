@@ -1,0 +1,84 @@
+namespace app
+
+fn plain() -> Zone { Zone.read(0, 1, { _ => 0 }) }
+
+fn history_of(visits: Vec<(str, u64)>) -> History {
+    let h = History.new()
+    for (address, at) in visits { h.visit(address, at) }
+    h
+}
+
+/// `2026-03-29: b a | 2026-03-28: a`
+fn days_of(h: History, text: str, zone: Zone) -> str {
+    let all = h.by_day(text, zone)
+    assert all.revision == h.revision
+    std.text.join(["${std.time.format_date(d.date)}: ${std.text.join([h.pages[r.page].address.replace("https://", "") for r in all.rows.slice(d.from, d.to)], " ")}" for d in all.days], " | ")
+}
+
+fn moment(text: str) -> u64 { ((std.time.parse_rfc3339(text) catch { std.Malformed { .. } => std.time.Timestamp { ns: 0 } }).ns / 1000000).to_u64() }
+
+test "a page is listed once under each day it was visited, the latest first" {
+    let h = history_of([("https://a", moment("2026-05-01T10:00:00Z")), ("https://a", moment("2026-05-01T11:00:00Z")), ("https://b", moment("2026-05-01T12:00:00Z")), ("https://a", moment("2026-05-03T09:00:00Z"))])
+    assert days_of(h, "", plain()) == "2026-05-03: a | 2026-05-01: b a"
+    assert h.by_day("", plain()).rows[2].at == moment("2026-05-01T11:00:00Z")
+    assert days_of(History.new(), "", plain()) == ""
+}
+
+test "days are the person's own" {
+    let h = history_of([("https://a", moment("2026-05-01T21:59:00Z")), ("https://b", moment("2026-05-01T22:01:00Z"))])
+    assert days_of(h, "", plain()) == "2026-05-01: b a"
+    assert days_of(h, "", Zone.read(0, 1, { _ => 7200 })) == "2026-05-02: b | 2026-05-01: a"
+    assert days_of(h, "", Zone.read(0, 1, { _ => -79200 })) == "2026-05-01: b | 2026-04-30: a"
+}
+
+test "days have their own midnight on both sides of a change of the clocks" {
+    let (on, off) = (moment("2026-03-29T01:00:00Z"), moment("2026-10-25T01:00:00Z"))
+    let zone = Zone.read(moment("2025-12-01T07:13:21Z"), moment("2026-12-01T00:00:00Z"), { t => if t >= on && t < off { 7200 } else { 3600 } })
+    assert zone.steps.len() == 3 && zone.steps[1] == (on, 7200) && zone.steps[2] == (off, 3600)
+    // The day the clocks go ahead has 23 hours, the one they go back has 25.
+    for (midnight, next) in [("2026-03-28T23:00:00Z", "2026-03-29T22:00:00Z"), ("2026-10-24T22:00:00Z", "2026-10-25T23:00:00Z")] {
+        assert zone.day(moment(midnight)) == zone.day(moment(midnight) - 1) + 1
+        assert zone.day(moment(next) - 1) == zone.day(moment(midnight)) && zone.day(moment(next)) == zone.day(moment(midnight)) + 1
+    }
+    let hour = zone.local(moment("2026-10-25T00:30:00Z")).time.hour
+    assert hour == 2 && zone.local(moment("2026-10-25T01:30:00Z")).time.hour == 2
+}
+
+test "clocks that go back over midnight do not list a day twice" {
+    let change = moment("2026-11-01T04:01:00Z")
+    let zone = Zone.read(change - DAY_MS, change + DAY_MS, { t => if t < change { -14400 } else { -18000 } })
+    let h = history_of([("https://a", change - 120000), ("https://b", change - 30000), ("https://c", change + 60000), ("https://d", change + 4000000)])
+    assert days_of(h, "", zone) == "2026-11-01: d b | 2026-10-31: c a"
+}
+
+test "a search needs every word, in the address or the title" {
+    let h = history_of([("https://news.test/rain", 1), ("https://shop.test/coat", 2)])
+    h.name("https://shop.test/coat", "Rain coat", 3)
+    assert days_of(h, "RAIN", plain()) == "1970-01-01: shop.test/coat news.test/rain"
+    assert days_of(h, " rain  shop ", plain()) == "1970-01-01: shop.test/coat"
+    assert days_of(h, "rain sun", plain()) == ""
+}
+
+test "a full history lists every page" {
+    let h = History.new()
+    for i in 0..MAX_VISITED { h.visit("https://a.test/$i", i * 600000) }
+    let all = h.by_day("", plain())
+    assert all.rows.len() == MAX_VISITED && all.days.len() == 70 && all.days[69].to == MAX_VISITED
+    assert h.by_day("a.test/99", plain()).rows.len() == 111
+}
+
+test "the history page asks for the zone, and lists only the profile its window shows" {
+    let b = Browser.new(Model.new())
+    let _ = b.start("")
+    assert b.model.make_profile("Work", 7)
+    b.set_clock(5000)
+    let window = b.model.windows[0].id
+    b.model.profiles[0].history.visit("https://home.test/", 2000)
+    b.model.profiles[0].history.visit("https://home.test/", 3000)
+    b.model.profiles[1].history.visit("https://work.test/", 4000)
+    b.ask_zone(window)
+    assert b.take_ops() == [EngineOp.AskZone { from: 2000, to: 5000 }]
+    assert b.history_days(window, "").is_none()
+    let _ = b.on(.ZoneTold { zone: plain() })
+    assert b.history_days(window, "") is .Some(d) && d.rows.len() == 1 && d.rows[0].at == 3000
+}

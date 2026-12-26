@@ -25,13 +25,13 @@ priv const MOST_EXTENSIONS: u64 = 500
 priv const MOST_TEXTS: u64 = 1000
 
 /// The answer to `ac_extensions_list`.
-pub fn extensions_listed(profile: ProfileId, json: str) -> Event {
+pub fn extensions_listed(profile: ProfileId, number: u64, json: str) -> Event {
     let items: Vec<Extension> = []
     try {
         let rows = std.json.Cursor.new(json).field("extensions")?
         while rows.next_elem()? is .Some(row) { if items.len() < MOST_EXTENSIONS { if extension_in(row)? is .Some(e) { items.push(move e) } } }
-    } catch { std.json.Bad { .. } => return .Extension { news: .NotListed { profile } } }
-    .Extension { news: .Listed { profile, items } }
+    } catch { std.json.Bad { .. } => return .Extension { news: .NotListed { profile, number } } }
+    .Extension { news: .Listed { profile, number, items } }
 }
 
 /// The answer to `ac_extensions_list` with `"summary"`. What does not read as expected says nothing.
@@ -51,11 +51,11 @@ pub fn extension_parts(profile: ProfileId, json: str) -> Event {
 }
 
 /// The answer to `ac_extensions_load_health`.
-pub fn extensions_waiting(profile: ProfileId, json: str) -> Event {
+pub fn extensions_waiting(profile: ProfileId, number: u64, json: str) -> Event {
     let count = try {
         if std.json.Cursor.new(json).opt_field("disabled")? is .Some(why) { why.u64_or("permissions", 0)? } else { 0 }
     } catch { std.json.Bad { .. } => 0 }
-    .Extension { news: .Waiting { profile, count } }
+    .Extension { news: .Waiting { profile, number, count } }
 }
 
 /// The engine's question, from the `prompt` in its event. `folder` is the engine's name for the profile, or its folder. `page`
@@ -77,20 +77,21 @@ pub fn extension_window_asked(topic: str, json: str) -> Option<Event> {
         let at = std.json.Cursor.new(json)
         let request = at.str_or("request", "")?
         if request.is_empty() { return .None }
-        let open: Option<(ProfileId, Vec<str>)> = if topic == "extensionCreateWindow" { window_in(at) catch { std.json.Bad { .. } => .None } } else { .None }
+        let open: Option<WantedWindow> = if topic == "extensionCreateWindow" { window_in(at) catch { std.json.Bad { .. } => .None } } else { .None }
         .Some(.Extension { news: .WindowWanted(WindowRequest { request, open }) })
     } catch { std.json.Bad { .. } => .None }
 }
 
 /// `None` for a private window, and for one that takes tabs from another.
-priv fn window_in(at: std.json.Cursor) -> Option<(ProfileId, Vec<str>)> fails { std.json.Bad } {
+priv fn window_in(at: std.json.Cursor) -> Option<WantedWindow> fails { std.json.Bad } {
     let .Some(profile) = ProfileId.from_folder(at.opt_str("profile")? ?? "?") else { return .None }
     let tabs = at.field("tabs")?
     if at.bool_or("incognito", false)? || tabs.next_elem()?.is_some() { return .None }
     let addresses: Vec<str> = []
     let list = at.field("urls")?
     while list.next_elem()? is .Some(x) { addresses.push(x.as_str()?) }
-    .Some((profile, addresses))
+    let state: WindowState = match at.opt_str("state")? ?? "" { "maximized" => .Maximized, "minimized" => .Minimized, "fullscreen" => .Filled, _ => .Normal }
+    .Some(WantedWindow { profile, addresses, behind: !at.bool_or("focused", true)?, state })
 }
 
 /// More sentences than a person would read. The engine has a few dozen.
@@ -137,8 +138,9 @@ priv const LONGEST_BADGE: u64 = 16
 
 /// The answer to `executeExtensionAction`.
 pub fn extension_pressed(page: PageId, extension: str, json: str) -> Event {
-    let opens: Option<ViewKind> = match json.trim() { "\"popup\"" => .Some(.Popup), "\"sidePanel\"" => .Some(.Panel), _ => .None }
-    .Extension { news: .Pressed { page, extension: extension.clone(), opens } }
+    let word = json.trim()
+    let opens: Option<ViewKind> = match word { "\"popup\"" => .Some(.Popup), "\"sidePanel\"" => .Some(.Panel), _ => .None }
+    .Extension { news: .Pressed { page, extension: extension.clone(), opens, failed: opens.is_none() && word != "\"none\"" } }
 }
 
 priv fn extension_in(at: std.json.Cursor) -> Option<Extension> fails { std.json.Bad } {

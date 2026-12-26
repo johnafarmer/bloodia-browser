@@ -1,0 +1,171 @@
+/// Extensions that come with Bloodia: loading one in a profile, and the page of its own that says when it works.
+///
+/// Each step is a request, and the next one follows from its answer. An answer to an `Extend` that a newer one replaced is
+/// dropped.
+namespace linux
+
+/// One that is on, or coming on, in a profile.
+struct Extended {
+    profile: app.ProfileId
+    extension: app.BuiltIn
+    /// Which `Extend` this is about.
+    turn: u64
+    /// The engine's name for it.
+    id: str = ""
+    /// The unseen window its page is in, or 0.
+    window: u64 = 0
+    /// How often its page was asked.
+    tries: u64 = 0
+    /// Counts the pages opened for it.
+    pages: u64 = 0
+    next: Next = .None
+}
+
+/// What to do when the time comes.
+@derive(Copy, Eq)
+enum Next { None, Ask, Open }
+
+@derive(Copy, Eq)
+enum Step { Loaded, Emptied, Window, Page, Ready }
+
+priv const AGAIN_US: u64 = 10000
+/// More than enough for as long as pages wait. After that only this page is given up, not the extension.
+priv const MOST_TRIES: u64 = 2000
+
+/// Whether the engine will find it. It takes only what lies there.
+fn has_built_in(extension: app.BuiltIn) -> bool needs { std.sys.Fs, Desktop } {
+    std.sys.Fs.exists(std.path.join(extension_folder(extension.folder), "manifest.json")) catch { std.sys.IoError { .. } => false }
+}
+
+priv fn extension_folder(name: str) -> str needs { Desktop } { std.path.join(beside("Resources/Extensions"), name) }
+
+fn extend(handle: u64, profile: app.ProfileId, extension: app.BuiltIn, on: bool) needs { Live } {
+    open_profile(handle, profile)
+    let (turn, window) = std.hot.with_box_mut<App, (u64, u64)>(handle) { mut a =>
+        a.turns += 1
+        let window: u64 = 0
+        if a.extended_at(profile) is .Some(i) {
+            window = a.extended[i].window
+            let _ = a.extended.try_remove(i)
+        }
+        a.extended.push(Extended { profile, extension: extension.clone(), turn: a.turns })
+        (a.turns, window)
+    }
+    let folder = extension_folder(if on { extension.folder.clone() } else { "${extension.folder}-off" })
+    let args = "{\"op\":\"loadComponentExtension\",\"profile\":${quoted(profile.engine_name())},\"path\":${quoted(folder)}}"
+    request(handle, "profile.op", args, 0, .Extension { turn, step: if on { .Loaded } else { .Emptied } })
+    // Its page goes last. Until then it holds on to the profile.
+    if window != 0 { request(handle, "window.op", "{\"op\":\"close\"}", window, .Nothing) }
+}
+
+fn extension_answered(handle: u64, turn: u64, step: Step, text: str) needs { Live } {
+    let found = std.hot.with_box<App, Option<Extended>>(handle) { a => a.extended.find { e => e.turn == turn } }
+    let .Some(e) = found else { return }
+    match step {
+        .Loaded => {
+            let id = field_of(text, "id") ?? ""
+            if refused(text) || id.is_empty() { return give_up(handle, turn) }
+            with_extended(handle, turn) { mut e => e.id = id.clone() }
+            request(handle, "window.hidden", "{}", 0, .Extension { turn, step: .Window })
+        }
+        .Emptied => {
+            let _ = refused(text)
+            std.hot.with_box_mut<App, ()>(handle) { mut a => a.extended.retain { e => e.turn != turn } }
+        }
+        .Window => {
+            let window = std.num.parse_u64(field_of(text, "window") ?? "") ?? 0
+            if refused(text) || window == 0 { return done(handle, e.profile) }
+            with_extended(handle, turn) { mut e => e.window = window }
+            open_own_page(handle, turn)
+        }
+        .Page => {
+            if refused(text) { return later(handle, turn, .Open) }
+            ask_own_page(handle, e)
+        }
+        .Ready => match field_of(text, "result") {
+            .Some("\"ready\"") => done(handle, e.profile)
+            .Some("\"again\"") => later(handle, turn, .Open)
+            // The engine may have closed the page when the extension restarted.
+            _ => later(handle, turn, if text.starts_with("{\"error\"") { .Open } else { .Ask })
+        }
+    }
+}
+
+/// The time for another try has come.
+fn try_again(handle: u64) needs { Live } {
+    let due = std.hot.with_box_mut<App, Vec<(Extended, Next)>>(handle) { mut a =>
+        let due: Vec<(Extended, Next)> = []
+        for e in mut a.extended {
+            if e.next == .None { continue }
+            due.push((e.clone(), e.next))
+            e.next = .None
+        }
+        due
+    }
+    for (e, next) in due { if next == .Ask { ask_own_page(handle, e) } else { open_own_page(handle, e.turn) } }
+}
+
+priv fn own_key(e: Extended) -> str { "extension-${e.turn}-${e.pages}" }
+
+priv fn ask_own_page(handle: u64, e: Extended) needs { Live } {
+    let args = "{\"key\":${quoted(own_key(e))},\"method\":\"evaluate\",\"code\":${quoted(e.extension.ready)}}"
+    request(handle, "tab.call", args, e.window, .Extension { turn: e.turn, step: .Ready })
+}
+
+/// Opens the page, in place of the one before.
+priv fn open_own_page(handle: u64, turn: u64) needs { Live } {
+    let before = ""
+    let found = std.hot.with_box_mut<App, Option<Extended>>(handle) { mut a =>
+        for e in mut a.extended {
+            if e.turn != turn { continue }
+            if e.pages > 0 { before = own_key(e) }
+            e.pages += 1
+            return .Some(e.clone())
+        }
+        .None
+    }
+    let .Some(e) = found else { return }
+    let url = "chrome-extension://${e.id}/${e.extension.page}"
+    let args = "{\"key\":${quoted(own_key(e))},\"url\":${quoted(url)},\"profile\":${quoted(e.profile.engine_name())}}"
+    request(handle, "tab.create", args, e.window, .Extension { turn, step: .Page })
+    if !before.is_empty() { request(handle, "tab.close", "{\"key\":${quoted(before)}}", e.window, .Nothing) }
+}
+
+priv fn later(handle: u64, turn: u64, next: Next) needs { Live } {
+    let given_up = std.hot.with_box_mut<App, Option<app.ProfileId>>(handle) { mut a =>
+        for e in mut a.extended {
+            if e.turn != turn { continue }
+            e.tries += 1
+            if e.tries > MOST_TRIES { return .Some(e.profile) }
+            e.next = next
+        }
+        .None
+    }
+    if given_up is .Some(profile) { return done(handle, profile) }
+    let _ = table_of(handle).post_task(AGAIN_US, Callbacks.extension(), handle)
+}
+
+/// It could not be loaded. Bloodia goes on without it.
+priv fn give_up(handle: u64, turn: u64) needs { Live } {
+    let gone = std.hot.with_box_mut<App, Option<Extended>>(handle) { mut a =>
+        let .Some(i) = a.extended.find_index { e => e.turn == turn } else { return .None }
+        a.extended.try_remove(i)
+    }
+    if gone is .Some(e) {
+        std.sys.Stdio.eprintln("bloodia: could not load ${e.extension.folder}, so pages open without it")
+        done(handle, e.profile)
+    }
+}
+
+priv fn done(handle: u64, profile: app.ProfileId) needs { Live } { handle_events(handle, [app.Event.Extended { profile }]) }
+
+fn App.extended_at(a: App, profile: app.ProfileId) -> Option<u64> { a.extended.find_index { e => e.profile == profile } }
+
+priv fn with_extended(handle: u64, turn: u64, change: |mut Extended| -> ()) {
+    let a = std.hot.box_take<App>(handle)
+    for e in mut a.extended { if e.turn == turn { change(mut e) } }
+    std.hot.box_put<App>(handle, move a)
+}
+
+/// A text in the engine's answer.
+priv fn field_of(text: str, name: str) -> Option<str> { try { std.json.Cursor.new(text).opt_str(name)? } catch { std.json.Bad { .. } => .None } }

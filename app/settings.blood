@@ -47,10 +47,11 @@ fn Browser.settings_view(b: Browser, s: u64) -> skin.SettingsView {
     let groups: Vec<skin.SettingGroup> = []
     let search = b.setting_search_view(s)
     if c.search.finds() { search.results = .Some(b.found_view(s, profile, mut groups)) }
+    else if c.section == .Extensions && b.ext.shown { groups = if c.extension_page.is_some() { b.extension_page_groups(s) } else { b.extension_groups(s) } }
     else { for what in b.settings.list { if what.about.section == c.section && b.settings.shows(what, profile) { b.add_setting(mut groups, what, profile, what.about.title.is_empty()) } } }
     if c.section == .Privacy && !c.search.finds() { groups.push(b.site_list_view(s, profile)) }
     if c.section == .Passwords && !c.search.finds() { groups.append_move(b.login_groups(s)) }
-    skin.SettingsView { section: c.section, sections, scroll: c.settings_scroll, list_scroll: c.search.list_scroll, groups, search }
+    skin.SettingsView { section: c.section, sections, scroll: c.settings_scroll, list_scroll: c.search.list_scroll, groups, search, head: b.extension_head(s) }
 }
 
 /// Adds the setting as it stands for a person in `profile`: a choice under a title of its own, anything else in the last
@@ -92,6 +93,10 @@ fn Browser.add_setting(b: Browser, mut groups: Vec<skin.SettingGroup>, what: Set
 
 /// Shows the section from its top.
 fn Browser.show_section(mut b: Browser, s: u64, section: skin.Section) {
+    b.screens[s].chrome.extension_page = .None
+    b.screens[s].chrome.extension_settings.of = .None
+    b.screens[s].chrome.extension_settings.edit = ReachEdit {}
+    b.screens[s].chrome.extension_settings.name = ""
     b.screens[s].chrome.section = section
     b.screens[s].chrome.settings_scroll = 0.0
 }

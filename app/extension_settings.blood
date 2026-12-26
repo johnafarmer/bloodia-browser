@@ -1,0 +1,190 @@
+/// The Extensions section of the settings page: which profile it is for, uBlock Origin, and what the person has added there.
+///
+/// It shows what the engine said last, and over it what the person chose since. All of it goes by the engine's names for the
+/// extensions, and belongs to one profile.
+namespace app
+
+struct ExtensionSettings {
+    /// The profile the person picked on the page. Without one it is the window's.
+    of: Option<ProfileId> = .None
+    /// The profile whose extensions are in sight.
+    seen: Option<ProfileId> = .None
+    /// The tab of the settings page it was picked in. Another one, like that of another profile, starts anew.
+    tab: Option<TabId> = .None
+    /// For the page of one: the sites, and its name for when it is gone.
+    edit: ReachEdit = ReachEdit {}
+    name: str = ""
+}
+
+/// The choice of the profile, as the page names it. Nothing of it is saved.
+priv const EXTENSIONS_OF: str = "extensions-of"
+
+/// The profile the page is for. What a search finds is the window's own, like every other setting it finds.
+fn Browser.extensions_profile(b: Browser, s: u64) -> ProfileId {
+    let c: view Chrome = b.screens[s].chrome
+    if !c.search.finds() && c.extension_settings.of is .Some(p) { if b.model.profile(p).is_some() { return p } }
+    b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE
+}
+
+/// Whether window `s` shows extensions on its settings page, or may find some, and of which profile.
+fn Browser.lists_extensions(b: Browser, s: u64) -> Option<ProfileId> {
+    let c: view Chrome = b.screens[s].chrome
+    if !b.ext.shown || (c.section != .Extensions && !c.search.finds()) || b.on_settings(s).is_none() { return .None }
+    .Some(b.extensions_profile(s))
+}
+
+/// Asks the engine for a profile's extensions when they come into sight. After that it reports by itself.
+fn Browser.watch_extensions(mut b: Browser, s: u64) {
+    b.keep_to_tab(s)
+    let now = b.lists_extensions(s)
+    if now == b.screens[s].chrome.extension_settings.seen { return }
+    b.screens[s].chrome.extension_settings.seen = now
+    if now is .Some(profile) { b.need_extensions(profile) }
+}
+
+/// What was picked stays while the person looks at another tab. A question about removing does not wait for them.
+priv fn Browser.keep_to_tab(mut b: Browser, s: u64) {
+    let .Some(tab) = b.settings_tab(s) else { b.ask_removal(s, false); return }
+    if b.screens[s].chrome.extension_settings.tab == .Some(tab) { return }
+    let first = b.screens[s].chrome.extension_settings.tab.is_none()
+    b.screens[s].chrome.extension_settings.tab = .Some(tab)
+    if first { return }
+    b.screens[s].chrome.extension_page = .None
+    b.screens[s].chrome.extension_settings.of = .None
+}
+
+/// What the page shows: the choice of the profile when there are several, uBlock Origin, and the others by name.
+fn Browser.extension_groups(b: Browser, s: u64) -> Vec<skin.SettingGroup> {
+    let profile = b.extensions_profile(s)
+    let groups: Vec<skin.SettingGroup> = []
+    if b.model.profiles.len() > 1 && b.model.profile(profile) is .Some(p) {
+        let row = skin.OptionRow { id: EXTENSIONS_OF, name: "Show the extensions of", note: "Each profile has its own", control: .Choices { now: p.name.clone() } }
+        groups.push(skin.SettingGroup { title: "Profile", body: .Options { of: [move row] } })
+    }
+    groups.push(skin.SettingGroup { title: "Built in", body: .Extensions { key: "built-in", profile: profile.n, of: [b.built_in_row(s, profile)], blank: .None, store: false } })
+    groups.push(skin.SettingGroup { title: "Added by you", body: .Extensions { key: "added", profile: profile.n, of: b.added_rows(s, profile), blank: b.no_extensions(profile), store: true } })
+    groups
+}
+
+/// uBlock Origin has a setting of its own, which holds whatever the engine lists. This row is that switch.
+fn Browser.built_in_row(b: Browser, s: u64, profile: ProfileId) -> skin.ExtensionEntry {
+    let on = b.settings.on(UBLOCK_ON, profile)
+    skin.ExtensionEntry {
+        of: profile.n, id: BUILT_IN_ID, name: UBLOCK_ON.about.name, on, icon: b.screens[s].face(entry_face(b.ext.ublock_face, on)), plain: skin.icons.SHIELD
+        note: if on { "Blocks ads and trackers, on every site" } else { "Off. Ads and trackers load" }
+    }
+}
+
+priv fn Browser.added_rows(b: Browser, s: u64, profile: ProfileId) -> Vec<skin.ExtensionEntry> {
+    let .Some(i) = b.shelf(profile) else { return [] }
+    let wanting = b.wanting_more(profile)
+    // Nothing is known of what they may do, and then nothing is said of it.
+    let lost = b.lost_extensions(profile)
+    let rows: Vec<skin.ExtensionEntry> = []
+    for e in b.ext.shelves[i].items {
+        if e.is_built_in() { continue }
+        if lost {
+            rows.push(skin.ExtensionEntry { of: profile.n, id: e.id.clone(), name: e.name.clone(), on: true, icon: b.screens[s].face(entry_face(e.face, true)), note: "", end: .None })
+            continue
+        }
+        let wants = wanting.contains(e.id)
+        rows.push(skin.ExtensionEntry {
+            of: profile.n, id: e.id.clone(), name: e.name.clone(), on: e.on, icon: b.screens[s].face(entry_face(e.face, e.on))
+            note: if wants { "Off. The new version wants more" } else { e.reach_words() }, warns: wants || (!e.may_change && !e.on)
+            end: if !e.may_change { .None } else if wants { .Decide } else { .Switch }
+        })
+    }
+    // The id parts two of the same name, so that they never change places.
+    let order = [("${std.text.lower(rows[k].name)}\0${rows[k].id}", k) for k in 0..rows.len()]
+    order.sort()
+    [rows[x.1].clone() for x in order]
+}
+
+/// The line under its name: which pages it can read now.
+fn Extension.reach_words(e: Extension) -> str {
+    if !e.may_change { return if e.on { "Set by a rule on this computer" } else { "Blocked by a rule on this computer" } }
+    if !e.on { return "Off" }
+    match e.sites {
+        .Nowhere => "Does not read pages"
+        .OnPress => "Only when you click it"
+        .Chosen => if e.chosen.any({ p => is_every_site(p) }) { "On every website" } else if e.chosen.is_empty() { "On chosen sites" } else if e.chosen.len() == 1 { "On 1 site" } else { "On ${e.chosen.len()} sites" }
+        .All => "On every site it asks for"
+    }
+}
+
+/// Whether the engine's pattern stands for every site there is, or every one with that kind of connection.
+fn is_every_site(pattern: str) -> bool {
+    if pattern == "<all_urls>" { return true }
+    let .Ok(at) = try pattern.find("://") else { return false }
+    pattern[at + 3..pattern.len()].starts_with("*/")
+}
+
+/// Whether the page still shows the profile that was drawn when the person acted. A press can end after the page has changed.
+fn Browser.still_lists(b: Browser, s: u64, of: u64) -> bool { b.lists_extensions(s) == .Some(ProfileId { n: of }) }
+
+/// Turns the extension on or off that the person saw. The one that comes with Bloodia has its own setting.
+fn Browser.turn_extension(mut b: Browser, s: u64, id: str, on: bool) {
+    let .Some(profile) = b.lists_extensions(s) else { return }
+    if id == BUILT_IN_ID { return b.change(UBLOCK_ON.plain(), if on { "on" } else { "off" }, profile) }
+    b.use_extension(b.screens[s].id, profile, .Change { id: id.clone(), change: .Turn { on } })
+}
+
+/// Opens the choice of the profile. False when `id` is not that.
+fn Browser.ask_extensions_of(mut b: Browser, window: WindowId, id: str) -> bool {
+    if id != EXTENSIONS_OF { return false }
+    let .Some(s) = b.screen(window) else { return true }
+    let .Some((x, y)) = b.settings_shape(s).choices_spot(b.settings_view(s), EXTENSIONS_OF) else { return true }
+    b.screens[s].chrome.search.send(.Setting { id: EXTENSIONS_OF })
+    b.open_menu(s, .ExtensionsOf, x, y)
+    true
+}
+
+/// The profiles to choose from. `None` when the choice is gone or its row has moved.
+fn Browser.extensions_of_items(b: Browser, window: WindowId, m: OpenMenu) -> Option<Vec<skin.MenuItem>> {
+    let s = b.screen(window)?
+    let shown = b.lists_extensions(s)?
+    if b.settings_shape(s).choices_spot(b.settings_view(s), EXTENSIONS_OF) != .Some((m.x, m.y)) { return .None }
+    .Some([.Entry { id: i, label: b.model.profiles[i].name.clone(), keys: "", enabled: true, checked: b.model.profiles[i].id == shown } for i in 0..std.num.min(b.model.profiles.len(), MOST_LISTED)])
+}
+
+fn Browser.pick_extensions_of(mut b: Browser, s: u64, i: u64) {
+    if i < b.model.profiles.len() { b.screens[s].chrome.extension_settings.of = .Some(b.model.profiles[i].id) }
+}
+
+/// The extensions of the profile whose names fit. A name has to be begun by one of the words, and the section's may help, as with
+/// settings.
+fn Browser.find_extensions(b: Browser, typed: Vec<str>, profile: ProfileId, mut found: Vec<FoundSetting>) {
+    // Its switch is a row here.
+    for f in mut found { if f.id == UBLOCK_ON.about.id { f.id = BUILT_IN_ID } }
+    let .Some(i) = b.shelf(profile) else { return }
+    for e in b.ext.shelves[i].items {
+        if !e.is_built_in() && fits_with(typed, e.name, skin.Section.Extensions.sign().name) { found.push(FoundSetting { section: .Extensions, id: e.id.clone() }) }
+    }
+}
+
+/// The rows of those that were found, uBlock Origin first.
+fn Browser.found_rows(b: Browser, s: u64, profile: ProfileId) -> Vec<skin.ExtensionEntry> {
+    let rows: Vec<skin.ExtensionEntry> = [b.built_in_row(s, profile)]
+    rows.append_move(b.added_rows(s, profile))
+    let found: view Vec<FoundSetting> = b.screens[s].chrome.search.found
+    rows.retain { r => found.any({ f => f.id == r.id }) }
+    rows
+}
+
+/// An icon stands 32 points wide at most here.
+priv const ENTRY_PX: u32 = 64
+
+fn entry_face(n: u64, on: bool) -> FaceAt { FaceAt { n, px: ENTRY_PX, gray: !on } }
+
+/// The pictures of the rows in sight on the settings page.
+fn Browser.entry_faces(b: Browser, s: u64) -> Vec<FaceAt> {
+    let .Some(profile) = b.lists_extensions(s) else { return [] }
+    let faces: Vec<FaceAt> = []
+    let lost = b.lost_extensions(profile)
+    if b.paged(s) is .Some((_, e)) { return [if e.is_built_in() { entry_face(b.ext.ublock_face, b.settings.on(UBLOCK_ON, profile)) } else { entry_face(e.face, e.on || lost) }] }
+    for id in b.settings_shape(s).extensions_in_sight(b.settings_view(s), b.screens[s].height) {
+        if id == BUILT_IN_ID { faces.push(entry_face(b.ext.ublock_face, b.settings.on(UBLOCK_ON, profile))) }
+        else if b.extension_spot(profile, id) is .Some((i, k)) { faces.push(entry_face(b.ext.shelves[i].items[k].face, b.ext.shelves[i].items[k].on || lost)) }
+    }
+    faces
+}

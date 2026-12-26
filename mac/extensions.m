@@ -31,7 +31,10 @@ static NSString *extensionIn(NSDictionary *news) {
     tell((Notice){.kind = NoticeExtensionAsked, .page = pageNumber(tab)}, text);
 }
 - (void)engine:(id)sender extensionInstallFailed:(NSString *)message tab:(id)tab {}
-- (void)engine:(id)sender extensionSidePanel:(NSDictionary *)panel tab:(id)tab {}
+// An extension opens or closes its side panel by its own code.
+- (void)engine:(id)sender extensionSidePanel:(NSDictionary *)panel tab:(ArdiaCoreTab *)tab {
+    tell((Notice){.kind = NoticePanelAsked, .page = pageNumber(tab), .flags = [panel[@"open"] boolValue]}, utf8(extensionIn(panel)));
+}
 
 // An extension opens its own popup. Yes means that Bloodia sees to it, which `app` then decides.
 - (BOOL)engine:(id)sender extensionActionPopup:(NSDictionary *)popup tab:(ArdiaCoreTab *)tab {

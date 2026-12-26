@@ -1,0 +1,55 @@
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index 291ef82..c14e0cb 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -3390,7 +3390,14 @@ static bool frame_has_overlay(
+     return false;
+ }
+ 
+-// Ensures overlay_metal_view is mounted above all sibling subviews iff want_ov is true.
++// The highest sibling, leaving out those that the host wants above the overlay.
++static NSView *overlay_neighbour(NSView *root) {
++    for (NSView *v in root.subviews.reverseObjectEnumerator)
++        if (![v.identifier isEqualToString:@UI_MAC_ABOVE_OVERLAY]) return v;
++    return nil;
++}
++
++// Ensures overlay_metal_view is mounted above its overlay_neighbour iff want_ov is true.
+ // Tears down the view on dismiss so CoreAnimation releases the last presented front IOSurface
+ // without assigning CAMetalLayer.contents = nil (which detaches CAImageQueue) and reopen starts
+ // with a fresh layer even if the first frame drops or has no painted overlay primitives.
+@@ -3419,7 +3426,7 @@ static bool sync_overlay_metal_view_in(MacShell *s, NSView *root, bool want_ov)
+         fresh.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
+         fresh.wantsLayer = YES;
+         fresh.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+-        [root addSubview:fresh positioned:NSWindowAbove relativeTo:root.subviews.lastObject];
++        [root addSubview:fresh positioned:NSWindowAbove relativeTo:overlay_neighbour(root)];
+         s->overlay_metal_view = fresh;
+         ov = fresh;
+         toggled = true;
+@@ -3430,8 +3437,9 @@ static bool sync_overlay_metal_view_in(MacShell *s, NSView *root, bool want_ov)
+             ov.frame = s->metal_view.frame;
+             [CATransaction commit];
+         }
+-        if (root.subviews.lastObject != ov) {
+-            [root addSubview:ov positioned:NSWindowAbove relativeTo:root.subviews.lastObject];
++        NSView *top = overlay_neighbour(root);
++        if (top != ov) {
++            [root addSubview:ov positioned:NSWindowAbove relativeTo:top];
+         }
+     }
+     if (ov.layer) {
+diff --git a/pkg/ui/mac/ui_abi.h b/pkg/ui/mac/ui_abi.h
+index 7ed1e54..5351f95 100644
+--- a/pkg/ui/mac/ui_abi.h
++++ b/pkg/ui/mac/ui_abi.h
+@@ -49,6 +49,9 @@ void  blood_mac_set_post_pass(uint64_t host, UiMetalPostPassFn fn, void *ctx);
+ #define UI_MAC_WINDOW_DID_FAIL_TO_EXIT_FULLSCREEN_NOTIFICATION \
+     "BloodUiWindowDidFailToExitFullScreenNotification"
+ 
++// The `identifier` of a view the host adds beside Blood's that stays above everything Blood draws, overlays included.
++#define UI_MAC_ABOVE_OVERLAY "BloodUiAboveOverlay"
++
+ // Custom per-material Metal fragment pipeline slots (1..UI_MAX_MATERIALS), selected when
+ // QuadInst.kind == UI_QUAD_MATERIAL_BASE + slot (reusing quad_vs and quad_fs's dual-source
+ // QuadFOut blend contract; pass msl_src == NULL / msl_len == 0 to clear). Returns slot or 0.

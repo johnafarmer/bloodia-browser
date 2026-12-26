@@ -1,0 +1,312 @@
+/// What the page says of an extension against an engine that answers late, in any order, or not at all.
+namespace app
+
+priv const LOST: str = "Could not read this extension: Open this page again to try once more"
+
+/// The engine's answer to the request for a list with this number: none before it, and what the extension is then.
+priv fn Desk.lists(mut d: Desk, number: u64, e: Extension) { let _ = d.event(.Extension { news: .Listed { profile: DEFAULT_PROFILE, number, items: [e.clone()] } }) }
+priv fn Desk.list_fails(mut d: Desk, number: u64) { let _ = d.event(.Extension { news: .NotListed { profile: DEFAULT_PROFILE, number } }) }
+
+priv fn Desk.answers(mut d: Desk, change: ExtensionChange, done: bool) {
+    let (profile, extension) = (DEFAULT_PROFILE, MOTH_ID.clone())
+    let _ = d.event(.Extension { news: if done { .ChangeDone { profile, extension, change: change.clone() } } else { .NotChanged { profile, extension, change: change.clone() } } })
+}
+
+/// The number of the last request.
+priv fn Desk.last_asked(d: Desk) -> u64 { d.browser.ext.shelves[0].asked }
+
+priv fn Desk.after_ms(mut d: Desk, ms: u64) -> str {
+    d.browser.set_clock(d.browser.clock + ms)
+    d.event(.Tick)
+}
+
+priv fn Desk.picks(mut d: Desk, to: skin.Reach) -> str { d.browser.act_on(.PickReach { of: d.browser.paged_name(0), to }) }
+
+priv fn Desk.reopens(mut d: Desk) -> str {
+    let _ = d.browser.act_on(.LeaveExtension)
+    d.browser.act_on(.ShowExtension { of: 0, id: MOTH_ID })
+}
+
+priv const EVERYWHERE: ExtensionChange = .Reach { sites: .All }
+priv const ON_PRESS: ExtensionChange = .Reach { sites: .OnPress }
+
+priv fn everywhere() -> Extension { Extension { sites: .All, chosen: ["<all_urls>"], ..a_moth() } }
+
+test "a yes that comes after the choice was given up makes what is known old, and a list that fails then leaves nothing to say" {
+    let d = paged_desk(a_moth())
+    assert d.picks(.All) != "" && d.says("reach all")
+    assert d.after_ms(ANSWER_MS) == "list-extensions 0" && d.page_lines()[0] == LOST && d.browser.view(d.at).notice == "Could not change this extension"
+    d.lists(d.last_asked(), a_moth())
+    assert d.says("reach chosen open") && d.browser.extensions_due().is_none()
+    d.answers(EVERYWHERE, true)
+    assert d.after_ms(GATHER_MS) == "list-extensions 0"
+    d.list_fails(d.last_asked())
+    assert d.page_lines()[0] == LOST && !d.page_lines().any({ x => x.starts_with("reach") || x.starts_with("On:") || x.starts_with("Off:") || x.starts_with("site ") || x.contains("Read") || x.contains("sidebar") })
+    // Nothing goes on by itself, and opening the page asks again.
+    assert d.browser.extensions_due().is_none() && d.reopens() == "list-extensions 0" && d.page_lines()[0] == LOST
+    d.lists(d.last_asked(), everywhere())
+    assert d.says("reach all") && d.says(EVERY_WEBSITE)
+}
+
+test "a list that comes after a newer one is dropped" {
+    let d = paged_desk(a_moth())
+    assert d.reopens() == "list-extensions 0"
+    let old = d.last_asked()
+    let _ = d.picks(.All)
+    d.answers(EVERYWHERE, true)
+    assert d.after_ms(GATHER_MS) == "list-extensions 0"
+    d.lists(d.last_asked(), everywhere())
+    d.lists(old, a_moth())
+    assert d.says("reach all") && d.browser.extensions_due().is_none()
+    // Nor does it count when it comes first.
+    assert d.reopens() == "list-extensions 0"
+    let older = d.last_asked()
+    let _ = d.picks(.OnPress)
+    d.answers(ON_PRESS, false)
+    d.lists(older, a_moth())
+    assert d.says("reach all")
+    // A refusal shows at once what was, and without a list in time that is not known either.
+    let _ = d.after_ms(ANSWER_MS)
+    assert d.page_lines()[0] == LOST
+    d.list_fails(older)
+    d.lists(d.last_asked(), everywhere())
+    assert d.says("reach all")
+}
+
+test "the row of one that could not be read says nothing of it, and one that comes with Bloodia keeps its own switch" {
+    let d = paged_desk(a_moth())
+    let _ = d.browser.act_on(.LeaveExtension)
+    d.answers(EVERYWHERE, true)
+    let _ = d.after_ms(ANSWER_MS)
+    let .Some(v) = d.page() else { assert false; return }
+    for g in v.groups { if g.body is .Extensions { of, key, .. } { for r in of { assert if key == "added" { r.note.is_empty() && r.end == .None && !r.warns } else { r.note == "Blocks ads and trackers, on every site" && r.end == .Switch } } } }
+    let e = paged_desk(Extension { name: "uBlock Origin", ..plain_extension(BUILT_IN_ID) })
+    e.answers(EVERYWHERE, true)
+    let _ = e.after_ms(ANSWER_MS)
+    assert e.page_lines()[0] == "On: Blocks ads and trackers"
+}
+
+test "the last choice goes out while an earlier one is under way, also when it looks as if it were made already" {
+    let d = paged_desk(a_moth())
+    let on = d.browser.on_page(0, PAGE_ON)
+    for (value, sent) in [("off", "set_enabled 0 {enabled:false}"), ("on", "set_enabled 0 {enabled:true}"), ("off", "set_enabled 0 {enabled:false}")] {
+        assert d.browser.act_on(.PickSetting { id: on.clone(), value: value.clone() }).starts_with(sent)
+        d.lists(d.last_asked() + 1, Extension { on: value != "on", ..a_moth() })
+        d.browser.ext.shelves[0].asked += 1
+        assert d.page_lines()[0].starts_with(if value == "on" { "On:" } else { "Off:" })
+    }
+    let e = paged_desk(a_moth())
+    assert e.picks(.All).contains("allSites") && e.picks(.Chosen).contains("specificSites") && e.says("reach chosen open")
+    // Refused, and what it is now is still not known.
+    e.answers(EVERYWHERE, false)
+    e.answers(.Reach { sites: .Chosen }, false)
+    assert e.says("site a.test") && e.picks(.OnPress).contains("onClick")
+    e.answers(ON_PRESS, false)
+    assert e.says("site a.test") && e.browser.changes(MOTH_ID, .Turn { on: true }).starts_with("set_enabled")
+    // A site shows once the engine lists it, and what was typed stays until then.
+    let f = paged_desk(a_moth())
+    let of = f.browser.paged_name(0)
+    let (drop, add): (ExtensionChange, ExtensionChange) = (.Site { site: "*://a.test/*", on: false }, .Site { site: "*://a.test/*", on: true })
+    assert f.browser.act_on(.DropReach { of: of.clone(), site: "*://a.test/*" }).contains("revokeSite") && !f.says("site a.test")
+    f.browser.screens[0].chrome.extension_settings.edit.field.value = "a.test"
+    assert f.browser.act_on(.AddGrant { of: of.clone() }).contains("grantSite") && !f.says("site a.test")
+    f.answers(drop, true)
+    f.answers(add, true)
+    assert f.browser.screens[0].chrome.extension_settings.edit.field.value == "a.test" && f.after_ms(GATHER_MS) == "list-extensions 0"
+    f.lists(f.last_asked(), a_moth())
+    assert f.says("site a.test") && f.browser.screens[0].chrome.extension_settings.edit.field.value == ""
+    // One that wants more stays off until its question is answered.
+    let g = paged_desk(Extension { on: false, ..a_moth() }, false, 1)
+    assert g.browser.act_on(.PressSetting { id: g.browser.on_page(0, PAGE_ON) }).contains("set_enabled 0 {enabled:true}")
+    assert g.page_lines()[0] == "Off: The new version wants more"
+}
+
+/// A call the engine has not answered. What it does and what it lists happen when it `ran`, at any time before the answer.
+priv struct Call { change: Option<ExtensionChange>, press: u64 = 0, number: u64, sent: u64, ran: bool = false, done: bool = true, held: Extension }
+
+/// What the person chose. It is settled by a list asked for after it was `over`: answered, or without an answer in time.
+priv struct Press { n: u64, at: u64, over: bool = false, needs: u64 = 0 }
+
+priv struct Stand { presses: Vec<Press> = [], pressed: u64 = 0, last: u64 = 0, has: Extension, calls: Vec<Call> = [], seed: u64, since: u64 = 0, news: u64 = 0, lost: Vec<u64> = [] }
+
+priv fn Stand.dice(mut e: Stand, sides: u64) -> u64 {
+    e.seed = (e.seed * 1103515245 + 12345) % 2147483648
+    e.seed / 65536 % sides
+}
+
+priv fn Stand.does(mut e: Stand, change: ExtensionChange) {
+    match change {
+        .Turn { on } => e.has.on = on
+        // As the engine does: it does not remember the sites from before.
+        .Reach { sites } => if sites != e.has.sites {
+            e.has.sites = if sites == .Chosen { .OnPress } else { sites }
+            e.has.chosen = if sites == .All { ["<all_urls>"] } else { [] }
+        }
+        .Site { site, on: true } => {
+            if e.has.sites != .Chosen { e.has.chosen = [] }
+            if !e.has.chosen.contains(site) { e.has.chosen.push(site.clone()) }
+            e.has.sites = .Chosen
+        }
+        .Site { site, .. } => if e.has.sites == .Chosen {
+            e.has.chosen.retain { x => x != site }
+            if e.has.chosen.is_empty() { e.has.sites = .OnPress }
+        }
+        _ => {}
+    }
+}
+
+priv fn Stand.hears(mut e: Stand, ops: Vec<EngineOp>, now: u64) {
+    for op in ops {
+        match op {
+            .Extension { op: .List { number, .. } } => { e.last = number; e.calls.push(Call { change: .None, number, sent: now, held: e.has.clone() }) }
+            .Extension { op: .Change { extension, change, .. } } => if extension == MOTH_ID {
+                e.pressed += 1
+                e.presses.push(Press { n: e.pressed, at: now })
+                e.calls.push(Call { change: .Some(change.clone()), press: e.pressed, number: 0, sent: now, held: e.has.clone() }) }
+            _ => {}
+        }
+    }
+}
+
+/// An answer that comes after the press was given up, and even settled, puts it in doubt again.
+priv fn Stand.is_over(mut e: Stand, n: u64, at: u64) {
+    e.presses.retain { p => p.n != n }
+    e.presses.push(Press { n, at, over: true, needs: e.last + 1 })
+}
+
+priv fn Stand.runs(mut e: Stand, k: u64) {
+    if e.calls[k].ran { return }
+    e.calls[k].ran = true
+    e.calls[k].done = e.dice(4) != 0
+    if e.calls[k].change.clone() is .Some(change) { if e.calls[k].done { e.does(change) } } else { e.calls[k].held = e.has.clone() }
+}
+
+/// What the page has to say when it says anything.
+priv fn Extension.truth(e: Extension) -> str {
+    let sites = if e.sites == .Chosen { std.text.join([site_words(x) for x in e.chosen], " ") } else { "" }
+    "${if e.on { "On" } else { "Off" }} ${match e.sites { .All => "all", .Chosen => "chosen", _ => "press" }} $sites"
+}
+
+/// The same as the page says it, or nothing when it says that it could not be read.
+priv fn Desk.claim(d: Desk) -> Option<str> {
+    let lines = d.page_lines()
+    if lines.contains(LOST) { return .None }
+    let reach = ""
+    let sites: Vec<str> = []
+    for l in lines { if l.starts_with("reach ") { reach = "${l[6..l.len()]}".replace(" open", "") }; if l.starts_with("site ") { sites.push(l[5..l.len()].clone()) } }
+    .Some("${if lines[0].starts_with("On:") { "On" } else { "Off" }} $reach ${std.text.join(sites, " ")}")
+}
+
+test "in whatever order the engine answers, what the page says of an extension is true once nothing is under way" {
+    let (said, silent) = (0u64, 0u64)
+    for seed in 1u64..151 {
+        let d = paged_desk(a_moth())
+        let e = Stand { has: a_moth(), seed: seed * 7919 }
+        for _step in 0..60 {
+            let now = d.browser.clock
+            let page = d.browser.paged_name(0)
+            let ops: Vec<EngineOp> = match e.dice(12) {
+                // The person.
+                0 | 1 => if d.claim().is_none() { [] } else {
+                    match e.dice(6) {
+                        0 => d.browser.on(.Message { window: d.at, msg: .Did { act: .PickReach { of: page, to: .All } } })
+                        1 => d.browser.on(.Message { window: d.at, msg: .Did { act: .PickReach { of: page, to: .Chosen } } })
+                        2 => d.browser.on(.Message { window: d.at, msg: .Did { act: .PickReach { of: page, to: .OnPress } } })
+                        3 => d.browser.on(.Message { window: d.at, msg: .Did { act: .PickSetting { id: d.browser.on_page(0, PAGE_ON), value: if e.dice(2) == 0 { "on" } else { "off" } } } })
+                        4 => d.browser.on(.Message { window: d.at, msg: .Did { act: .DropReach { of: page, site: "*://a.test/*" } } })
+                        _ => d.browser.on(.Message { window: d.at, msg: .UseExtension { profile: DEFAULT_PROFILE, act: .AddSite { id: MOTH_ID, typed: if e.dice(2) == 0 { "a.test" } else { "c.test" } } } })
+                    }
+                }
+                2 => {
+                    let away = d.browser.on(.Message { window: d.at, msg: .Did { act: .LeaveExtension } })
+                    away.append_move(d.browser.on(.Message { window: d.at, msg: .Did { act: .ShowExtension { of: 0, id: MOTH_ID } } }))
+                    move away
+                }
+                // The engine does something, or answers.
+                3 | 4 | 5 => { if !e.calls.is_empty() { let k = e.dice(e.calls.len()); e.runs(k) }; [] }
+                6 | 7 | 8 => {
+                    if e.calls.is_empty() { continue }
+                    let k = e.dice(e.calls.len())
+                    e.runs(k)
+                    let c = e.calls.remove(k)?
+                    let (profile, extension) = (DEFAULT_PROFILE, MOTH_ID.clone())
+                    let news: ExtensionNews = if c.change.clone() is .Some(change) {
+                        e.since = now
+                        e.is_over(c.press, c.sent)
+                        if c.done { .ChangeDone { profile, extension, change } } else { .NotChanged { profile, extension, change } }
+                    } else if c.done {
+                        e.presses.retain { p => !p.over || c.number < p.needs }
+                        .Listed { profile, number: c.number, items: [c.held.clone()] }
+                    } else { .NotListed { profile, number: c.number } }
+                    d.browser.on(.Extension { news })
+                }
+                // An answer gets lost. A change is made by then: one made after it was given up, and never told, nobody could know of.
+                9 => {
+                    if e.calls.is_empty() { continue }
+                    let k = e.dice(e.calls.len())
+                    if e.calls[k].change.is_some() {
+                        if now >= e.calls[k].sent + ANSWER_MS { continue }
+                        e.lost.push(e.calls[k].sent + ANSWER_MS)
+                    }
+                    e.runs(k)
+                    let _ = e.calls.remove(k)?
+                    []
+                }
+                // It changes by itself, and says so later.
+                10 if e.news == 0 => { if e.dice(3) == 0 { e.has.on = !e.has.on; e.news = 1 }; [] }
+                10 => { e.news = 0; e.since = now; d.browser.on(.Extension { news: .Changed { profile: DEFAULT_PROFILE } }) }
+                _ => {
+                    let ms: [u64; 5] = [10, 60, 900, 4000, 11000]
+                    d.browser.set_clock(now + ms[e.dice(5)])
+                    // Bloodia gives up now on those whose answer got lost.
+                    let before = e.lost.len()
+                    e.lost.retain { at => at > d.browser.clock }
+                    if e.lost.len() < before { e.since = d.browser.clock }
+                    for p in e.presses.clone() { if d.browser.clock >= p.at + ANSWER_MS && !p.over { e.is_over(p.n, p.at) } }
+                    d.browser.on(.Tick)
+                }
+            }
+            e.hears(ops, d.browser.clock)
+            // The clock's own turn comes before anybody looks.
+            let more = d.browser.on(.Tick)
+            e.hears(more, d.browser.clock)
+            // Whatever the engine does, no choice is in doubt for longer than ten seconds while the page says anything.
+            if d.claim().is_some() { assert !e.presses.any({ p => d.browser.clock >= p.at + ANSWER_MS }) }
+            let under_way = e.news > 0 || !e.lost.is_empty() || e.calls.any({ c => c.change.is_some() }) || (d.browser.clock < e.since + ANSWER_MS && !d.browser.ext.shelves[0].is_known())
+            if under_way { continue }
+            if d.claim() is .Some(x) { assert x.trim() == e.has.truth().trim(); said += 1 } else { silent += 1 }
+        }
+        // All is answered in the end, and the next look finds it out.
+        while !e.calls.is_empty() {
+            e.runs(0)
+            let c = e.calls.remove(0)?
+            if c.change.clone() is .Some(change) { d.answers(change, c.done) }
+        }
+        let _ = d.after_ms(ANSWER_MS * 2)
+        assert d.reopens().contains("list-extensions 0")
+        d.lists(d.last_asked(), e.has)
+        assert (d.claim() ?? "").trim() == e.has.truth().trim()
+    }
+    // It was put to the test, and does say something most of the time.
+    assert said > 1000 && silent > 20
+}
+
+test "the ten seconds count from the press, through the answer and to the list" {
+    let d = paged_desk(a_moth())
+    let _ = d.picks(.All)
+    assert d.after_ms(9000) == "" && d.says("reach all")
+    d.answers(EVERYWHERE, true)
+    assert d.after_ms(GATHER_MS) == "list-extensions 0" && d.says("reach all")
+    // A newer press has its own.
+    assert d.picks(.OnPress).contains("onClick") && d.says("reach press")
+    let _ = d.after_ms(ANSWER_MS - 9000 - GATHER_MS - 1)
+    assert d.says("reach press")
+    let _ = d.after_ms(1)
+    assert d.page_lines()[0] == LOST
+    d.lists(d.last_asked(), everywhere())
+    assert d.says("reach press") && d.browser.extensions_due() == .Some(d.browser.clock + 9000 + GATHER_MS)
+    d.answers(ON_PRESS, true)
+    assert d.after_ms(GATHER_MS) == "list-extensions 0"
+    d.lists(d.last_asked(), Extension { sites: .OnPress, chosen: [], ..a_moth() })
+    assert d.says("reach press") && d.browser.extensions_due().is_none()
+}

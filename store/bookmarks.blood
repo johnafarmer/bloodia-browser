@@ -1,0 +1,28 @@
+/// Each profile's bookmarks, in a file of their own beside its history. A profile without one has no bookmarks yet.
+namespace store
+
+/// A page that is gone from the history is soon there again, but a bookmark is something a person did on purpose and may never
+/// find again. So it waits only as long as it takes to gather a few changes made together, like several that are dragged one
+/// after the other. More changes do not put the write off.
+pub const BOOKMARKS_DELAY_MS: u64 = 1000
+
+priv const BOOKMARKS: str = "bookmarks"
+
+/// Whether the file holds bookmarks.
+fn Kept.is_bookmarks(k: Kept) -> bool { k.slot.kind == BOOKMARKS }
+
+fn Store.bookmarks_slot(s: Store, profile: app.ProfileId) -> Slot { Slot { path: std.path.join(s.folder, "bookmarks-${profile.to_hex()}"), kind: BOOKMARKS } }
+
+/// Gives the profile the bookmarks of its file.
+fn Store.restore_bookmarks(mut s: Store, mut m: app.Model, profile: app.ProfileId, now: u64, mut damaged: Vec<str>, mut refused: Vec<str>) needs { std.sys.Fs } {
+    let slot = s.bookmarks_slot(profile)
+    let loaded = slot.load<app.SavedBookmarks>({ body => (try std.json.decode<app.SavedBookmarks>(body)).ok() })
+    note(slot.path, loaded, mut damaged, mut refused)
+    if loaded.value is .Some(saved) { m.restore_bookmarks(profile, saved, now) }
+    s.kept.push(Kept { profile: .Some(profile), slot: move slot, writable: loaded.writable, saved: .Some(0) })
+}
+
+fn encode_bookmarks(m: app.Model, id: app.ProfileId) -> str {
+    let none = app.SavedBookmarks { bar: [], other: [] }
+    std.json.encode<app.SavedBookmarks>(if m.profile(id) is .Some(p) { p.bookmarks.to_saved() } else { none })
+}

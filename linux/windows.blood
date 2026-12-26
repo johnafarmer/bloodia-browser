@@ -105,6 +105,7 @@ fn announce(handle: u64, window: app.WindowId) needs { Live } {
 fn close_window(handle: u64, window: app.WindowId) needs { Live } {
     let table = table_of(handle)
     let .Some(info) = window_of(handle, window) else { return }
+    close_views(handle, window)
     if is_x11(handle) { table.unwatch(std.hot.with_box<App, u64>(handle) { a => a.windows[a.window_index(window) ?? 0].watch }) }
     if info.parent != 0 { table.detach(info.parent) }
     let gone = std.hot.with_box_mut<App, Option<Win>>(handle) { mut a =>
@@ -115,7 +116,10 @@ fn close_window(handle: u64, window: app.WindowId) needs { Live } {
 
 /// Reads what the person did in the window. Returns whether there may be more.
 fn read_inputs(handle: u64, window: app.WindowId) -> bool needs { Live } {
+    // Whatever wakes the app after a rest, input counts from now.
+    let now = now_ms()
     let a = std.hot.box_take<App>(handle)
+    a.browser.set_clock(now)
     let .Some(w) = a.window_index(window) else {
         std.hot.box_put<App>(handle, move a)
         return false
@@ -203,6 +207,8 @@ priv fn Win.draw(mut w: Win, mut b: app.Browser, rested: bool) -> Drawn needs { 
     let window = w.id
     for (address, file) in b.missing_pictures(window) { b.set_picture(window, address, skin.pictures.site_icon(mut w.window, file.view_of())) }
     for image in b.take_unused_pictures(window) { w.window.release_image(image) }
+    for (at, file) in b.missing_faces(window) { b.set_face(window, at, skin.pictures.extension_icon(mut w.window, file.view_of(), at.px, at.gray)) }
+    for image in b.take_unused_faces(window) { w.window.release_image(image) }
     b.prepare(window, mut w.scene, ui.WindowHost.now_ns())
     b.measure(window, w.window)
     if !w.art.pool_ready && w.window.pool_ready() {

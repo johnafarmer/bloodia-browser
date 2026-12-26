@@ -1,0 +1,117 @@
+/// The list behind the puzzle button: every extension of the profile, what its button says, and the ways to its page in the
+/// settings and to the store. While it is open the engine is asked about the buttons that are not in the address line too.
+namespace app
+
+struct ExtensionList {
+    scroll: f32 = 0.0
+    /// The extension the arrow keys are on.
+    active: Option<str> = .None
+}
+
+const STORE: str = "https://chromewebstore.google.com/"
+
+fn Browser.toggle_extensions(mut b: Browser, s: u64) {
+    let open = b.screens[s].chrome.extensions.is_some()
+    b.close_panels(s)
+    if open { return }
+    b.screens[s].chrome.extensions = .Some(ExtensionList {})
+    if b.profile_in(b.screens[s].id) is .Some(profile) { b.look_at_extensions(profile) }
+}
+
+fn Browser.close_extensions(mut b: Browser, s: u64) {
+    if b.screens[s].chrome.extensions.is_none() { return }
+    b.screens[s].chrome.extensions = .None
+    b.end_peek(s)
+}
+
+/// The places on the profile's shelf in the order of the list: the one that comes with Bloodia, the pinned ones as they are
+/// pinned, and the others by name.
+priv fn Browser.listed(b: Browser, i: u64) -> Vec<u64> {
+    let order: Vec<((u8, u64, str), u64)> = []
+    for k in 0..b.ext.shelves[i].items.len() {
+        let e: view Extension = b.ext.shelves[i].items[k]
+        let rank: (u8, u64) = if e.is_built_in() { (0, 0) } else if e.on && e.pinned is .Some(at) { (1, at) } else { (2, 0) }
+        order.push(((rank.0, rank.1, std.text.lower(e.name)), k))
+    }
+    order.sort()
+    [x.1 for x in order]
+}
+
+fn Browser.extensions_view(b: Browser, s: u64) -> Option<skin.ExtensionsView> {
+    if !b.ext.shown { return .None }
+    let open = b.screens[s].chrome.extensions.clone()?
+    let profile = b.profile_in(b.screens[s].id)?
+    let v = skin.ExtensionsView { rows: [], scroll: open.scroll }
+    let .Some(i) = b.shelf(profile) else { return .Some(v) }
+    let waiting = b.wanting_more(profile)
+    for k in b.listed(i) {
+        let e: view Extension = b.ext.shelves[i].items[k]
+        if open.active == .Some(e.id.clone()) { v.active = .Some(v.rows.len()) }
+        let row = skin.ExtensionRow { id: e.id.clone(), name: e.name.clone(), icon: b.screens[s].face(e.listed_face()), built_in: e.is_built_in() }
+        row.state = if e.on { .On } else if waiting.contains(e.id) { .Waits } else { .Off }
+        if e.has_button { row.pinned = .Some(e.pinned.is_some()) }
+        if b.told_button(s, e.id) is .Some((r, n)) { row.badge = short_badge(b.ext.rows[r].buttons[n].badge) }
+        v.rows.push(move row)
+    }
+    .Some(v)
+}
+
+/// The extension's own picture. One that has none can still have one on its button.
+fn Extension.listed_face(e: Extension) -> FaceAt { FaceAt { n: if e.face != 0 { e.face } else { e.button_face }, px: ROW_PX, gray: !e.on } }
+
+/// A row's picture is 20 points wide.
+priv const ROW_PX: u32 = 40
+
+/// Up and Down walk the rows. The row they come to has the keyboard, so Enter picks it.
+fn Browser.step_extensions(mut b: Browser, s: u64, down: bool) {
+    let .Some(v) = b.extensions_view(s) else { return }
+    let n = v.rows.len()
+    if n == 0 { return }
+    let to = if v.active is .Some(i) { (i + if down { 1 } else { n - 1 }) % n } else if down { 0 } else { n - 1 }
+    let scroll = skin.scroll_to_extension(b.frame_of(s), b.screens[s].width, b.screens[s].height, SIDEBAR, v, to)
+    b.screens[s].chrome.extensions = .Some(ExtensionList { scroll, active: .Some(v.rows[to].id.clone()) })
+}
+
+fn Browser.scroll_extensions(mut b: Browser, s: u64, by: f32) { if b.screens[s].chrome.extensions is .Some(l) { b.put_extension_scroll(s, l.scroll + by) } }
+
+/// Keeps the list's scroll inside its range, which changes with the window and with what is in the list.
+fn Browser.keep_extension_scroll(mut b: Browser, s: u64, v: skin.WindowView) {
+    let .Some(l) = v.extensions else { return }
+    let most = skin.extensions_scroll_room(v.frame, b.screens[s].width, b.screens[s].height, SIDEBAR, l)
+    if l.scroll < 0.0 || l.scroll > most { b.put_extension_scroll(s, std.num.clamp(l.scroll, 0.0, most)) }
+}
+
+priv fn Browser.put_extension_scroll(mut b: Browser, s: u64, to: f32) {
+    if b.screens[s].chrome.extensions.clone() is .Some(l) { b.screens[s].chrome.extensions = .Some(ExtensionList { scroll: to, active: l.active }) }
+}
+
+/// A press on a row is one on its button. The list stays until that opens something. One that has nothing to press leads to
+/// its page in the settings.
+fn Browser.pick_extension(mut b: Browser, s: u64, id: str) {
+    let window = b.screens[s].id
+    let .Some(e) = b.extension(b.profile_in(window) ?? return, id) else { return }
+    if e.on && e.has_button && b.shown_page(window).is_some() {
+        if b.told_button(s, id) is .Some((r, i)) { if b.ext.rows[r].buttons[i].on { b.press_button(s, id); return } } else { return }
+    }
+    b.open_extension_settings(s, .Some(ExtensionPage { id: id.clone() }))
+}
+
+/// Turns on the one that waits. The engine asks before it does.
+fn Browser.decide_extension(mut b: Browser, s: u64, id: str) {
+    let window = b.screens[s].id
+    let profile = b.profile_in(window) ?? return
+    if b.wants_more(profile, id) { b.use_extension(window, profile, .Change { id: id.clone(), change: .Turn { on: true } }) }
+}
+
+fn Browser.pin_extension(mut b: Browser, s: u64, id: str, on: bool) {
+    let window = b.screens[s].id
+    b.use_extension(window, b.profile_in(window) ?? return, .Change { id: id.clone(), change: .Pin { on } })
+}
+
+/// The store adds to the profile of the page it is open in, so from the settings it opens in the one they show.
+fn Browser.open_store(mut b: Browser, s: u64) {
+    let shown: Option<ProfileId> = if b.screens[s].chrome.extensions.is_none() { b.lists_extensions(s) } else { .None }
+    b.close_panels(s)
+    if shown is .Some(p) { if b.profile_in(b.screens[s].id) != .Some(p) { b.carry(b.model.switch_profile(b.screens[s].id, p, b.tick())) } }
+    b.carry(b.model.open(b.screens[s].id, NewTab { url: STORE.clone() }, b.tick()))
+}

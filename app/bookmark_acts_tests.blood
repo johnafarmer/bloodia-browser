@@ -1,0 +1,78 @@
+namespace app
+
+fn Browser.marks(b: Browser) -> view Bookmarks { b.model.profiles[0].bookmarks }
+
+fn Browser.bookmark(mut b: Browser, move act: BookmarkAct) -> str { b.send(.Bookmark { profile: DEFAULT_PROFILE, act: move act }) }
+
+test "the page of a tab is saved once, under its title and with its date, and nothing is asked of the engine" {
+    let b = browsing(2)
+    b.set_clock(5000)
+    let _ = b.on(.PageChanged { page: b.page_at(1), change: .Titled { title: "Two" } })
+    assert b.bookmark(.SaveTab { tab: b.tab_at(1) }) == "" && b.bookmark(.SaveTab { tab: b.tab_at(1) }) == ""
+    assert drawn(b.marks(), BOOKMARKS_BAR) == "Two" && b.marks().revision == 1
+    let .Some(id) = b.marks().saved("https://2.test/") else { assert false; return }
+    assert b.marks().get(id) is .Some(m) && m.added == 5000
+}
+
+test "a tab with no web page, one of another profile and one that is gone save nothing" {
+    let b = browsing(1)
+    let web = b.tab_at(0)
+    let _ = b.send(.Do { command: .NewTab })
+    let _ = b.bookmark(.SaveTab { tab: b.tab_at(1) })
+    let _ = b.bookmark(.SaveTab { tab: TabId { n: 999 } })
+    assert b.model.make_profile("Work", 7)
+    let _ = b.send(.Bookmark { profile: ProfileId { n: 7 }, act: .SaveTab { tab: web } })
+    let _ = b.send(.Bookmark { profile: ProfileId { n: 8 }, act: .MakeFolder { title: "x", place: into(BOOKMARKS_BAR) } })
+    for p in b.model.profiles { assert p.bookmarks.count() == 0 && p.bookmarks.revision == 0 }
+}
+
+test "every act does its part, in the one profile it names" {
+    let b = browsing(1)
+    assert b.model.make_profile("Work", 7)
+    for name in ["a", "b"] { let _ = b.bookmark(.Save { address: "$name.test/", title: name.clone(), place: into(BOOKMARKS_BAR) }) }
+    let _ = b.bookmark(.MakeFolder { title: "f", place: into(OTHER_BOOKMARKS) })
+    assert both(b.marks()) == "a b | f()"
+    let (first, second, folder) = (b.marks().all[2].id, b.marks().all[3].id, b.marks().all[4].id)
+    let _ = b.bookmark(.Rename { id: first, title: "c" })
+    let _ = b.bookmark(.Point { id: first, address: "c.test/" })
+    let _ = b.bookmark(.Move { ids: [second, first], place: into(folder) })
+    assert both(b.marks()) == " | f(b c)" && b.marks().saved("http://c.test/") == .Some(first)
+    let _ = b.bookmark(.Remove { ids: [folder] })
+    assert both(b.marks()) == " | "
+    let _ = b.bookmark(.PutBack)
+    assert both(b.marks()) == " | f(b c)" && b.model.profiles[1].bookmarks.count() == 0
+}
+
+/// Any act, on anything there is or on nothing.
+fn some_act(b: Bookmarks, mut t: std.Tape) -> BookmarkAct {
+    let ids = [b.all[t.pick(b.all.len())].id, b.all[t.pick(b.all.len())].id, BookmarkId { n: t.pick(200) }].to_vec()
+    let at = ids[1]
+    let place = match t.pick(3) { 0 => BookmarkPlace.Before { id: at }, 1 => BookmarkPlace.After { id: at }, _ => into(at) }
+    match t.pick(10) {
+        0 | 1 | 2 => .Save { address: if t.pick(6) == 0 { "javascript:x" } else { "${t.pick(9)}.test/" }, title: "p${t.pick(9)}", place }
+        3 | 4 => .MakeFolder { title: "f${t.pick(9)}", place }
+        5 => .Rename { id: at, title: "r${t.pick(9)}" }
+        6 => .Point { id: at, address: "${t.pick(9)}.test/x" }
+        7 => .Move { ids, place }
+        8 => .Remove { ids }
+        _ => .PutBack
+    }
+}
+
+test "whatever is done in whatever order, the tree stays sound and comes back whole from its file" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let b = browsing(3)
+    for now in 1..300 {
+        b.set_clock(now)
+        let act = if t.pick(8) == 0 { BookmarkAct.SaveTab { tab: b.tab_at(t.pick(3)) } } else { some_act(b.marks(), mut t) }
+        assert b.bookmark(move act) == ""
+        check_sound(b.marks())
+        if now % 10 != 0 { continue }
+        // The app was killed here, and the next one goes on from the file.
+        let saved = b.marks().to_saved()
+        let body = std.json.encode<SavedBookmarks>(saved)
+        b.model.restore_bookmarks(DEFAULT_PROFILE, std.json.decode<SavedBookmarks>(body)?, now)
+        check_sound(b.marks())
+        assert b.marks().to_saved() == saved
+    }
+}

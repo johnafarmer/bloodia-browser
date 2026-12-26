@@ -45,9 +45,10 @@ fn Browser.put_strip(mut b: Browser, s: u64) {
     if b.screens[s].chrome.active { b.give_keyboard(b.screens[s].id) }
 }
 
-/// While the person has the downloads list open, a question waits as if it were not in sight: the list hangs over the page.
+/// While the person has the downloads list, that of extensions or an extension's popup open, or is asked about one, a page's
+/// question waits as if it were not in sight: the panel hangs over the page.
 fn Browser.ask_in_sight(b: Browser, s: u64) -> Option<Ask> {
-    if b.screens[s].chrome.downloads == .Some(.Asked) { return .None }
+    if b.screens[s].chrome.downloads == .Some(.Asked) || b.screens[s].chrome.extensions.is_some() || b.screens[s].chrome.asking.is_some() || b.screens[s].chrome.popup.is_some() { return .None }
     if b.screens[s].shown is .Some(page) && !b.leaves_home(s) { if b.ask_of(page) is .Some(ask) { return .Some(ask) } }
     b.ask_of(b.screens[s].beside?)
 }

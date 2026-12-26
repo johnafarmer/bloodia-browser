@@ -1,0 +1,94 @@
+/// An extension's side panel: its page at the window's right, under a header of its own, by the rules of split view. Like a web
+/// page it lies under the window, so nothing is painted there and Bloodia's own panels go over it.
+namespace skin
+
+@derive(Eq)
+pub struct PanelView {
+    /// The extension's own word for itself.
+    pub name: str
+    pub icon: ui.ImageId = ui.ImageId.none()
+    /// How wide the person has it. It gives way when the pages would get too narrow.
+    pub w: f32 = PANEL_W
+    /// The person is in it.
+    pub on: bool = false
+    /// Its page is there. Until then its place is painted.
+    pub here: bool = true
+    /// The page beside it, for the header it gets. A pair has headers already.
+    pub page: PaneView
+}
+
+pub const PANEL_W: f32 = 360.0
+pub const PANEL_LEAST: f32 = 320.0
+pub const PANEL_MOST: f32 = 600.0
+
+/// Where the parts of a window with a side panel go.
+@derive(Copy, Eq)
+pub struct PanelShape {
+    /// What is left for the page, or the two pages of a pair, headers included.
+    pub rest: ui.Rect
+    pub gap: ui.Rect
+    pub head: ui.Rect
+    pub page: ui.Rect
+}
+
+/// The least that is left for the pages.
+priv fn rest_least(pair: bool) -> f32 { if pair { PANE_LEAST * 2.0 + PANE_GAP } else { PANE_LEAST } }
+
+/// Parts `area`, the place of all pages, for a panel `w` wide. `None` when there is no room for one.
+pub fn panel_shape(area: ui.Rect, w: f32, pair: bool) -> Option<PanelShape> {
+    let most = area.w - PANE_GAP - rest_least(pair)
+    if most < PANEL_LEAST || area.h < PANE_HEAD { return .None }
+    let wide = std.num.clamp(w.round(), PANEL_LEAST, std.num.min(PANEL_MOST, most.floor()))
+    let all = ui.Rect.new(area.right() - wide, area.y, wide, area.h)
+    let gap = ui.Rect.new(all.x - PANE_GAP, area.y, PANE_GAP, area.h)
+    .Some(PanelShape { rest: area.with_w(gap.x - area.x), gap, head: all.with_h(PANE_HEAD), page: below(all, PANE_HEAD) })
+}
+
+/// How wide the panel gets with the middle of the gap at `x`.
+pub fn panel_width_at(area: ui.Rect, x: f32) -> f32 { std.num.clamp(area.right() - x - PANE_GAP / 2.0, PANEL_LEAST, PANEL_MOST).round() }
+
+/// The place of a single page beside a panel.
+pub fn beside_panel(rest: ui.Rect) -> ui.Rect { below(rest, PANE_HEAD) }
+
+/// The parts, when the window has a panel in sight.
+pub fn WindowView.panel_parts(win: WindowView, w: f32, h: f32) -> Option<PanelShape> {
+    let p = win.panel?
+    if win.filled || !win.has_pages() { return .None }
+    panel_shape(page_area(win.frame, w, h, win.page_side()), p.w, win.body is .Pair(_))
+}
+
+/// The place of the page or the two pages, without the panel. A single page's own header is not part of it.
+fn WindowView.pages_area(win: WindowView, w: f32, h: f32) -> ui.Rect {
+    let .Some(at) = win.panel_parts(w, h) else { return page_area(win.frame, w, h, win.page_side()) }
+    if win.body is .Page { beside_panel(at.rest) } else { at.rest }
+}
+
+fn side_panel(mut v: ui.View<Act>, win: WindowView, p: PanelView, look: Look) {
+    let .Some(at) = win.panel_parts(look.w, look.h) else { return }
+    if win.body is .Page { pane_head(mut v, "page-head", p.page, at.rest.with_h(PANE_HEAD), !p.on, look) }
+    if !p.here { fill(mut v, "bare-panel", at.page, look.p.page) }
+    let q = look.p
+    let back = if p.on { q.raised } else { q.surface }
+    place(mut v, "panel-head", at.head, v.style(ui.Style { clip_children: true, bg: .Some(back) })) { mut v =>
+        let (w, h) = (at.head.w, at.head.h)
+        press(mut v, if p.name.is_empty() { "Side panel" } else { p.name.clone() }, w, h, look, false, .EnterPanel)
+        ring(mut v, w, h)
+        if p.icon.is_none() { icon(mut v, "icon", icons.PUZZLE, ui.Rect.new(14.0, (h - 16.0) / 2.0, 16.0, 16.0), q.icon) }
+        else { site_icon(mut v, "icon", p.icon, 14.0, (h - 16.0) / 2.0, look) }
+        words(mut v, "name", p.name, ui.Rect.new(40.0, 0.0, w - 40.0 - 82.0, h), Ink { size: 14.5, color: if p.on && look.focused { q.bright } else { q.second }, under: back, under_end: back })
+        let button = ui.Rect.new(w - 74.0, (h - 30.0) / 2.0, 30.0, 30.0)
+        icon_button(mut v, "gear", "Settings of this extension", icons.SETTINGS, button, 15.0, true, look, .OpenPanelSettings)
+        icon_button(mut v, "close", "Close side panel", icons.CLOSE, button.offset(38.0, 0.0), 15.0, true, look, .ClosePanel)
+        if p.on { fill(mut v, "line", ui.Rect.new(0.0, 0.0, w, 2.0), if look.focused { q.crimson } else { q.trim }) }
+    }
+    gap(mut v, .Panel, at.gap, look)
+}
+
+/// The dimming behind the command bar. Our own paint and pages blend differently.
+fn dim_panel(mut v: ui.View<Act>, win: WindowView, p: PanelView, tints: bool, look: Look) {
+    let .Some(at) = win.panel_parts(look.w, look.h) else { return }
+    if win.body is .Page { fill(mut v, "dim-page-head", at.rest.with_h(PANE_HEAD), scrim(false)) }
+    fill(mut v, "dim-panel-gap", at.gap, scrim(false))
+    fill(mut v, "dim-panel-head", at.head, scrim(false))
+    if tints || !p.here { fill(mut v, "dim-panel", at.page, scrim(p.here)) }
+}

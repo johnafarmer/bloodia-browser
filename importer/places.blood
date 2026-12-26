@@ -1,0 +1,136 @@
+namespace importer
+
+/// Firefox's fixed folders. Role is independent of the language of a profile.
+@derive(Copy, Eq, Show)
+pub enum PlaceRole { Toolbar, Menu, Other, Mobile }
+
+/// A tree in reading order. A parent is an earlier index in the same vector.
+/// Each fixed folder has a role and no parent. A page has a nonempty address.
+/// The caller applies its own rules for which addresses may be saved.
+pub struct Place {
+    pub parent: Option<u64> = .None
+    pub role: Option<PlaceRole> = .None
+    pub title: str
+    pub address: str = ""
+    pub added: u64
+}
+
+struct PlaceRow {
+    id: i64
+    kind: i64
+    parent: i64
+    position: i64 = 0
+    title: str = ""
+    address: str = ""
+    added: u64 = 0
+    guid: str = ""
+}
+
+/// Counts cover ordinary pages and folders. The fixed places are containers.
+pub struct BookmarkTree {
+    pub items: Vec<Place>
+    pub total: u64
+    pub skipped: u64
+}
+
+pub fn firefox_bookmarks(scratch: str, profile: str) -> BookmarkTree needs { SQLite, Source } fails { ReadError } {
+    let path = canonical(profile)?
+    once_more() { try bookmarks(scratch, path) }?
+}
+
+priv fn bookmarks(scratch: str, profile: str) -> BookmarkTree needs { SQLite } fails { ReadError } {
+    let rows = Rows.open(scratch, profile, .FirefoxBookmarks)?
+    defer rows.close()
+    let all: Vec<PlaceRow> = []
+    while rows.next()? {
+        let item = try { PlaceRow {
+            id: rows.integer(0)?, kind: rows.integer(1)?, parent: rows.integer(2)?, position: rows.integer(3)?,
+            title: rows.text(4)?, address: rows.text(5)?, added: milliseconds(rows.integer(6)?, 0), guid: rows.text(7)?
+        } }
+        if item is .Ok(row) && row.id > 0 { all.push(move row) }
+    }
+    counted_tree(move all, rows.total())?
+}
+
+fn counted_tree(move all: Vec<PlaceRow>, found: u64) -> BookmarkTree fails { ReadError } {
+    let items = place_tree(move all)?
+    let taken: u64 = 0
+    for item in items { if item.role.is_none() { taken += 1 } }
+    let total = std.num.max(taken, found)
+    BookmarkTree { items: move items, total, skipped: total - taken }
+}
+
+priv fn places_root(all: Vec<PlaceRow>) -> i64 fails { ReadError } {
+    let root: i64 = 0
+    let ids: Vec<i64> = []
+    for row in all {
+        if row.id <= 0 { fail .Damaged }
+        ids.push(row.id)
+        if row.guid == "root________" {
+            if root != 0 || row.kind != 2 || row.parent != 0 { fail .Damaged }
+            root = row.id
+        }
+    }
+    if root == 0 { fail .Damaged }
+    ids.sort()
+    for i in 1..ids.len() { if ids[i] == ids[i - 1] { fail .Damaged } }
+    root
+}
+
+// Find each run of siblings without trusting file ids as indices or hash keys.
+priv fn first_child(all: Vec<PlaceRow>, id: i64) -> u64 {
+    let lo: u64 = 0
+    let hi = all.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if all[mid].parent < id { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn append_places(all: Vec<PlaceRow>, id: i64, parent: u64, depth: u64, mut left: u64, mut out: Vec<Place>) fails { ReadError } {
+    let i = first_child(all, id)
+    while left > 0 && i < all.len() && all[i].parent == id {
+        if depth > 64 { fail .Damaged }
+        let row = all[i]
+        if row.kind == 2 {
+            left -= 1
+            let at = out.len()
+            out.push(Place { parent: .Some(parent), title: row.title.clone(), added: row.added })
+            append_places(all, row.id, at, depth + 1, mut left, mut out)?
+        } else if row.kind == 1 && !row.address.is_empty() && !row.address.starts_with("place:") {
+            left -= 1
+            out.push(Place { parent: .Some(parent), title: row.title.clone(), address: row.address.clone(), added: row.added })
+        }
+        i += 1
+    }
+}
+
+fn place_tree(move all: Vec<PlaceRow>) -> Vec<Place> fails { ReadError } {
+    let root = places_root(all)?
+    all.sort_by { a, b =>
+        if a.parent != b.parent { a.parent.cmp(b.parent) }
+        else if a.position != b.position { a.position.cmp(b.position) }
+        else { a.id.cmp(b.id) }
+    }
+    let out: Vec<Place> = []
+    let left: u64 = 50000
+    for (guid, role, title) in [
+        ("toolbar_____", PlaceRole.Toolbar, "Bookmarks Toolbar"),
+        ("menu________", PlaceRole.Menu, "Bookmarks Menu"),
+        ("unfiled_____", PlaceRole.Other, "Other Bookmarks"),
+        ("mobile______", PlaceRole.Mobile, "Mobile Bookmarks")
+    ] {
+        let seen = false
+        for row in all {
+            if row.parent != root || row.guid != guid { continue }
+            if seen || row.kind != 2 { fail .Damaged }
+            seen = true
+            let at = out.len()
+            out.push(Place { title: title.clone(), role: .Some(role), added: row.added })
+            append_places(all, row.id, at, 1, mut left, mut out)?
+            if out.len() == at + 1 { let _ = out.try_pop() }
+        }
+    }
+    out
+}

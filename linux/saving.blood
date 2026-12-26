@@ -90,3 +90,25 @@ fn save_rest(handle: u64) needs { Writer, std.sys.Fs, std.sys.Stdio } {
     }
     if !saved { std.sys.Stdio.eprintln("bloodia: could not save the whole session") }
 }
+
+/// What the thread still has goes first, so that nothing older comes last. Without a store it is true only when there is no
+/// folder: one that could not be used at the start still holds what was there.
+fn save_without_trace(handle: u64, profile: app.ProfileId, what: app.Trace) -> bool needs { Writer, std.sys.Fs } {
+    Writer.finish()
+    retry_failed(handle)
+    std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        let .Some(s) = std.mem.take(mut a.store) else { return a.root.is_none() }
+        let ok = s.save_without_trace(a.browser.model, profile, what)
+        a.store = .Some(move s)
+        ok
+    }
+}
+
+/// True also when this run has no folder and saves nothing.
+fn keep_clearing(handle: u64, body: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(root) = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() } else { return true }
+    try { store.keep_clearing(root, body)?; true } catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("bloodia: could not note what is being cleared")
+        false
+    } }
+}

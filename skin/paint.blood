@@ -17,6 +17,7 @@ struct Look {
     pub pool: f32
     /// The same for the person's picture.
     pub own: f32 = 1.0
+    pub by_pointer: bool = false
     /// A press that no control takes is one on the blood.
     pub feels: bool = false
 }

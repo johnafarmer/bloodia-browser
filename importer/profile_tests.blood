@@ -1,0 +1,25 @@
+namespace importer
+
+test "profile files have a byte limit and a missing file has its own answer" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.write_text("$root/file", "sample")?
+        assert read_file(root, "file", 6)? == std.bytes.of_str("sample")
+        assert (try read_file(root, "file", 5)).err() == .Some(.Damaged)
+        assert (try read_file(root, "gone", 5)).err() == .Some(.Missing)
+        assert (try read_file(root, "../file", 6)).err() == .Some(.Damaged)
+    } }
+}
+
+test "an interrupted read starts over once and only once" {
+    let calls: u64 = 0
+    let ok = once_more<u64>() {
+        calls += 1
+        if calls == 1 { .Err(.Changed) } else { .Ok(calls) }
+    }?
+    assert ok == 2 && calls == 2
+    let result = try once_more<u64>() { calls += 1; .Err(.Changed) }
+    assert result.err() == .Some(.Damaged) && calls == 4
+}

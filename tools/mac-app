@@ -21,6 +21,7 @@ if ps -axo comm= | grep -qxF "$app/Contents/MacOS/Bloodia"; then
 fi
 blood="$(tools/get-blood)"
 engine="$(tools/get-engine)"
+ublock="$(tools/get-ublock)"
 contents="$app/Contents"
 rm -rf "$app"
 mkdir -p "$contents/MacOS" "$contents/Resources/look"
@@ -28,6 +29,7 @@ mkdir -p "$contents/MacOS" "$contents/Resources/look"
 # The helpers live inside the signed framework, relative to the app executable.
 ditto "$engine" "$contents/Frameworks"
 cp -R look/fonts look/assets "$contents/Resources/look/"
+cp -R "$ublock" "$contents/Resources/Extensions"
 cp icons/mac/Bloodia.icns "$contents/Resources/"
 cp mac/Info.plist "$contents/Info.plist"
 count="$(git rev-list --count HEAD)"

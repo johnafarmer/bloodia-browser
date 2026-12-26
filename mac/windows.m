@@ -39,7 +39,8 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
 
 @implementation BloodiaGlass
 - (NSView *)hitTest:(NSPoint)point {
-    NSView *page = [self.owner pageAt:[self.owner.canvas convertPoint:point fromView:self.superview]].tab.view;
+    NSPoint at = [self.owner.canvas convertPoint:point fromView:self.superview];
+    NSView *page = panelAt(self.owner, at) ?: [self.owner pageAt:at].tab.view;
     if (!page.superview) return nil;
     return [page hitTest:[page.superview convertPoint:point fromView:self.superview]];
 }
@@ -136,6 +137,9 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
 
 // AppKit puts the buttons back in its own place whenever it lays out the title bar.
 - (void)fit {
+    // The pages have the window's new size already, and the screen does not show it yet.
+    for (BloodiaPage *page in _pages) [page layGround];
+    groundViews(self);
     [self fitOwner];
     if (_window.styleMask & NSWindowStyleMaskFullScreen) return;
     NSButton *close = [_window standardWindowButton:NSWindowCloseButton];
@@ -216,7 +220,10 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
 
 - (void)setArea:(NSRect)area {
     _area = area;
-    for (BloodiaPage *page in [_pages arrayByAddingObjectsFromArray:_held]) page.tab.view.frame = page.frame;
+    for (BloodiaPage *page in [_pages arrayByAddingObjectsFromArray:_held]) {
+        [page layGround];
+        page.tab.view.frame = page.frame;
+    }
     [self fitOwner];
 }
 
@@ -254,8 +261,13 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
     for (BloodiaPage *page in gone) [page leave];
 }
 
+- (bool)covers:(NSPoint)point {
+    for (NSValue *box in _covers) if (NSMouseInRect(point, box.rectValue, YES)) return true;
+    return false;
+}
+
 - (BloodiaPage *)pageAt:(NSPoint)point {
-    for (NSValue *box in _covers) if (NSMouseInRect(point, box.rectValue, YES)) return nil;
+    if ([self covers:point]) return nil;
     for (BloodiaPage *page in _pages) {
         if (page.tab.view.superview && NSMouseInRect(point, NSIsEmptyRect(page.place) ? _area : page.place, YES)) return page;
     }
@@ -266,6 +278,7 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
 
 - (void)detach {
     closePicker(_window);
+    closeViews(self);
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [_glass removeFromSuperview];
     [self letGoNow];
@@ -363,6 +376,7 @@ void bloodia_cover(uint64_t ident, const float *boxes, size_t count) {
 
 void bloodia_focus_window(uint64_t ident) {
     BloodiaWindow *window = windowNumbered(ident);
+    leaveViews();
     [window.window makeFirstResponder:window.canvas];
     // Update the active text input client before AppKit delivers another key.
     [NSApp updateWindows];

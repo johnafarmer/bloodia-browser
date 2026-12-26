@@ -63,8 +63,12 @@ pub fn SettingsView.control(s: SettingsView, id: str) -> Option<ui.Id> {
             .Rows { id: own, .. } if id.is_empty() || own == id => .Some(g.child("rows-$own").child("in").child("choice-0"))
             .Options { of } => {
                 let .Some(i) = of.find_index { o => id.is_empty() || o.id == id } else { continue }
-                let part = match of[i].control { .Switch { .. } => "switch", .Slider { .. } => "grip", .Button { .. } => "button" }
+                let part = match of[i].control { .Switch { .. } => "switch", .Slider { .. } => "grip", .Button { .. } | .Choices { .. } => "button", .Question { .. } => "no", .Nothing => continue }
                 .Some(g.child("options-${of[0].id}").child("in").child("option-${of[i].id}").child("in").child(part))
+            }
+            .Extensions { key, profile, of, .. } => {
+                let .Some(i) = of.find_index { e => id.is_empty() || e.id == id } else { continue }
+                .Some(g.child("extensions-$key-$profile").child("in").child("extension-${of[i].id}").child("in").child("open"))
             }
             .Open { section } if id.is_empty() => .Some(g.child("open-${section.sign().key}"))
             _ => .None
@@ -85,10 +89,20 @@ pub fn SettingsShape.setting_at(at: SettingsShape, s: SettingsView, y: f32) -> s
                 let row = g.option(of, i).offset(g.at.x, g.at.y)
                 if y >= row.y && y <= row.bottom() { return of[i].id.clone() }
             }
+            .Extensions { of, .. } => for i in 0..of.len() {
+                let row = entry_spot(g.at, of, i)
+                if y >= row.y && y <= row.bottom() { return of[i].id.clone() }
+            }
             _ => {}
         }
     }
     ""
+}
+
+/// Where the choices of the option `id` open in the window: their right edge under the button's, 5 below it.
+pub fn SettingsShape.choices_spot(at: SettingsShape, s: SettingsView, id: str) -> Option<(f32, f32)> {
+    let row = at.spot(s, id)?
+    .Some((at.area.x + row.right() - 16.0 - CHOICES_W, at.area.y + row.bottom() - 17.0 + 5.0 - s.scroll))
 }
 
 /// Where the setting `id` stands on the page, for `scroll_to_setting`.
@@ -100,6 +114,12 @@ pub fn SettingsShape.spot(at: SettingsShape, s: SettingsView, id: str) -> Option
             .Options { of } => {
                 let .Some(i) = of.find_index { o => o.id == id } else { continue }
                 return .Some(at.groups[n].option(of, i).offset(at.groups[n].at.x, at.groups[n].at.y))
+            }
+            .Reach { .. } if id == REACH_FIRST => return .Some(ui.Rect.new(at.groups[n].at.x, at.groups[n].at.y, at.groups[n].at.w, REACH_ROW))
+            .Reach { of } if id == REACH => return .Some(of.chosen_spot(at.groups[n].at))
+            .Extensions { of, .. } => {
+                let .Some(i) = of.find_index { e => e.id == id } else { continue }
+                return .Some(entry_spot(at.groups[n].at, of, i))
             }
             _ => {}
         }

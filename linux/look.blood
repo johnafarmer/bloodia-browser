@@ -25,7 +25,7 @@ pub extern service Desktop {
 }
 
 /// `look/` and `icon.png` lie beside the library; see `tools/linux-app`.
-priv fn beside(name: str) -> str needs { Desktop } { std.path.join(Desktop.folder().to_str() ?? "", name) }
+fn beside(name: str) -> str needs { Desktop } { std.path.join(Desktop.folder().to_str() ?? "", name) }
 
 /// Gives a new window its font, pictures and icon. Without them Bloodia still works, and says what is missing.
 fn dress(mut window: ui.Window, x11: bool) -> skin.Art needs { ui.WindowHost, ui.NativeWindowHost, std.sys.Fs, std.sys.Stdio, Desktop } {
@@ -97,6 +97,7 @@ fn check_frame(handle: u64, window: app.WindowId) needs { Live } {
     if was == now { return }
     if was.framed != now.framed { handle_events(handle, [app.Event.Tick]) }
     if was.filled != now.filled { handle_events(handle, [app.Event.WindowFilled { window, on: now.filled }]) }
+    if was.maximized != now.maximized { handle_events(handle, [app.Event.WindowMaximized { window, on: now.maximized }]) }
     if (was.maximized != now.maximized || was.filled != now.filled) && !is_x11(handle) { cover_wayland(handle, window) }
     if was.active != now.active { handle_events(handle, [if now.active { app.Event.WindowFocused { window } } else { app.Event.WindowBlurred { window } }]) }
 }

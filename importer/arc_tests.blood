@@ -1,0 +1,75 @@
+namespace importer
+
+priv fn example_arc() -> str {
+    json("""
+    {'sidebar':{'containers':[{'littleBrowser':{}},{'items':[]},{'global':{}},{
+        'spaces':['a',{'id':'a','title':'Notes','profile':{'default':true},
+            'newContainerIDs':[{'pinned':{}},'pins',{'unpinned':{}},'today'],
+            'containerIDs':['pinned','pins']},
+          {'id':'b','profile':{'custom':{'_0':{'directoryBasename':'Profile 1'}}},'containerIDs':['unpinned','work']},
+          {'id':'c','isPrivate':true,'containerIDs':['unpinned','secret']}],
+        'topAppsContainerIDs':[{'default':true},'fav'],
+        'items':['pins',{'id':'pins','childrenIds':['f','f']},
+          {'id':'f','parentID':'pins','title':'Later','data':{'list':{}},'childrenIds':['f','p']},
+          {'id':'p','title':'Custom','data':{'tab':{'savedURL':'a','savedTitle':'Page'}}},
+          {'id':'adopt','parentID':'pins','data':{'tab':{'savedURL':'b'}}},
+          {'id':'today','childrenIds':['s','bad','hidden','other']},
+          {'id':'s','data':{'splitView':{}},'childrenIds':['one','two']},
+          {'id':'one','data':{'tab':{'savedURL':'c'}}},
+          {'id':'two','data':{'tab':{'savedURL':'d'}}},
+          {'id':'bad','data':{'tab':{'savedURL':0}}},
+          {'id':'hidden','isPrivate':false,'isPrivate':true,'data':{'tab':{'savedURL':'hidden'}}},
+          {'id':'archived','parentID':'today','data':{'tab':{'savedURL':'archived'}}},
+          {'id':'fav','childrenIds':['star']},{'id':'star','data':{'tab':{'savedURL':'e'}}},
+          {'id':'work','childrenIds':['other']},{'id':'other','parentID':'work','data':{'tab':{'savedURL':'f'}}},
+          {'id':'secret','childrenIds':['private']},{'id':'private','data':{'tab':{'savedURL':'secret'}}}]
+    }]}}
+    """)
+}
+
+test "one sidebar, separate profiles, only listed public tabs and ordered pins" {
+    let bytes = std.bytes.of_str(example_arc())
+    let a = read_arc(bytes, "Default")?
+    assert a.bookmarks.tree.bar.len() == 1 && a.bookmarks.tree.bar[0].address == "e"
+    let pins = a.bookmarks.tree.other
+    assert pins.len() == 4 && pins[0].title == "Notes" && pins[1].title == "Later"
+    assert pins[2].depth == 2 && pins[2].address == "a" && pins[2].title == "Custom"
+    assert pins[3].depth == 1 && pins[3].address == "b"
+    assert a.tabs.tabs.len() == 2 && a.tabs.skipped == 1
+    assert a.tabs.tabs[0].address == "c" && a.tabs.tabs[1].address == "d"
+    assert a.tabs.groups[0].title == "Notes" && a.tabs.tabs[1].group == "a"
+    let b = read_arc(bytes, "Profile 1")?
+    assert b.tabs.tabs.len() == 1 && b.tabs.tabs[0].address == "f"
+    assert b.bookmarks.tree.bar.is_empty() && b.bookmarks.tree.other.is_empty()
+    assert read_arc(bytes, "Profile 2")?.tabs.tabs.is_empty()
+    assert (try read_arc(bytes[0..bytes.len() - 10], "Default")).is_err()
+}
+
+test "the sidebar is a plain file beside User Data" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("sidebar")?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        let profile = "$root/Arc/User Data/Default"
+        put("$profile/History", "x")?
+        put("$root/Arc/StorableSidebar.json", example_arc())?
+        assert arc_sidebar(profile)?.tabs.tabs.len() == 2
+        put("$root/elsewhere", example_arc())?
+        std.sys.Fs.make_dir_all("$root/Other/User Data/Default")?
+        std.sys.Fs.symlink("$root/elsewhere", "$root/Other/StorableSidebar.json")?
+        assert (try arc_sidebar("$root/Other/User Data/Default")).err() == .Some(.Damaged)
+    } }
+}
+
+test "a private container or an unknown profile never defaults to a public space" {
+    let source = example_arc()
+    for changed in [
+        source.replace(json("'global':{}"), json("'incognito':{}")),
+        source.replace(json("'default':true"), json("'default':false")),
+        source.replace(json("'default':true"), json("'custom':{'_0':{}}")),
+        source.replace(json("'id':'a'"), json("'id':'a','isPrivateWindow':true"))
+    ] {
+        let sidebar = read_arc(std.bytes.of_str(changed), "Default")?
+        assert sidebar.tabs.tabs.is_empty() && sidebar.bookmarks.tree.other.is_empty()
+    }
+}

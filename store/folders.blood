@@ -1,6 +1,6 @@
 /// Where Bloodia keeps its things.
 ///
-///     ROOT/state/                     the session and each profile's history, written by this package
+///     ROOT/state/                     the session, and each profile's history and bookmarks, written by this package
 ///     ROOT/Chromium/Default/          the default profile's cookies, logins and site data, written by the engine
 ///     ROOT/Chromium/Profile NAME/     the same for any other profile, NAME being `ProfileId.engine_name`
 ///

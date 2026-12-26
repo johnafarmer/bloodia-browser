@@ -1,0 +1,146 @@
+namespace importer
+
+/// Easier to read than one line for each field.
+fn lines(all: Vec<app.SavedBookmark>) -> Vec<str> { ["${s.depth} ${s.title}|${s.address}|${s.added}" for s in all] }
+
+fn read_html(text: str) -> ReadBookmarks fails { ReadError } { html_bookmarks(std.bytes.of_str(text))? }
+
+const CHROME: str = r#"{"checksum":"0","roots":{
+ "bookmark_bar":{"children":[
+   {"date_added":"13344473600000000","guid":"g","id":"5","name":"Caf\u00e9 \ud83c\udf77","type":"url","url":"https://a.test/"},
+   {"children":[{"name":"Inner","type":"url","url":"https://b.test/"},{"children":[],"name":"Empty","type":"folder"}],"date_added":"0","name":"Tools","type":"folder"}],
+   "name":"Bookmarks bar","type":"folder"},
+ "other":{"children":[{"type":"url","name":"Flags","url":"chrome://flags/","date_added":"x"},{"type":"url","name":"No address"},{"type":"gap"},7],"name":"Other","type":"folder"},
+ "synced":{"children":[{"type":"url","name":"Phone","url":"https://p.test/"}],"name":"Mobile","type":"folder"},
+ "later":{"children":[{"type":"url","name":"?","url":"https://q.test/"}]}},"version":1}"#
+
+test "Chromium's bookmarks come with folders, titles and dates, the phone's in a folder of their own" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$h/p")?
+        put("$h/p/Bookmarks", CHROME)?
+        let read = chromium_bookmarks("$h/p")?
+        assert lines(read.tree.bar) == ["0 Caf\u{e9} \u{1f377}|https://a.test/|1700000000000", "0 Tools||0", "1 Inner|https://b.test/|0", "1 Empty||0"]
+        assert lines(read.tree.other) == ["0 Flags|chrome://flags/|0", "0 Mobile bookmarks||0", "1 Phone|https://p.test/|0"]
+        assert read.left == 0 && !read.part
+        put("$h/p/AccountBookmarks", json("{'roots':{'bookmark_bar':{'children':[{'type':'url','name':'Mine','url':'https://m.test/'}]}}}"))?
+        let both = chromium_bookmarks("$h/p")?
+        assert both.tree.bar.len() == 5 && both.tree.bar[4].title == "Mine" && !both.part
+        // A damaged one of the two is told, and spoils nothing of the other.
+        put("$h/p/Bookmarks", CHROME[0..500].clone())?
+        let one = chromium_bookmarks("$h/p")?
+        assert lines(one.tree.bar) == ["0 Mine|https://m.test/|0"] && one.tree.other.is_empty() && one.part
+    } }
+}
+
+test "a file that is damaged, missing, too deep or a link to elsewhere gives one plain reason" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$h/p")?
+        assert (try chromium_bookmarks("$h/p")) == .Err(.Missing)
+        let deep = "{'roots':{'other':{'children':"
+        for _ in 0..5000 { deep.push("[{'children':") }
+        for text in ["", "{}", "[]", "nonsense", "{'roots':7}", "{'roots':{'other':{'children':[", deep] {
+            put("$h/p/Bookmarks", json(text))?
+            assert (try chromium_bookmarks("$h/p")) == .Err(.Damaged)
+        }
+        std.sys.Fs.remove("$h/p/Bookmarks")?
+        put("$h/private/Bookmarks", CHROME)?
+        std.sys.Fs.symlink("$h/private/Bookmarks", "$h/p/Bookmarks")?
+        assert (try chromium_bookmarks("$h/p")) == .Err(.Damaged)
+        assert (try bookmarks_file("$h/none.html")) == .Err(.Missing)
+        put("$h/x.html", "just words")?
+        assert (try bookmarks_file("$h/x.html")) == .Err(.Damaged)
+    } }
+}
+
+fn into(folder: app.BookmarkId) -> app.BookmarkPlace { .Into { folder } }
+
+test "what Bloodia writes comes back as the same tree" {
+    let b = app.Bookmarks.new()
+    let _ = b.save("https://a.test/?q=\"x\"&amp;y='1'", "A <b>&amp; \"c\"</b> </A>", into(app.BOOKMARKS_BAR), 1700000001000)
+    let top = b.make_folder("Tools & <DL>", into(app.BOOKMARKS_BAR), 1700000002000) ?? app.OTHER_BOOKMARKS
+    let _ = b.save("https://b.test/", "", into(top), 1700000003000)
+    let _ = b.make_folder("Empty", into(top), 1700000004000)
+    let _ = b.save("https://c.test/", "\u{1f377} caf\u{e9}", into(app.BOOKMARKS_BAR), 1700000005000)
+    let at = app.OTHER_BOOKMARKS
+    for i in 0..app.MAX_BOOKMARK_DEPTH - 1 { at = b.make_folder("$i", into(at), 1700000006000) ?? at }
+    let _ = b.save("https://deep.test/", "Deep", into(at), 1700000007000)
+    assert read_html(b.to_html())?.tree == b.to_saved()
+    assert read_html(app.Bookmarks.new().to_html())?.tree == app.Bookmarks.new().to_saved()
+}
+
+test "files of Chrome, Firefox and Safari are read, with what each writes in its own way" {
+    let chrome = read_html("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p>\n<DT><H3 ADD_DATE=\"1\" PERSONAL_TOOLBAR_FOLDER=\"true\">Bar</H3>\n<DL><p>\n<DT><A HREF=\"https://a.test/\" ADD_DATE=\"1700000000\" ICON=\"a>b=\">A</A>\n</DL><p>\n<DT><H3>Rest</H3>\n<DL><p>\n<DT><A HREF=\"https://b.test/\">B</A>\n</DL><p>\n<DT><A HREF=\"https://c.test/\">C</A>\n</DL><p>\n")?
+    assert lines(chrome.tree.bar) == ["0 A|https://a.test/|1700000000000"]
+    assert lines(chrome.tree.other) == ["0 Rest||0", "1 B|https://b.test/|0", "0 C|https://c.test/|0"]
+    let firefox = read_html("<DL><p><DT><A HREF=\"place:sort=8\">Most visited</A><DT><A HREF=\"https://a.test/\" TAGS=\"x\">A</A><DD>About it\n<HR><DT><H3 UNFILED_BOOKMARKS_FOLDER=\"true\">Other</H3><DL><p><DT><A HREF=\"https://b.test/\">B</A></DL></DL>")?
+    assert lines(firefox.tree.other) == ["0 A|https://a.test/|0", "0 B|https://b.test/|0"]
+    let safari = read_html("<DL><p><DT><H3 FOLDED id=\"com.apple.FavoritesBar\">Favorites</H3><DL><p><DT><A HREF='https://a.test/'>A</A></DL><p></DL>")?
+    assert lines(safari.tree.bar) == ["0 A|https://a.test/|0"]
+}
+
+test "Firefox's toolbar is the bar, and its menu keeps its folder" {
+    let places = [
+        Place { title: "Bookmarks Toolbar", role: .Some(.Toolbar), added: 1 }
+        Place { parent: .Some(0), title: "Tools", added: 2 }
+        Place { parent: .Some(1), title: "A", address: "https://a.test/", added: 3 }
+        Place { parent: .Some(0), title: "B", address: "https://b.test/", added: 4 }
+        Place { title: "Bookmarks Menu", role: .Some(.Menu), added: 5 }
+        Place { parent: .Some(4), title: "C", address: "https://c.test/", added: 6 }
+        Place { title: "Other Bookmarks", role: .Some(.Other), added: 7 }
+        Place { parent: .Some(6), title: "D", address: "https://d.test/", added: 8 }
+    ].to_vec()
+    let tree = firefox_tree(places)
+    assert is_tree(tree.bar) && lines(tree.bar) == ["0 Tools||2", "1 A|https://a.test/|3", "0 B|https://b.test/|4"]
+    assert is_tree(tree.other) && lines(tree.other) == ["0 Bookmarks Menu||5", "1 C|https://c.test/|6", "0 D|https://d.test/|8"]
+}
+
+test "odd and broken text is read as far as it goes" {
+    let odd = read_html("<dl><dt><a HREF=x href=y>1 < 2 <b>&#65;&#x42;</b> &bogus; &amp;lt; &#0; &#xD800;<dt><h3>Never closed<dl><a href=\"https://n.test/\">N</dl></dl></dl></dl><a href=\"https://after.test/\">After")?
+    assert lines(odd.tree.other) == ["0 1 < 2 AB &bogus; &lt; &#0; &#xD800;|x|0", "0 Never closed||0", "1 N|https://n.test/|0", "0 After|https://after.test/|0"]
+    assert lines(html_bookmarks(b"<DL><A HREF=x>caf\xe9 \x93q\x94</A></DL>")?.tree.other) == ["0 caf\u{e9} \u{201c}q\u{201d}|x|0"]
+    assert read_html("<DL><A HREF=\"x")?.tree.other.len() == 1 && read_html("<DL><!-- <A HREF=x>")?.tree.other.is_empty()
+}
+
+test "folders deeper than Bloodia has them go into the last that fits, and lists without end do no harm" {
+    let text = ""
+    for i in 0..3000 { text.push("<DL><H3>$i</H3>") }
+    text.push("<DL><A HREF=\"https://a.test/\">A</A>")
+    for _ in 0..3001 { text.push("</DL>") }
+    text.push("<A HREF=\"https://b.test/\">B</A>")
+    let read = read_html(text)?
+    let last = read.tree.other.len() - 1
+    assert last == 65 && read.tree.other[64].depth == 64 && read.tree.other[last].depth == 0 && read.tree.other[last].title == "B"
+}
+
+/// Whether each one has a folder right above it to lie in.
+fn is_tree(all: Vec<app.SavedBookmark>) -> bool {
+    let most: u64 = 0
+    for s in all {
+        if s.depth > most { return false }
+        most = s.depth + if s.address.is_empty() { 1 } else { 0 }
+    }
+    true
+}
+
+test "any damage to a file ends in a tree or a reason" (seed: u64) {
+    let b = app.Bookmarks.new()
+    let _ = b.save("https://a.test/?a&b", "A & <b> \u{1f377}", .Into { folder: app.BOOKMARKS_BAR }, 1700000001000)
+    let _ = b.make_folder("F", .Into { folder: app.BOOKMARKS_BAR }, 1)
+    let files = [std.bytes.of_str(b.to_html()), std.bytes.of_str(CHROME)]
+    let g = std.tape.fresh(seed)
+    let still_read: u64 = 0
+    for round in 0..300 {
+        let bytes = files[round % 2].clone()
+        for _ in 0..1 + g.pick(6) { bytes[g.pick(bytes.len())] = if g.pick(2) == 0 { b"<>/=\"'&;{}[],:"[g.pick(14)] } else { g.pick(256).to_u8() } }
+        bytes.truncate(1 + g.pick(bytes.len()))
+        if (try html_bookmarks(bytes)) is .Ok(read) { still_read += 1; assert is_tree(read.tree.bar) && is_tree(read.tree.other) }
+        if (try read_roots(bytes, mut Reader { out: [], left: 0 })) is .Ok(r) { assert is_tree(r.bar) && is_tree(r.other) && is_tree(r.phone) }
+    }
+    assert still_read > 0
+}

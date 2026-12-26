@@ -4,6 +4,9 @@ namespace app
 
 priv const TIMER: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
 
+/// Where the popup's page begins. Linux has 28 more above it, for the title bar.
+priv fn page_top() -> f32 { if System.current() == .Mac { 173.0 } else { 201.0 } }
+
 /// Two tabs, the second shown, and an extension with a button there.
 priv fn with_timer() -> Browser {
     let b = browsing(2)
@@ -36,11 +39,12 @@ test "the frame comes with the page's first size, the page goes where it says, a
     let b = with_timer()
     assert b.pops() == "open-view 1 Popup chrome-extension://$TIMER/p.html, focus-window"
     assert b.frame_size().is_none() && b.screens[0].chrome.covers.is_empty()
-    assert b.sized(1, 240, 176) == "cover 1, place-view 1 34.0 201.0 240.0 176.0"
+    let top = page_top()
+    assert b.sized(1, 240, 176) == "cover 1, place-view 1 34.0 $top 240.0 176.0"
     assert b.frame_size() == .Some((240.0, 176.0, true)) && b.view(b.window(0)).popup is .Some(p) && p.name == "It"
     // The same word again changes nothing.
     assert b.sized(1, 240, 176) == ""
-    assert b.sized(1, 240, 300).contains("place-view 1 34.0 201.0 240.0 300.0")
+    assert b.sized(1, 240, 300).contains("place-view 1 34.0 $top 240.0 300.0")
     assert b.wake_at().is_none()
 }
 
@@ -114,6 +118,25 @@ test "any other panel takes its place" {
     }
 }
 
+test "what takes the place of a popup that was typed in takes the keyboard too" {
+    for command in [Command.OpenCommandBar, .OpenProfileMenu, .OpenDownloads, .FindInPage] {
+        let b = with_timer()
+        b.ext.popup_takes_keys = true
+        let _ = b.pops()
+        let _ = b.sized(1, 240, 176)
+        let ops = b.send(.Do { command })
+        assert (command, ops.contains("close-view 1") && ops.contains("focus-window") && !ops.contains("focus-view")) == (command, true)
+    }
+}
+
+test "an extension that opens its popup again keeps the one there is" {
+    let b = with_timer()
+    let _ = b.pops()
+    let _ = b.sized(1, 240, 176)
+    let ops = brief(b.on(.Extension { news: .Pressed { page: b.page_at(1), extension: TIMER, opens: .Some(.Popup) } }))
+    assert ops == "" && b.frame_size() == .Some((240.0, 176.0, true))
+}
+
 test "a download that begins leaves it open" {
     let b = with_timer()
     let _ = b.pops()
@@ -127,10 +150,12 @@ test "it gets the room there is, moves with the window, and closes with a word w
     let w = b.window(0)
     let _ = b.pops()
     let ops = b.sized(1, 800, 600)
+    // Right below the window's buttons, which it would reach on Linux.
+    let tall: f32 = if System.current() == .Mac { 499.0 } else { 497.0 }
     // The window is 800 by 600.
-    assert ops.contains(" 757.0 376.0")
-    assert brief(b.on(.WindowResized { window: w, width: 700.0, height: 600.0 })).contains(" 657.0 376.0")
-    let gone = brief(b.on(.WindowResized { window: w, width: 700.0, height: 200.0 }))
+    assert ops.contains(" 757.0 $tall")
+    assert brief(b.on(.WindowResized { window: w, width: 700.0, height: 600.0 })).contains(" 657.0 $tall")
+    let gone = brief(b.on(.WindowResized { window: w, width: 700.0, height: 120.0 }))
     assert gone.contains("close-view 1") && b.screens[0].chrome.notice == "Make the window larger to open It"
 }
 
@@ -161,19 +186,22 @@ test "a page that fills the screen takes it away, and so does the end of the win
     assert c.ext.views.is_empty()
 }
 
-test "the head has the button's own picture, else the extension's, under an address of its own" {
+test "the head has the button's own picture, else the extension's, and its gear leads to the extension's page" {
     let b = with_timer()
     let _ = b.pops()
     let _ = b.sized(1, 240, 176)
-    assert b.missing_pictures(b.window(0)).is_empty()
+    let w = b.window(0)
+    assert b.missing_faces(w).is_empty()
     b.has_extensions(DEFAULT_PROFILE, [Extension { icon: [1, 2, 3], ..plain_extension(TIMER) }])
-    let missing = b.missing_pictures(b.window(0))
-    assert missing.len() == 1 && missing[0].1 == [1, 2, 3] && missing[0].0.starts_with("extension:")
-    b.set_picture(b.window(0), missing[0].0, ui.ImageId.none())
-    assert b.missing_pictures(b.window(0)).is_empty()
+    let missing = b.missing_faces(w)
+    assert missing.len() == 1 && missing[0].1 == [1, 2, 3]
+    b.set_face(w, missing[0].0, ui.ImageId.none())
+    assert b.missing_faces(w).is_empty()
     let _ = b.on(.Extension { news: .Buttons { page: b.page_at(1), buttons: [ExtensionButton { id: TIMER, icon: [4], popup: "chrome-extension://$TIMER/p.html" }] } })
-    let own = b.missing_pictures(b.window(0))
+    let own = b.missing_faces(w)
     assert own.len() == 1 && own[0].1 == [4]
+    let _ = b.send(.Did { act: .OpenPopupSettings })
+    assert b.view(w).popup.is_none() && b.screens[0].chrome.extension_page == .Some(ExtensionPage { id: TIMER })
 }
 
 /// A password for the shown page may be kept, and the person has seen that for long enough to answer.
@@ -198,7 +226,7 @@ test "the offer to keep a password makes way for the popup, and is read anew aft
         match way {
             0 => { let _ = b.send(.Did { act: .ClosePopup }) }
             1 => { let _ = b.on(.Extension { news: .ViewClosed { view: ViewId { n: 1 } } }) }
-            _ => { let _ = b.on(.WindowResized { window: b.window(0), width: 700.0, height: 200.0 }) }
+            _ => { let _ = b.on(.WindowResized { window: b.window(0), width: 700.0, height: 100.0 }) }
         }
         assert b.frame_size().is_none() && b.sees_offer() == .Some(false)
         assert !b.send(.Did { act: .AnswerOffer { n: 7, reply: .Keep } }).contains("offer")
@@ -213,4 +241,56 @@ test "an offer that comes while the popup is open waits behind it" {
     assert b.frame_size().is_some() && b.sees_offer().is_none() && b.offers.len() == 1
     let _ = b.send(.Did { act: .ClosePopup })
     assert b.sees_offer() == .Some(false)
+}
+
+priv fn Browser.sees_strip(b: Browser) -> Option<bool> { if b.view(b.window(0)).strip is .Some(s) { .Some(s.ready) } else { .None } }
+
+priv fn Browser.later(mut b: Browser, ms: u64) {
+    b.set_clock(b.clock + ms)
+    let _ = b.on(.Tick)
+}
+
+test "a page's question makes way for the popup, and is read anew however the popup goes" {
+    for way in 0..4 {
+        let b = with_timer()
+        let _ = b.on(.WindowFocused { window: b.window(0) })
+        let _ = b.on(.Asked { ask: wants("p1", b.page_at(1), ["camera"]) })
+        b.later(skin.STRIP_WAIT_MS)
+        assert b.sees_strip() == .Some(true)
+        let _ = b.pops()
+        assert b.sees_strip().is_none()
+        let _ = b.sized(1, 700, 176)
+        b.later(5000)
+        // Neither the strip it had nor one that nobody sees can be answered.
+        for n in 0u64..4 { assert !b.send(.Did { act: .Answer { n, reply: .Allow } }).contains("answer p1") }
+        assert b.sees_strip().is_none() && b.asks.len() == 1
+        match way {
+            0 => { let _ = b.send(.Did { act: .ClosePopup }) }
+            1 => { let _ = b.on(.Extension { news: .ViewClosed { view: ViewId { n: 1 } } }) }
+            2 => { let _ = b.on(.PagePressed { window: b.window(0), page: .Some(b.page_at(1)) }) }
+            _ => { let _ = b.on(.WindowResized { window: b.window(0), width: 700.0, height: 100.0 }) }
+        }
+        assert (way, b.frame_size().is_none() && b.sees_strip() == .Some(false)) == (way, true)
+        let n = b.screens[0].chrome.strip.n
+        assert !b.send(.Did { act: .Answer { n, reply: .Allow } }).contains("answer p1")
+        b.later(skin.STRIP_WAIT_MS)
+        assert b.send(.Did { act: .Answer { n, reply: .Allow } }).contains("answer p1 allow")
+    }
+}
+
+test "a question of the other half of a pair waits behind the popup too, also one that comes meanwhile" {
+    let b = with_timer()
+    let _ = b.on(.WindowFocused { window: b.window(0) })
+    let first = b.page_at(1)
+    let _ = b.send(.Do { command: .SplitPane })
+    let _ = b.send(.Go { address: "https://9.test/" })
+    b.open_all()
+    b.ext.last_view += 1
+    b.ext.views.push(ExtensionView { id: ViewId { n: b.ext.last_view }, window: b.window(0), kind: .Popup, extension: TIMER, page: b.shown_page(b.window(0)) ?? first })
+    b.hang_popup(b.window(0), ViewId { n: b.ext.last_view })
+    let _ = b.on(.Asked { ask: wants("p1", first, ["camera"]) })
+    b.later(5000)
+    assert b.screens[0].chrome.popup.is_some() && b.sees_strip().is_none()
+    let _ = b.send(.Did { act: .ClosePopup })
+    assert b.sees_strip() == .Some(false)
 }

@@ -1,0 +1,332 @@
+/// Extensions' popups and side panels. The page is the engine's own window, which the engine knows by a key of its own.
+///
+/// **A popup** lies above what Bloodia draws.
+///
+/// On Wayland the engine says a popup's size only once it has a place. So it first gets a small one below the window, behind
+/// the sidebar, which is there whenever a popup is open. It comes above when it has drawn at its size, and so never shows white. On
+/// X11 it stays where the engine parked it until it has had a frame's time to draw.
+///
+/// **A side panel** lies where web pages do. On Wayland it is below the window from the start, and Bloodia paints its place until
+/// the panel has drawn. On X11 it is above the window like every page, and what covers it is cut out of it. **The first thing the
+/// engine draws there is an empty white page**, which would flash in a dark window, and nothing says when the panel's own page has
+/// followed. So Bloodia waits a moment longer than that takes.
+namespace linux
+
+@derive(Copy)
+struct ExtensionPage {
+    view: app.ViewId
+    window: app.WindowId
+    kind: app.ViewKind = .Popup
+    /// Its wl_surface or XID, once the engine named it.
+    native: u64 = 0
+    /// Where it is to be, and since which placement on Wayland.
+    frame: Option<app.PageFrame> = .None
+    placement: u64 = 0
+    /// It is in the window, and a popup above it.
+    up: bool = false
+    /// The browser knows that the panel's page is there.
+    told: bool = false
+    /// When it is told at the latest, or on X11 when the panel comes into sight.
+    due: u64 = 0
+    /// The panel has drawn something.
+    begun: bool = false
+    /// Counts the times it was attached, on Wayland.
+    generation: u64 = 0
+}
+
+/// How long it may stay out of sight without having drawn, in case the engine never says so.
+priv const LATEST_US: u64 = 300000
+/// From a panel's empty page to its own, with time to spare.
+priv const EMPTY_MS: u64 = 100
+/// The same on X11, where nothing says when the empty page is there: from its size on.
+priv const UNSEEN_MS: u64 = 250
+/// For a panel that never draws.
+priv const NEVER_MS: u64 = 1500
+
+/// Has the panel come into sight by then, whatever happens.
+priv fn panel_due(handle: u64, view: app.ViewId, within: u64) needs { Live } {
+    let at = steady_ms() + within
+    std.hot.with_box_mut<App, ()>(handle) { mut a => if a.view_index(view) is .Some(v) { a.views[v].due = at } }
+    let _ = table_of(handle).post_task(within * 1000 + 500, Callbacks.views(), handle)
+}
+
+fn view_key(view: app.ViewId) -> str { "view-${view.n}" }
+
+fn view_of_key(key: str) -> Option<app.ViewId> {
+    if !key.starts_with("view-") { return .None }
+    .Some(app.ViewId { n: std.num.parse_u64(key[5..key.len()]) ?? return .None })
+}
+
+fn App.view_index(a: App, view: app.ViewId) -> Option<u64> { a.views.find_index { v => v.view == view } }
+
+fn view_told(handle: u64, news: app.ExtensionNews) needs { Live } { handle_events(handle, [app.Event.Extension { news: news.clone() }]) }
+
+fn open_view(handle: u64, view: app.ViewId, window: app.WindowId, page: app.PageId, profile: app.ProfileId, address: str, kind: app.ViewKind) needs { Live } {
+    let parent = if window_of(handle, window) is .Some(w) { w.parent } else { 0 }
+    if parent == 0 { return view_told(handle, .ViewClosed { view, failed: true }) }
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.views.push(ExtensionPage { view, window, kind }) }
+    let word = if kind == .Popup { "popup" } else { "sidePanel" }
+    let args = "{\"op\":\"openExtensionView\",\"url\":${quoted(address)},\"profile\":${quoted(profile.engine_name())},\"kind\":\"$word\",\"key\":\"${view_key(view)}\",\"source\":\"${page_key(page)}\"}"
+    request(handle, "window.op", args, parent, .AboutExtensions { what: .Opened { view } })
+}
+
+/// The engine has the page, or could not make it.
+fn view_opened(handle: u64, view: app.ViewId, text: str) needs { Live } {
+    let window = window_of_view(handle, view)
+    if window.is_none() { return }
+    if refused(text) || text.contains("\"tab\":null") { return view_gone(handle, view, true) }
+    request(handle, "tab.op", "{\"key\":\"${view_key(view)}\",\"op\":\"nativeView\"}", parent_of_view(handle, view), .AboutExtensions { what: .Native { view } })
+}
+
+fn view_named(handle: u64, view: app.ViewId, text: str) needs { Live } {
+    let native = view_id(text)
+    if window_of_view(handle, view).is_none() { return }
+    let early = std.hot.with_box_mut<App, Option<app.PageFrame>>(handle) { mut a =>
+        let .Some(v) = a.view_index(view) else { return .None }
+        a.views[v].native = native
+        std.mem.take(mut a.views[v].frame)
+    }
+    if native == 0 { close_view(handle, view); return view_gone(handle, view, true) }
+    // A popup's size may have come first, and a panel's place always does.
+    if is_x11(handle) || kind_of(handle, view) == .Panel { if early is .Some(frame) { place_view(handle, view, frame) }; return }
+    let at = app.PageFrame { x: 20.0, y: 180.0, width: 25.0, height: 25.0 }
+    if attach_view(handle, view, at) { size_view(handle, view, at) }
+}
+
+priv fn kind_of(handle: u64, view: app.ViewId) -> app.ViewKind { std.hot.with_box<App, app.ViewKind>(handle) { a => if a.view_index(view) is .Some(v) { a.views[v].kind } else { .Popup } } }
+
+/// Gives it a place in the window on Wayland, below what Bloodia draws. False when the window has none, and it is closed then.
+priv fn attach_view(handle: u64, view: app.ViewId, at: app.PageFrame) -> bool needs { Live } {
+    let native = native_of(handle, view)
+    if ui.NativeWindowHost.wayland_child(host_of_view(handle, view), native, at.x.to_i32(), at.y.to_i32()) == 0 {
+        close_view(handle, view)
+        view_told(handle, .ViewClosed { view, failed: true })
+        return false
+    }
+    let generation = std.hot.with_box_mut<App, u64>(handle) { mut a =>
+        let .Some(v) = a.view_index(view) else { return 0 }
+        a.views[v].generation += 1
+        a.views[v].generation
+    }
+    request(handle, "page.attached", "{\"view\":\"$native\",\"generation\":\"$generation\",\"attached\":true}", parent_of_view(handle, view), .Nothing)
+    true
+}
+
+priv fn detach_view(handle: u64, view: app.ViewId) needs { Live } {
+    let (native, generation) = std.hot.with_box<App, (u64, u64)>(handle) { a => if a.view_index(view) is .Some(v) { (a.views[v].native, a.views[v].generation) } else { (0, 0) } }
+    if native == 0 || is_x11(handle) { return }
+    request(handle, "page.attached", "{\"view\":\"$native\",\"generation\":\"$generation\",\"attached\":false}", parent_of_view(handle, view), .Nothing)
+    ui.NativeWindowHost.wayland_drop_child(host_of_view(handle, view), native)
+}
+
+priv fn window_of_view(handle: u64, view: app.ViewId) -> Option<app.WindowId> {
+    std.hot.with_box<App, Option<app.WindowId>>(handle) { a => .Some(a.views[a.view_index(view)?].window) }
+}
+
+priv fn parent_of_view(handle: u64, view: app.ViewId) -> u64 {
+    let .Some(window) = window_of_view(handle, view) else { return 0 }
+    if window_of(handle, window) is .Some(w) { w.parent } else { 0 }
+}
+
+priv fn host_of_view(handle: u64, view: app.ViewId) -> u64 {
+    let .Some(window) = window_of_view(handle, view) else { return 0 }
+    if window_of(handle, window) is .Some(w) { w.host } else { 0 }
+}
+
+/// Has the engine draw it for this place, on Wayland.
+priv fn size_view(handle: u64, view: app.ViewId, f: app.PageFrame) needs { Live } {
+    let (native, seq) = std.hot.with_box_mut<App, (u64, u64)>(handle) { mut a =>
+        a.placements += 1
+        let .Some(v) = a.view_index(view) else { return (0, 0) }
+        a.views[v].placement = a.placements
+        (a.views[v].native, a.placements)
+    }
+    let clip = "\"clipX\":0,\"clipY\":0,\"clipWidth\":${f.width},\"clipHeight\":${f.height}"
+    request(handle, "page.place", "{\"view\":\"$native\",${bounds(f)},$clip,\"seq\":\"$seq\"}", parent_of_view(handle, view), .Nothing)
+}
+
+fn place_view(handle: u64, view: app.ViewId, frame: app.PageFrame) needs { Live } {
+    let (native, up, first) = std.hot.with_box_mut<App, (u64, bool, bool)>(handle) { mut a =>
+        let .Some(v) = a.view_index(view) else { return (0, false, false) }
+        let first = a.views[v].frame.is_none()
+        a.views[v].frame = .Some(frame)
+        (a.views[v].native, a.views[v].up, first)
+    }
+    if native == 0 { return }
+    if !is_x11(handle) && kind_of(handle, view) == .Panel { return place_panel_wayland(handle, view, frame, up) }
+    if is_x11(handle) {
+        if up { put_view(handle, view) } else {
+            ui.NativeWindowHost.size_child(host_of_view(handle, view), native, frame.width.to_u32(), frame.height.to_u32())
+            if first {
+                if kind_of(handle, view) == .Panel && !is_told(handle, view) { panel_due(handle, view, UNSEEN_MS) }
+                else { let _ = table_of(handle).post_task(FRAME_US, Callbacks.views(), handle) }
+            }
+        }
+        return
+    }
+    size_view(handle, view, frame)
+    if up { put_view(handle, view) } else if first { let _ = table_of(handle).post_task(LATEST_US, Callbacks.views(), handle) }
+}
+
+priv fn place_panel_wayland(handle: u64, view: app.ViewId, frame: app.PageFrame, up: bool) needs { Live } {
+    if !up {
+        if !attach_view(handle, view, frame) { return }
+        std.hot.with_box_mut<App, ()>(handle) { mut a => if a.view_index(view) is .Some(v) { a.views[v].up = true } }
+        if !is_told(handle, view) { panel_due(handle, view, NEVER_MS) }
+    }
+    size_view(handle, view, frame)
+    if window_of_view(handle, view) is .Some(window) { cover_wayland(handle, window) }
+}
+
+/// Takes a panel out of sight. It keeps its page.
+fn hide_view(handle: u64, view: app.ViewId) needs { Live } {
+    let (native, was) = std.hot.with_box_mut<App, (u64, Option<app.PageFrame>)>(handle) { mut a =>
+        let .Some(v) = a.view_index(view) else { return (0, .None) }
+        let was: Option<app.PageFrame> = if std.mem.replace(mut a.views[v].up, false) { a.views[v].frame } else { .None }
+        a.views[v].frame = .None
+        (a.views[v].native, was)
+    }
+    let .Some(f) = was else { return }
+    if is_x11(handle) { return ui.NativeWindowHost.place_child(host_of_view(handle, view), native, PARKED, PARKED, f.width.to_u32(), f.height.to_u32(), 0) }
+    detach_view(handle, view)
+    if window_of_view(handle, view) is .Some(window) { cover_wayland(handle, window) }
+}
+
+/// Where the window's panel is, for what covers it. Its surface goes along on Wayland.
+fn App.panel_at(a: App, window: app.WindowId) -> Option<(u64, app.PageFrame)> {
+    for v in a.views { if v.window == window && v.kind == .Panel && v.up && v.native != 0 && v.frame is .Some(f) { return .Some((v.native, f)) } }
+    .None
+}
+
+/// Cuts what of Bloodia's lies over the panel out of it, on X11. The engine does that for its pages.
+fn cut_panel(handle: u64, window: app.WindowId) needs { Live } {
+    let found = std.hot.with_box<App, Option<(u64, u64, app.PageFrame, Vec<app.PageFrame>)>>(handle) { a =>
+        let .Some(w) = a.window_index(window) else { return .None }
+        let .Some((native, f)) = a.panel_at(window) else { return .None }
+        .Some((a.windows[w].window.host_handle(), native, f, a.windows[w].covers.clone()))
+    }
+    let .Some((host, native, f, covers)) = found else { return }
+    let boxes: Vec<i32> = []
+    for c in covers {
+        let (left, top) = (std.num.max(c.x, f.x).floor(), std.num.max(c.y, f.y).floor())
+        let (right, foot) = (std.num.min(c.x + c.width, f.x + f.width).ceil(), std.num.min(c.y + c.height, f.y + f.height).ceil())
+        if right > left && foot > top { for n in [left - f.x, top - f.y, right - left, foot - top] { boxes.push(n.to_i32()) } }
+    }
+    ui.NativeWindowHost.cut_child(host, native, f.width.to_u32(), f.height.to_u32(), boxes.view_of())
+}
+
+/// Puts it in its place, a popup above the window.
+priv fn put_view(handle: u64, view: app.ViewId) needs { Live } {
+    let found = std.hot.with_box_mut<App, Option<(u64, app.PageFrame, bool)>>(handle) { mut a =>
+        let .Some(v) = a.view_index(view) else { return .None }
+        let .Some(frame) = a.views[v].frame else { return .None }
+        .Some((a.views[v].native, frame, std.mem.replace(mut a.views[v].up, true)))
+    }
+    let .Some((native, f, was_up)) = found else { return }
+    let host = host_of_view(handle, view)
+    let (x, y) = (f.x.to_i32(), f.y.to_i32())
+    if is_x11(handle) {
+        let light = std.hot.with_box<App, bool>(handle) { a => a.browser.is_light() }
+        let popup = kind_of(handle, view) == .Popup
+        ui.NativeWindowHost.place_child(host, native, x, y, f.width.to_u32(), f.height.to_u32(), if popup { skin.popup_ground(light) } else { skin.page_rgb(light) })
+        if !was_up { ui.NativeWindowHost.order_child_keys(host) }
+        if popup { return }
+        let .Some(window) = window_of_view(handle, view) else { return }
+        cut_panel(handle, window)
+        // The panel is the uppermost now, and a popup belongs above it.
+        for other in std.hot.with_box<App, Vec<app.ViewId>>(handle, { a => [v.view for v in a.views if v.window == window && v.kind == .Popup && v.up] }) { put_view(handle, other) }
+        return tell_panel(handle, view)
+    }
+    ui.NativeWindowHost.wayland_move_child(host, native, x, y)
+    ui.NativeWindowHost.wayland_raise_child(host, native)
+}
+
+priv fn is_told(handle: u64, view: app.ViewId) -> bool { std.hot.with_box<App, bool>(handle) { a => a.view_index(view) is .Some(v) && a.views[v].told } }
+
+/// The panel's page is there, so Bloodia need not paint its place any more.
+priv fn tell_panel(handle: u64, view: app.ViewId) needs { Live } {
+    let first = std.hot.with_box_mut<App, Option<app.PageFrame>>(handle) { mut a =>
+        let .Some(v) = a.view_index(view) else { return .None }
+        if a.views[v].kind != .Panel || std.mem.replace(mut a.views[v].told, true) { .None } else { a.views[v].frame }
+    }
+    if first is .Some(f) { view_told(handle, .ViewSized { view, width: f.width.to_u32(), height: f.height.to_u32() }) }
+}
+
+/// Those that had their time to draw come up. One that the engine has not named yet had none.
+fn put_late_views(handle: u64) needs { Live } {
+    let now = steady_ms()
+    let (late, untold) = std.hot.with_box<App, (Vec<app.ViewId>, Vec<app.ViewId>)>(handle) { a =>
+        ([v.view for v in a.views if !v.up && v.native != 0 && v.frame.is_some() && now >= v.due], [v.view for v in a.views if v.up && !v.told && v.kind == .Panel && now >= v.due])
+    }
+    for view in late { put_view(handle, view) }
+    for view in untold { tell_panel(handle, view) }
+}
+
+/// The engine drew it for this placement, on Wayland.
+fn view_drawn(handle: u64, view: app.ViewId, placement: u64) needs { Live } {
+    let (ready, up) = std.hot.with_box<App, (bool, bool)>(handle) { a =>
+        let .Some(v) = a.view_index(view) else { return (false, false) }
+        (a.views[v].frame.is_some() && placement >= a.views[v].placement, a.views[v].up)
+    }
+    if !ready { return }
+    if !up { return put_view(handle, view) }
+    let first = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        let .Some(v) = a.view_index(view) else { return false }
+        a.views[v].kind == .Panel && !a.views[v].told && !std.mem.replace(mut a.views[v].begun, true)
+    }
+    if first { panel_due(handle, view, EMPTY_MS) }
+}
+
+fn view_of_native(handle: u64, native: u64) -> Option<app.ViewId> {
+    std.hot.with_box<App, Option<app.ViewId>>(handle) { a => .Some(a.views[a.views.find_index({ v => v.native == native && native != 0 })?].view) }
+}
+
+fn focus_view(handle: u64, view: app.ViewId) needs { Live } {
+    let .Some(window) = window_of_view(handle, view) else { return }
+    let native = native_of(handle, view)
+    if is_x11(handle) {
+        with_window(handle, window, { mut w => w.x11.controls = false; w.x11.page = .None })
+        ui.NativeWindowHost.focus_child(host_of_view(handle, view), native)
+    } else { focus_native(handle, window, native) }
+}
+
+priv fn native_of(handle: u64, view: app.ViewId) -> u64 { std.hot.with_box<App, u64>(handle) { a => if a.view_index(view) is .Some(v) { a.views[v].native } else { 0 } } }
+
+/// Its surface must leave the window before the engine destroys it, which on Wayland is right after it says so.
+fn let_view_go(handle: u64, view: app.ViewId) needs { ui.NativeWindowHost } {
+    let (host, native) = (host_of_view(handle, view), native_of(handle, view))
+    if native != 0 && !is_x11(handle) { ui.NativeWindowHost.wayland_drop_child(host, native) }
+    std.hot.with_box_mut<App, ()>(handle) { mut a => if a.view_index(view) is .Some(v) { a.views[v].native = 0 } }
+}
+
+fn drop_view(handle: u64, view: app.ViewId) needs { ui.NativeWindowHost } {
+    let_view_go(handle, view)
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.views.retain { v => v.view != view } }
+}
+
+fn close_view(handle: u64, view: app.ViewId) needs { Live } {
+    let parent = parent_of_view(handle, view)
+    if window_of_view(handle, view).is_none() { return }
+    detach_view(handle, view)
+    drop_view(handle, view)
+    request(handle, "tab.close", "{\"key\":\"${view_key(view)}\"}", parent, .Nothing)
+}
+
+/// It closed itself, or never came.
+fn view_gone(handle: u64, view: app.ViewId, failed: bool = false) needs { Live } {
+    drop_view(handle, view)
+    view_told(handle, .ViewClosed { view, failed })
+}
+
+/// The window goes, and its popup first.
+fn close_views(handle: u64, window: app.WindowId) needs { Live } {
+    for view in std.hot.with_box<App, Vec<app.ViewId>>(handle, { a => [v.view for v in a.views if v.window == window] }) { close_view(handle, view) }
+}
+
+/// The popup says how large it wants to be. The engine has whole numbers for it.
+fn view_sized(handle: u64, at: std.json.Cursor) needs { Live } fails { std.json.Bad } {
+    let .Some(view) = view_of_key(at.str_or("key", "")?) else { return }
+    let (width, height) = (at.f64_or("width", 0.0)?, at.f64_or("height", 0.0)?)
+    if window_of_view(handle, view).is_none() || !(width >= 1.0 && height >= 1.0) { return }
+    view_told(handle, .ViewSized { view, width: std.num.min(width, 10000.0).ceil().to_u32(), height: std.num.min(height, 10000.0).ceil().to_u32() })
+}

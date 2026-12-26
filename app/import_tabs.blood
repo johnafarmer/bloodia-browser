@@ -1,0 +1,89 @@
+/// Open tabs of another browser. They wait asleep in a group of their own, and nothing loads until the person picks one.
+namespace app
+
+/// Tabs are brought only while the whole session takes no more than this in its file, by `Model.saved_size`. That is half of what
+/// a file may have. The rest is for what the person opens later: a session that does not fit is not saved at all.
+const MAX_BROUGHT_SESSION: u64 = 32 * 1024 * 1024
+
+/// A page the other browser has open.
+@derive(Eq, Show)
+pub struct OtherTab { pub address: str, pub title: str }
+
+/// Brings the tabs into the group "From Chrome" of `profile`, which is made at the end of `window` if no window has it. A page
+/// that is open or pinned in the profile is not opened twice. No page is opened, and the window stays on the tab it shows.
+pub fn Model.bring_tabs(mut m: Model, window: WindowId, profile: ProfileId, from: Vec<OtherTab>, browser: str) -> (Brought, Vec<PageOp>) {
+    let (out, new) = m.new_tabs(profile, from)
+    if new.is_empty() { return (out, []) }
+    let (w, l, group) = m.import_group(window, profile, import_name(browser))
+    let tabs: Vec<Tab> = []
+    for t in new {
+        let tab = Tab { id: TabId { n: m.mint() }, title: t.title.clone(), group: .Some(group) }
+        tab.aim(t.address)
+        tabs.push(move tab)
+    }
+    // A profile that was not used here yet has to have a tab to show.
+    if m.windows[w].lists[l].selected == .None { m.windows[w].lists[l].selected = .Some(tabs[0].id) }
+    m.windows[w].lists[l].tabs.append_move(move tabs)
+    // Moves them up to the rest of their group.
+    m.windows[w].lists[l].tidy()
+    (out, m.finish())
+}
+
+/// Which of the tabs would come, and how it goes with the others. Changes nothing.
+fn Model.new_tabs(m: Model, profile: ProfileId, from: Vec<OtherTab>) -> (Brought, Vec<OtherTab>) {
+    let out = Brought {}
+    let new: Vec<OtherTab> = []
+    if m.profile_index(profile).is_none() || m.windows.is_empty() { return (Brought { no_room: from.len() }, new) }
+    let (open, count) = m.open_pages(profile)
+    // With the group they go into.
+    let size = m.saved_size() + 60 + 6 * MAX_NAME
+    for t in from {
+        let .Some(address) = savable(t.address) else { out.unfit += 1; continue }
+        if open.contains(page_key(address).to_owned()) { out.here_already += 1; continue }
+        let title = clip(t.title, MAX_TITLE)
+        let tab = Tab { id: TabId { n: 0 }, title: title.clone() }
+        tab.aim(address)
+        let more = tab.saved_size()
+        if count + new.len() >= MAX_SAVED_TABS || size + more > MAX_BROUGHT_SESSION { out.no_room += 1; continue }
+        size += more
+        let _ = open.insert(page_key(address).to_owned())
+        new.push(OtherTab { address, title })
+    }
+    out.came = new.len()
+    (out, new)
+}
+
+/// The pages the profile has open or pinned, by `page_key`, and how many tabs there are in all.
+priv fn Model.open_pages(m: Model, profile: ProfileId) -> (Set<str>, u64) {
+    let open: Set<str> = Set.new()
+    let count: u64 = 0
+    for w in m.windows {
+        for l in w.lists {
+            count += l.tabs.len()
+            if l.profile == profile { for t in l.tabs { take_in(mut open, t) } }
+        }
+    }
+    for p in m.profiles {
+        count += p.parked.len()
+        if p.id == profile { for t in p.parked { take_in(mut open, t) } }
+    }
+    (open, count)
+}
+
+priv fn take_in(mut open: Set<str>, t: Tab) {
+    let _ = open.insert(page_key(t.address()).to_owned())
+    if t.pinned { let _ = open.insert(page_key(t.home).to_owned()) }
+}
+
+/// Where the profile has the group: window, list and group. Its tabs have to come right after, for no group is empty.
+priv fn Model.import_group(mut m: Model, window: WindowId, profile: ProfileId, name: str) -> (u64, u64, GroupId) {
+    for w in 0..m.windows.len() {
+        let .Some(l) = m.windows[w].list_index(profile) else { continue }
+        for g in m.windows[w].lists[l].groups { if g.name == name { return (w, l, g.id) } }
+    }
+    let w = m.window_index(window) ?? 0
+    let l = m.list_for(w, profile)
+    let id = GroupId { n: m.mint() }
+    m.windows[w].lists[l].groups.push(Group { id, name: clip(name, MAX_NAME) })
+    (w, l, id)
+}

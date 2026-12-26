@@ -1,0 +1,81 @@
+/// How wide a text is and how it breaks into lines, without a window to measure it in. A panel's box has to be known before
+/// anything is drawn, because the box is what covers a page.
+namespace skin
+
+/// The widths of the regular font's letters from the space to `~`, in thousandths of its size.
+priv const WIDTHS: [u16; 95] = [
+    250, 228, 336, 470, 465, 680, 710, 190, 300, 300, 433, 527, 220, 333, 220, 323, 465, 465, 465, 465, 465, 465, 465, 465, 465, 465, 220, 220, 487, 527, 487, 405
+    895, 629, 616, 677, 710, 538, 504, 717, 726, 294, 320, 629, 515, 886, 718, 741, 559, 741, 600, 506, 540, 692, 631, 951, 581, 582, 622, 361, 292, 361, 518, 486
+    392, 481, 504, 429, 530, 453, 314, 499, 549, 260, 272, 503, 252, 807, 539, 500, 523, 522, 355, 396, 340, 537, 462, 722, 455, 506, 416, 277, 210, 277, 449
+]
+/// Any other sign counts as wide as the widest may be. A line can end too early then, and never too late.
+priv const OTHER: f32 = 1300.0
+
+/// Never less than the text takes.
+fn text_width(text: str, size: f32) -> f32 {
+    let sum: f32 = 0.0
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        sum += if c.c >= 32 && c.c < 127 { WIDTHS[(c.c - 32).to_u64()].to_f32() } else { OTHER }
+        at += c.len
+    }
+    // Letters are set on whole parts of a pixel, which can add a little.
+    sum * size / 1000.0 * 1.01
+}
+
+/// The text in lines no wider than `w`. A word too long for a line goes on in the next, so nothing is ever lost.
+fn text_lines(text: str, size: f32, w: f32) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        let more = if line.is_empty() { word.clone() } else { "$line $word" }
+        if text_width(more, size) <= w { line = more; continue }
+        if !line.is_empty() { lines.push(line) }
+        line = word.clone()
+        while text_width(line, size) > w {
+            let end = fitting(line, size, w)
+            lines.push(line[0..end].clone())
+            line = line[end..line.len()].clone()
+        }
+    }
+    if !line.is_empty() { lines.push(line) }
+    lines
+}
+
+/// How many lines `text_lines` makes, one at least, without making them.
+fn line_count(text: str, size: f32, room: f32) -> f32 {
+    let w = std.num.max(room, 1.0)
+    let (lines, used, space) = (1.0f32, 0.0f32, text_width(" ", size))
+    for word in text.split(" ") {
+        let wide = text_width(word, size)
+        if used > 0.0 && used + space + wide <= w { used += space + wide; continue }
+        if used > 0.0 { lines += 1.0 }
+        used = wide
+        if wide > w {
+            let parts = text_lines(word, size, w)
+            lines += parts.len().to_f32() - 1.0
+            used = text_width(parts[parts.len() - 1], size)
+        }
+    }
+    lines
+}
+
+/// How many bytes of the text fit in `w`, one letter at least.
+priv fn fitting(text: str, size: f32, w: f32) -> u64 {
+    let at = std.text.decode_char(text, 0).len
+    while at < text.len() {
+        let next = at + std.text.decode_char(text, at).len
+        if text_width(text[0..next], size) > w { return at }
+        at = next
+    }
+    at
+}
+
+/// `name` cut at its end so that it fits between the other two.
+fn cut_name(before: str, name: str, after: str, size: f32, w: f32) -> str {
+    let clean = one_line(name)
+    if text_width("$before$clean$after", size) <= w { return "$before$clean$after" }
+    let room = std.num.max(w - text_width("$before...$after", size), 1.0)
+    "$before${clean[0..fitting(clean, size, room)].trim()}...$after"
+}

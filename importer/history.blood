@@ -1,0 +1,63 @@
+namespace importer
+
+pub struct Visit {
+    pub address: str
+    pub title: str
+    /// Milliseconds since the start of 1970.
+    pub last: u64
+    pub count: u64
+}
+
+pub struct History {
+    /// Newest first, before the receiving profile makes room or removes doubles.
+    pub pages: Vec<Visit> = []
+    /// All visible entries, including pages beyond the newest ten thousand.
+    pub total: u64 = 0
+    /// Too old to fit, not a web page or unreadable.
+    pub skipped: u64 = 0
+}
+
+pub fn chromium_history(scratch: str, profile: str) -> History needs { SQLite, Source } fails { ReadError } {
+    let path = canonical(profile)?
+    once_more() { try history(scratch, path, .ChromiumHistory, 11644473600000000) }?
+}
+
+pub fn firefox_history(scratch: str, profile: str) -> History needs { SQLite, Source } fails { ReadError } {
+    let path = canonical(profile)?
+    once_more() { try history(scratch, path, .FirefoxHistory, 0) }?
+}
+
+/// Safari's fixed statement converts seconds since 2001 to Unix microseconds.
+pub fn safari_history(scratch: str, profile: str) -> History needs { SQLite, Source } fails { ReadError } {
+    let path = canonical(profile)?
+    once_more() { try history(scratch, path, .SafariHistory, 0) }?
+}
+
+priv fn history(scratch: str, profile: str, query: Query, epoch: i64) -> History needs { SQLite } fails { ReadError } {
+    let rows = Rows.open(scratch, profile, query)?
+    defer rows.close()
+    let h = History { total: rows.total() }
+    while rows.next()? {
+        let row = try { (rows.text(0)?, rows.text(1)?, rows.integer(2)?, rows.integer(3)?) }
+        if row is .Ok((address, title, count, micros)) {
+            h.record(move address, move title, count, micros, epoch)
+        }
+    }
+    h.skipped = h.total - std.num.min(h.total, h.pages.len())
+    h
+}
+
+fn milliseconds(micros: i64, epoch: i64) -> u64 {
+    if micros <= epoch { return 0 }
+    let ms = ((micros - epoch) / 1000).to_u64()
+    if ms >= 9000000000000000 { 0 } else { ms }
+}
+
+fn History.record(mut h: History, move address: str, move title: str, count: i64, micros: i64, epoch: i64) {
+    let last = milliseconds(micros, epoch)
+    if last == 0 || !(address.starts_with("https://") || address.starts_with("http://")) {
+        h.skipped += 1
+        return
+    }
+    h.pages.push(Visit { address: move address, title: move title, last, count: std.num.clamp(count, 1, 1000000000).to_u64() })
+}

@@ -6,7 +6,7 @@ fn sidebar(mut v: ui.View<Act>, frame: Frame, s: SidebarView, shown: bool, blood
     let at = parts(frame, look.side, s.pins.len())
     shade(mut v, s, at.list, blood, look)
     header(mut v, frame, s.header, shown, at, look)
-    profile(mut v, s.profile, s.downloads, at.profile, look)
+    profile(mut v, s, at.profile, look)
     address(mut v, s, at.address, look)
     pins(mut v, s.pins, b, at.pins, look)
     tabs(mut v, frame, s, b, at.list, look)
@@ -29,12 +29,13 @@ priv fn header(mut v: ui.View<Act>, frame: Frame, h: HeaderView, shown: bool, at
 
 fn button_spot(x: f32, y: f32) -> ui.Rect { ui.Rect.new(x, y, 30.0, 30.0) }
 
-priv fn profile(mut v: ui.View<Act>, name: str, button: Option<DownloadsButton>, y: f32, look: Look) {
+priv fn profile(mut v: ui.View<Act>, s: SidebarView, y: f32, look: Look) {
     let p = look.p
+    let name = s.profile.clone()
     let middle = y + 21.0
     let ink = Ink { size: 25.0, color: if look.focused { p.bright } else { p.second }, under: p.chrome, under_end: p.chrome }
-    // The name, its arrow, and then the two buttons.
-    let room = look.side - 80.0 - 18.0 - 22.0
+    // The name, its arrow, and then the buttons.
+    let room = look.side - 80.0 - 18.0 - 22.0 - (if s.extensions.is_some() { 24.0 } else { 0.0 })
     let wide = std.num.min(words_width(mut v, name, ink), room)
     place(mut v, "profile", ui.Rect.new(SIDE, y + 3.0, wide + 34.0, 36.0), ui.StyleId.none()) { mut v =>
         hit(mut v, name, wide + 34.0, 36.0, look, true, .OpenProfiles)
@@ -42,7 +43,8 @@ priv fn profile(mut v: ui.View<Act>, name: str, button: Option<DownloadsButton>,
     // Two more, so the last letter of a name that fits is not under the fade.
     words(mut v, "name", name, ui.Rect.new(18.0, middle - 20.0, if wide < room { wide + 16.0 } else { room }, 40.0), ink)
     icon(mut v, "open", icons.DOWN, ui.Rect.new(18.0 + wide + 7.0, middle - 5.0, 15.0, 15.0), p.second)
-    if button is .Some(b) { downloads_button(mut v, b, button_spot(look.side - 76.0, middle - 15.0), look) }
+    if s.extensions is .Some(x) { puzzle_button(mut v, x, button_spot(look.side - 108.0, middle - 15.0), look) }
+    if s.downloads is .Some(b) { downloads_button(mut v, b, button_spot(look.side - 76.0, middle - 15.0), look) }
     else { icon(mut v, "downloads", icons.DOWNLOAD, ui.Rect.new(look.side - 69.0, middle - 8.0, 16.0, 16.0), p.off) }
     icon_button(mut v, "settings", "Settings", icons.SETTINGS, button_spot(look.side - 39.0, middle - 15.0), 16.0, true, look, .OpenSettings)
 }
@@ -54,7 +56,9 @@ priv fn address(mut v: ui.View<Act>, s: SidebarView, y: f32, look: Look) {
     fill(mut v, "address-foot", ui.Rect.new(SIDE, y + ADDRESS_H - 1.0, w, 1.0), p.edge)
     let x = SIDE + 7.0
     let empty = s.host.is_empty()
-    let reach = if empty { w } else { w - 32.0 }
+    // The extensions' buttons stand between the host and site controls.
+    let taken = if s.extensions is .Some(e) { e.buttons.len().to_f32() * EXTENSION_W } else { 0.0 }
+    let reach = if empty { w } else { w - 32.0 - taken }
     let under = v.hover_within(v.scope_id().child("address").child("in"))
     place(mut v, "address", ui.Rect.new(SIDE, y + 1.0, reach, ADDRESS_H - 2.0), ui.StyleId.none()) { mut v =>
         hit(mut v, if empty { "Search or enter address" } else { s.host }, reach, ADDRESS_H - 2.0, look, true, .EditAddress)
@@ -73,10 +77,11 @@ priv fn address(mut v: ui.View<Act>, s: SidebarView, y: f32, look: Look) {
     }
     icon(mut v, "safety", sign, ui.Rect.new(x, y + 11.5, 13.0, 13.0), ink)
     let bright = Ink { color: if look.focused { p.bright } else { p.second }, under: back, under_end: back }
-    host(mut v, s.host, ui.Rect.new(x + 22.0, y + 1.0, w - 14.0 - 22.0 - 23.0, 34.0), bright)
+    host(mut v, s.host, ui.Rect.new(x + 22.0, y + 1.0, w - 14.0 - 22.0 - 23.0 - taken, 34.0), bright)
     let spot = ui.Rect.new(look.side - SIDE - 29.0, y + 5.0, 26.0, 26.0)
     if s.controls { place(mut v, "controls-on", spot, v.style(ui.Style { bg: .Some(p.pressed), radius: 3.0 })) { mut _v => } }
     icon_button(mut v, "controls", "Site controls", icons.CONTROLS, spot, 14.0, true, look, .OpenControls)
+    if s.extensions is .Some(e) { extension_buttons(mut v, e.buttons, y, look) }
 }
 
 /// A host's end says whose site it is, so one that is too long loses its start.

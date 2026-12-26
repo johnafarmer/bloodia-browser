@@ -15,6 +15,8 @@ pub struct ExtensionButton {
     pub on: bool = true
     /// The PNG the extension drew for it, or nothing. Then `Extension.button_icon` or `Extension.icon` is its picture.
     pub icon: Vec<u8> = []
+    /// The number `extension_faces.blood` gave to `icon`.
+    pub face: u64 = 0
 }
 
 /// The buttons of a page that some window shows.
@@ -22,6 +24,8 @@ struct ButtonRow {
     page: PageId
     profile: ProfileId
     buttons: Vec<ExtensionButton> = []
+    /// The extensions the engine was last asked about.
+    asked: Vec<str> = []
     asking: bool = false
     due: Option<u64> = .None
 }
@@ -62,7 +66,10 @@ pub fn Browser.extension_buttons(b: Browser, window: WindowId) -> Vec<ExtensionB
     if b.button_row(page) is .Some(i) { b.ext.rows[i].buttons.clone() } else { [] }
 }
 
-pub fn Browser.extension_view(b: Browser, window: WindowId, kind: ViewKind) -> Option<ExtensionView> { b.ext.views.find { v => v.window == window && v.kind == kind } }
+/// What of this kind is open for the page the window shows.
+pub fn Browser.extension_view(b: Browser, window: WindowId, kind: ViewKind) -> Option<ExtensionView> {
+    if kind == .Panel { b.panel_in(b.screen(window)?) } else { b.ext.views.find { v => v.window == window && v.kind == kind } }
+}
 
 priv fn Browser.button_row(b: Browser, page: PageId) -> Option<u64> { b.ext.rows.find_index { s => s.page == page } }
 
@@ -75,16 +82,31 @@ fn Browser.follow_pages(mut b: Browser) {
         if b.button_row(page).is_some() { continue }
         let .Some(at) = b.model.spot_of_page(page) else { continue }
         b.ext.rows.push(ButtonRow { page, profile: b.model.windows[at.w].lists[at.l].profile })
-        b.read_buttons(b.ext.rows.len() - 1)
     }
-    for v in b.ext.views.clone() { if b.shown_page(v.window) != .Some(v.page) { b.close_view(v.id) } }
+    for i in 0..b.ext.rows.len() {
+        if b.ext.rows[i].asking || b.ext.rows[i].due.is_some() { continue }
+        // A button that has come into sight.
+        if b.wanted_buttons(b.ext.rows[i].page).any({ id => !b.ext.rows[i].asked.contains(id) }) { b.read_buttons(i) }
+    }
+    for v in b.ext.views.clone() {
+        let stays = if v.kind == .Popup { b.shown_page(v.window) == .Some(v.page) } else if b.model.spot_of_page(v.page) is .Some(at) { b.model.windows[at.w].id == v.window } else { false }
+        if !stays { b.close_view(v.id) }
+    }
 }
 
-/// Asks for the buttons of every extension that is on and has one.
+/// The extensions whose buttons are in sight for this page. Nothing is asked about any other.
+priv fn Browser.wanted_buttons(b: Browser, page: PageId) -> Vec<str> {
+    if !b.ext.shown || b.ext.shelves.is_empty() { return [] }
+    if b.screens.find_index({ s => s.shown == .Some(page) }) is .Some(s) {
+        if b.screens[s].chrome.extensions.is_some() { b.with_buttons(b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE) } else { b.buttons_in_line(s) }
+    } else { [] }
+}
+
 priv fn Browser.read_buttons(mut b: Browser, i: u64) {
     b.ext.rows[i].due = .None
-    let ids = b.with_buttons(b.ext.rows[i].profile)
-    if ids.is_empty() { b.ext.rows[i].buttons = []; return }
+    let ids = b.wanted_buttons(b.ext.rows[i].page)
+    b.ext.rows[i].asked = ids.clone()
+    if ids.is_empty() { return }
     b.ext.rows[i].asking = true
     b.out.push(.Extension { op: .ReadButtons { page: b.ext.rows[i].page, extensions: ids } })
 }
@@ -106,8 +128,11 @@ priv fn Browser.with_buttons(b: Browser, profile: ProfileId) -> Vec<str> {
 
 /// The profile's buttons may not be as they were. All that is told in a moment is asked for once.
 fn Browser.buttons_changed(mut b: Browser, profile: ProfileId) {
-    let (at, none) = (b.clock + GATHER_MS, b.with_buttons(profile).is_empty())
-    for s in mut b.ext.rows { if s.profile == profile && s.due.is_none() && !(none && s.buttons.is_empty()) { s.due = .Some(at) } }
+    let at = b.clock + GATHER_MS
+    for i in 0..b.ext.rows.len() {
+        if b.ext.rows[i].profile != profile || b.ext.rows[i].due.is_some() { continue }
+        if b.wanted_buttons(b.ext.rows[i].page).is_empty() { b.ext.rows[i].asked = [] } else { b.ext.rows[i].due = .Some(at) }
+    }
 }
 
 fn Browser.buttons_told(mut b: Browser, page: PageId, buttons: Vec<ExtensionButton>) {
@@ -115,8 +140,19 @@ fn Browser.buttons_told(mut b: Browser, page: PageId, buttons: Vec<ExtensionButt
     b.ext.rows[i].asking = false
     let order = b.with_buttons(b.ext.rows[i].profile)
     let sorted: Vec<ExtensionButton> = []
-    for id in order { for x in buttons { if x.id == id { sorted.push(x.clone()) } } }
+    // What the engine was not asked about this time stays as it was.
+    let kept = [x.clone() for x in b.ext.rows[i].buttons if !b.ext.rows[i].asked.contains(x.id)]
+    for id in order {
+        for x in buttons {
+            if x.id != id { continue }
+            let fresh = x.clone()
+            fresh.face = b.face(x.icon)
+            sorted.push(move fresh)
+        }
+        for x in kept { if x.id == id { sorted.push(x.clone()) } }
+    }
     b.ext.rows[i].buttons = move sorted
+    b.drop_faces()
 }
 
 fn Browser.buttons_due(b: Browser) -> Option<u64> {
@@ -143,28 +179,56 @@ fn Browser.press_extension(mut b: Browser, window: WindowId, profile: ProfileId,
 
 /// What the press came to. The engine has told an extension without a popup by itself.
 fn Browser.extension_pressed(mut b: Browser, page: PageId, id: str, opens: Option<ViewKind>) {
-    let .Some(kind) = opens else { return }
+    let .Some(kind) = opens else {
+        if b.model.spot_of_page(page) is .Some(at) { b.watch_engine_panel(b.model.windows[at.w].id) }
+        return
+    }
     let .Some(i) = b.button_row(page) else { return }
     let .Some(s) = b.screens.find_index { s => s.shown == .Some(page) } else { return }
     let window = b.screens[s].id
+    // What opens takes the list's place.
+    b.close_extensions(s)
     match kind {
-        .Popup => if b.ext.rows[i].buttons.find({ x => x.id == id }) is .Some(x) { if !x.popup.is_empty() { b.open_view(window, page, .Popup, id, x.popup) } }
+        .Popup => {
+            // One that opens its popup again while it is there keeps it, with what was typed.
+            if b.extension_view(window, .Popup) is .Some(v) { if v.extension == id { return } }
+            let address = if b.ext.rows[i].buttons.find({ x => x.id == id }) is .Some(x) { x.popup } else { "" }
+            // The button is not as it was, or this could not be.
+            if address.is_empty() { return b.press_failed(page, id) }
+            b.open_view(window, page, .Popup, id, address)
+        }
         .Panel => {
+            if !b.has_panel_room(s, page, id) { return }
             if b.extension_view(window, .Panel) is .Some(v) { if v.extension == id { return b.close_view(v.id) } }
-            b.out.push(.Extension { op: .FindPanel { page, extension: id.clone() } })
+            b.find_panel(page, id)
         }
     }
 }
 
 /// The engine named the side panel's page for this page of the web.
 fn Browser.panel_found(mut b: Browser, page: PageId, id: str, address: str) {
+    let .Some(s) = b.screens.find_index { s => s.shown == .Some(page) || s.beside == .Some(page) } else { return }
+    let window = b.screens[s].id
+    if is_page_of(address, id) { b.open_view(window, page, .Panel, id, address) }
+    else { b.say(window, "${b.extension_called(window, id)} has no side panel for this page") }
+}
+
+/// A press that opens nothing never does so in silence.
+fn Browser.press_failed(mut b: Browser, page: PageId, id: str) {
     let .Some(s) = b.screens.find_index { s => s.shown == .Some(page) } else { return }
-    if is_page_of(address, id) { b.open_view(b.screens[s].id, page, .Panel, id, address) }
+    let window = b.screens[s].id
+    b.say(window, "${b.extension_called(window, id)} did not open. Try again.")
+}
+
+/// An extension's name for a line to the person.
+fn Browser.extension_called(b: Browser, window: WindowId, id: str) -> str {
+    if b.profile_in(window) is .Some(p) && b.extension(p, id) is .Some(e) { e.name } else { "The extension" }
 }
 
 priv fn Browser.open_view(mut b: Browser, window: WindowId, page: PageId, kind: ViewKind, id: str, address: str) {
     let .Some(i) = b.button_row(page) else { return }
-    if b.extension_view(window, kind) is .Some(old) { b.close_view(old.id) }
+    // Both halves of a pair can have had one, from before they were a pair.
+    while (if kind == .Panel { b.panel_of(page) } else { b.extension_view(window, kind) }) is .Some(old) { b.close_view(old.id) }
     b.ext.last_view += 1
     let view = ViewId { n: b.ext.last_view }
     let (popup, profile) = (kind == .Popup, b.ext.rows[i].profile)
@@ -193,7 +257,8 @@ fn Browser.view_sized(mut b: Browser, view: ViewId, width: u32, height: u32) {
 }
 
 /// It closed itself, or never opened.
-fn Browser.view_closed(mut b: Browser, view: ViewId) {
+fn Browser.view_closed(mut b: Browser, view: ViewId, failed: bool) {
     let .Some(v) = b.ext.views.find { v => v.id == view } else { return }
-    if b.forget_view(view) && v.kind == .Popup { b.give_keyboard(v.window) }
+    if b.forget_view(view) && (v.kind == .Popup || v.typing) { b.give_keyboard(v.window) }
+    if failed { b.say(v.window, "${b.extension_called(v.window, v.extension)} did not open. Try again.") }
 }

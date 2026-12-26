@@ -1,0 +1,212 @@
+/// The page of one extension in the settings: its head, what it may do, and the sites it may read and change. Everything else on
+/// it is an option like any other. Names, sentences and sites come from outside.
+namespace skin
+
+/// Stands in place of the section's title.
+@derive(Eq)
+pub struct ExtensionHead {
+    pub name: str
+    pub icon: ui.ImageId = ui.ImageId.none()
+    /// The sign it has without a picture.
+    pub plain: str = icons.PUZZLE
+    pub on: bool
+    /// For the way back, when no control stands between it and what the extension may do.
+    pub hop: Hop = .None
+}
+
+/// Which pages an extension may read and change, as the person picks it.
+@derive(Copy, Eq, Show)
+pub enum Reach { All, Chosen, OnPress }
+
+/// `site` is the engine's pattern, which a press goes by.
+@derive(Eq)
+pub struct ReachSite { pub site: str, pub words: str }
+
+@derive(Eq)
+pub struct ReachView {
+    /// Which page this is, extension and profile. It is in the name of the box and in each press, so that a press which began on
+    /// one page never counts for another.
+    pub of: str
+    pub now: Reach
+    /// The sites and the field show.
+    pub open: bool
+    pub sites: Vec<ReachSite>
+    pub field: SearchField
+    /// Why the typed site was not added, or "".
+    pub problem: str = ""
+}
+
+/// How much lower the page starts below the way back.
+const HEAD_LOWER: f32 = 28.0
+/// From the title's trim to a box without a title of its own.
+const UNTITLED: f32 = 28.0
+const MAY_ROW: f32 = 46.0
+/// The size of a sentence, and one more line of it.
+priv const MAY_SIZE: f32 = 15.5
+priv const MAY_LINE: f32 = 19.0
+const REACH_ROW: f32 = 46.0
+/// What `SettingsShape.spot` calls the chosen sites with their field.
+pub const REACH: str = "reach"
+/// And its first row.
+pub const REACH_FIRST: str = "reach-first"
+priv const SITE_STEP: f32 = 36.0
+/// The field's text, and the line at its foot.
+const GRANT_TEXT: f32 = 14.5
+priv const GRANT_FOOT: f32 = 34.0
+priv const PROBLEM_H: f32 = 24.0
+
+priv fn page_in() -> ui.Id { ui.key("window").child("settings").child("in").child("page").child("in") }
+
+/// The way back to the list and the field for a site, for the app to give the keyboard to.
+pub fn extension_back() -> ui.Id { page_in().child("back").child("in").child("hit") }
+pub fn first_reach(of: str) -> ui.Id { page_in().child("reach-$of").child("in").child("reach-${Reach.All}").child("in").child("hit") }
+pub fn grant_field(of: str) -> ui.Id { page_in().child("reach-$of").child("in").child("grant").child("in").child("field") }
+
+fn extension_head(mut v: ui.View<Act>, e: ExtensionHead, c: ui.Rect, stacked: bool, look: Look) {
+    let p = look.p
+    let wide = v.measure_text("Extensions", ui.Font.sized(16.0, FACE)).ceil()
+    let back = ui.Rect.new(c.x - 7.0, c.y - 9.0, wide + 34.0, 30.0)
+    let over = v.hover_within(v.scope_id().child("back").child("in"))
+    place(mut v, "back", back, ui.StyleId.none()) { mut v =>
+        press(mut v, "Back to all extensions", back.w, back.h, look, false, .LeaveExtension)
+        in_sight_anew(mut v, back)
+        if stacked { goes_up(mut v) }
+        hops(mut v, e.hop)
+        if !look.by_pointer { ring(mut v, back.w, back.h) }
+        let ink = if over { p.bright } else { p.second }
+        icon(mut v, "arrow", icons.ARROW_LEFT, ui.Rect.new(4.0, 7.5, 15.0, 15.0), ink)
+        say(mut v, "words", "Extensions", ui.Rect.new(27.0, 0.0, wide + 2.0, back.h), 16.0, ink)
+    }
+    let y = c.y + HEAD_LOWER
+    entry_icon(mut v, e.icon, e.plain, e.on, ui.Rect.new(c.x, y + 2.0, 32.0, 32.0), look)
+    words(mut v, "title", e.name, ui.Rect.new(c.x + 48.0, y - 9.0, c.w - 48.0, 55.0), Ink { size: 34.0, color: p.bright, under: p.surface, under_end: p.surface })
+}
+
+/// No sentence is ever cut: what is not read is not known.
+priv fn AskedRow.lines(m: AskedRow, w: f32) -> f32 { line_count(m.words, MAY_SIZE, w - 50.0 - 17.0) }
+priv fn AskedRow.height(m: AskedRow, w: f32) -> f32 { MAY_ROW + (m.lines(w) - 1.0) * MAY_LINE }
+
+fn may_height(of: Vec<AskedRow>, w: f32) -> f32 {
+    let h: f32 = 1.0
+    for m in of { h += m.height(w) }
+    h
+}
+
+/// What a line below the box adds.
+fn below_height(below: str, w: f32) -> f32 { if below.is_empty() { 0.0 } else { 10.0 + line_count(below, NOTE_SIZE, w) * NOTE_LINE } }
+
+fn may_do(mut v: ui.View<Act>, of: Vec<AskedRow>, below: str, at: ui.Rect, look: Look) {
+    let p = look.p
+    boxed(mut v, "may", at, look) { mut v =>
+        let y: f32 = 1.0
+        for i in 0..of.len() {
+            let h = of[i].height(at.w)
+            if i > 0 { fill(mut v, "line-$i", ui.Rect.new(1.0, y - 1.0, at.w - 2.0, 1.0), p.line) }
+            icon(mut v, "sign-$i", of[i].sign, ui.Rect.new(17.0, y + 14.5, 16.0, 16.0), p.icon)
+            let lines = of[i].lines(at.w)
+            let room = ui.Rect.new(50.0, y, at.w - 67.0, h - 1.0)
+            if lines == 1.0 { say(mut v, "words-$i", one_line(of[i].words), room, 15.5, p.bright) }
+            else { paragraph(mut v, "words-$i", one_line(of[i].words), ui.Rect.new(room.x, y + 13.0, room.w, h - 18.0), 15.5, p.bright) }
+            y += h
+        }
+    }
+    if !below.is_empty() { paragraph(mut v, "may-below", below, ui.Rect.new(at.x, at.bottom() + 10.0, at.w, below_height(below, at.w)), 14.0, p.second) }
+}
+
+/// What opens below "Chosen sites".
+priv fn ReachView.opened(r: ReachView) -> f32 { if r.open { r.sites.len().to_f32() * SITE_STEP + GRANT_FOOT + 13.0 + if r.problem.is_empty() { 0.0 } else { PROBLEM_H } } else { 0.0 } }
+
+/// The rows of the chosen sites, in the box at `at`.
+fn ReachView.chosen_spot(r: ReachView, at: ui.Rect) -> ui.Rect { ui.Rect.new(at.x, at.y + REACH_ROW + r.sites.len().to_f32() * SITE_STEP, at.w, REACH_ROW + GRANT_FOOT + PROBLEM_H) }
+
+fn ReachView.height(r: ReachView) -> f32 { 1.0 + REACH_ROW * 3.0 + r.opened() }
+
+/// `sight` is what of the page shows: a long list draws only that and a little around it.
+fn reach(mut v: ui.View<Act>, r: ReachView, at: ui.Rect, sight: (f32, f32), look: Look) {
+    let p = look.p
+    let w = at.w - 2.0
+    boxed(mut v, "reach-${r.of}", at, look) { mut v =>
+        reach_row(mut v, r, .All, "Every site it asks for", "", 1.0, at, look)
+        fill(mut v, "line-1", ui.Rect.new(1.0, REACH_ROW, w, 1.0), p.line)
+        reach_row(mut v, r, .Chosen, "Chosen sites", "", 1.0 + REACH_ROW, at, look)
+        let top = 1.0 + REACH_ROW * 2.0
+        if r.open { chosen_sites(mut v, r, top - 1.0, at, sight, look) }
+        let last = top + r.opened()
+        fill(mut v, "line-2", ui.Rect.new(1.0, last - 1.0, w, 1.0), p.line)
+        reach_row(mut v, r, .OnPress, "Only when you click it", if at.w < ONE_LINE_LEAST { "" } else { "On that page, until you leave it" }, last, at, look)
+    }
+}
+
+priv fn reach_row(mut v: ui.View<Act>, r: ReachView, which: Reach, name: str, note: str, y: f32, all: ui.Rect, look: Look) {
+    let p = look.p
+    let on = r.now == which
+    let key = "reach-$which"
+    let at = ui.Rect.new(1.0, y, all.w - 2.0, REACH_ROW - 1.0)
+    let over = v.hover_within(v.scope_id().child(key).child("in"))
+    let under = if over { p.pressed } else { p.raised }
+    place(mut v, key, at, v.style(ui.Style { bg: .Some(under) })) { mut v =>
+        press(mut v, if on { "$name, chosen" } else { name }, at.w, at.h, look, false, .PickReach { of: r.of.clone(), to: which })
+        if which == .All { hops(mut v, .Up) }
+        in_sight_anew(mut v, at.offset(all.x, all.y))
+        ring(mut v, at.w, at.h)
+        let ink = Ink { size: 16.0, color: if on || over { p.bright } else { p.text }, under, under_end: under }
+        let wide = words_width(mut v, name, ink).ceil() + 17.0
+        words(mut v, "name", name, ui.Rect.new(16.0, 0.0, std.num.min(wide, at.w - if on { 60.0 } else { 32.0 }), at.h), ink)
+        if !note.is_empty() { words(mut v, "note", note, ui.Rect.new(16.0 + wide - 5.0, 1.0, at.w - wide - 59.0, at.h), Ink { size: 14.0, color: p.second, ..ink }) }
+        if on { icon(mut v, "check", icons.CHECK, ui.Rect.new(at.w - 32.0, 14.5, 16.0, 16.0), p.second) }
+    }
+}
+
+/// Beside a bracket like a tab group's: each site with an X, and the field for another one.
+priv fn chosen_sites(mut v: ui.View<Act>, r: ReachView, y: f32, all: ui.Rect, sight: (f32, f32), look: Look) {
+    let p = look.p
+    let list = r.sites.len().to_f32() * SITE_STEP
+    let side = ui.Rect.new(25.0, y + 2.0, 5.0, list + GRANT_FOOT - 5.0)
+    fill(mut v, "side", ui.Rect.new(side.x, side.y, 1.0, side.h), p.frame)
+    fill(mut v, "side-top", ui.Rect.new(side.x, side.y, side.w, 1.0), p.frame)
+    fill(mut v, "side-foot", ui.Rect.new(side.x, side.bottom() - 1.0, side.w, 1.0), p.frame)
+    for i in 0..r.sites.len() {
+        let row = ui.Rect.new(47.0, y + i.to_f32() * SITE_STEP, all.w - 64.0, SITE_STEP)
+        let seen = row.offset(all.x, all.y)
+        if !near_sight(sight, seen.y, seen.bottom()) { continue }
+        icon(mut v, "globe-$i", icons.GLOBE, ui.Rect.new(row.x, row.y + 10.5, 15.0, 15.0), p.icon)
+        place(mut v, "site-$i", ui.Rect.new(row.x + 27.0, row.y, row.w - 27.0 - 38.0, row.h), ui.StyleId.none()) { mut v =>
+            host(mut v, r.sites[i].words, ui.Rect.new(0.0, 0.0, row.w - 65.0, row.h), Ink { size: 15.5, color: p.text, under: p.raised, under_end: p.raised })
+        }
+        place(mut v, "drop-${r.sites[i].site}", ui.Rect.new(row.right() - 30.0, row.y + 3.0, 30.0, 30.0), ui.StyleId.none()) { mut v =>
+            press(mut v, "Take away ${one_line(r.sites[i].words)}", 30.0, 30.0, Look { p: Palette { hover: p.pressed, ..p }, ..look }, true, .DropReach { of: r.of.clone(), site: r.sites[i].site.clone() })
+            in_sight_anew(mut v, seen)
+            ring(mut v, 30.0, 30.0)
+            icon(mut v, "icon", icons.CLOSE, ui.Rect.new(8.0, 8.0, 14.0, 14.0), p.second)
+        }
+    }
+    let at = ui.Rect.new(47.0, y + list, all.w - 64.0, GRANT_FOOT)
+    let air = (GRANT_FOOT - GRANT_TEXT * 1.25) / 2.0
+    let ground = Look { p: Palette { overlay: p.raised, ..p }, ..look }
+    let style = field_style(mut v, GRANT_TEXT, ui.Insets { left: 0.0, top: air, right: 0.0, bottom: air }, r.field.field.value.is_empty(), ground)
+    place(mut v, "grant", at, ui.StyleId.none()) { mut v => typed_site(mut v, r.of, r.field, at.w, style, at.offset(all.x, all.y), ground) }
+    fill(mut v, "foot", ui.Rect.new(at.x, at.bottom(), at.w, 1.0), p.frame)
+    if !r.problem.is_empty() { words(mut v, "problem", r.problem, ui.Rect.new(at.x, at.bottom() + 4.0, at.w, 20.0), Ink { size: 14.0, color: p.amber_text, under: p.raised, under_end: p.raised }) }
+}
+
+priv fn typed_site(mut v: ui.View<Act>, of: str, f: SearchField, w: f32, style: ui.StyleId, seen: ui.Rect, look: Look) {
+    let spec = ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: GRANT_FOOT }, style }
+    v.text_field("field", "Add a site, such as example.test", f.field, spec) { move change => .EditGrant { of: of.clone(), edit: Edit { change: move change } } }
+    v.on_input() { move e => grant_key(e, of, seen) }
+    let line = GRANT_TEXT * 1.25
+    if look.focused { chosen(mut v, f.field, GRANT_TEXT, ui.Rect.new(0.0, (GRANT_FOOT - line) / 2.0, w, line), 0.0, look) }
+}
+
+/// Enter adds what is typed, and counts only when it is pressed anew.
+priv fn grant_key(e: ui.InputEvent, of: str, seen: ui.Rect) -> ui.Reply<Act> {
+    match e.kind {
+        .Key { key: .Enter, repeat: true } => .Take
+        .Key { key: .Enter, .. } => .Send(.AddGrant { of: of.clone() })
+        .Focus => .Send(.ShowSetting { top: seen.y, foot: seen.bottom() })
+        .Key { key: .Space, .. } => .Pass
+        _ => turned(e)
+    }
+}
+
+/// Measures the field's text, so that a click lands between the right letters.
+pub fn measure_grant(mut f: ui.TextField, sh: ui.Window) needs { ui.WindowHost } { f.layout(sh.host_handle(), ui.FieldFont { size: GRANT_TEXT, face: FACE }, ENDLESS) }

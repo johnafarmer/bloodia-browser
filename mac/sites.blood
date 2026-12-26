@@ -4,6 +4,7 @@ namespace mac
 /// Who waits for a reply.
 enum Served {
     Sites { profile: app.ProfileId, call: app.SiteCall }
+    Clear { profile: app.ProfileId, call: app.ClearCall }
     Logins { window: app.WindowId, opening: u64, call: app.LoginCall }
     Extensions { what: ExtensionAnswer }
 }
@@ -22,6 +23,10 @@ fn ask_service(number: u64, name: str, service: (str, str)) needs { Mac } {
 
 fn call_sites(handle: u64, profile: app.ProfileId, name: str, call: app.SiteCall) needs { Mac } {
     ask_service(number_for(handle, .Sites { profile, call: call.clone() }), name, call.service())
+}
+
+fn call_clear(handle: u64, profile: app.ProfileId, name: str, call: app.ClearCall) needs { Mac } {
+    ask_service(number_for(handle, .Clear { profile, call: call.clone() }), name, call.service())
 }
 
 fn call_logins(handle: u64, window: app.WindowId, opening: u64, name: str, call: app.LoginCall) needs { Mac } {
@@ -48,6 +53,7 @@ fn served(handle: u64, number: u64, reply: str) needs { Live } {
     }
     if asked is .Some(c) { match c.1 {
         .Sites { profile, call } => tell(handle, .SitesReplied { profile, call: call.clone(), reply: reply.clone() })
+        .Clear { profile, call } => tell(handle, .ClearReplied { profile, call: call.clone(), reply: reply.clone() })
         .Logins { window, opening, call } => tell(handle, login_event(window, opening, call, reply))
         .Extensions { what } => if extensions_answered(what, reply) is .Some(event) { tell(handle, event) }
     } }

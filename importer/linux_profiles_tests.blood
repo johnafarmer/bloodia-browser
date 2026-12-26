@@ -1,0 +1,30 @@
+namespace importer
+
+test "Snap and Flatpak profiles follow ordinary profiles under the same browser" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("packages")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        for (root, name) in [
+            (".mozilla/firefox", "Local"),
+            ("snap/firefox/common/.mozilla/firefox", "Snap"),
+            (".var/app/org.mozilla.firefox/config/mozilla/firefox", "Flatpak"),
+            (".var/app/org.mozilla.firefox/.mozilla/firefox", "Old")
+        ] {
+            put("$h/$root/profiles.ini", "[Profile0]\nName=$name\nPath=p\n")?
+            put("$h/$root/p/places.sqlite", "x")?
+        }
+        let app_dir = "$h/.var/app"
+        put("$app_dir/com.google.Chrome/config/google-chrome/Default/Bookmarks", "{}")?
+        put("$app_dir/com.brave.Browser/config/BraveSoftware/Brave-Browser/Default/History", "x")?
+        put("$app_dir/com.microsoft.Edge/config/microsoft-edge/Default/History", "x")?
+        put("$h/.config/chromium/Default/History", "x")?
+        put("$h/snap/chromium/common/chromium/Default/History", "x")?
+        put("$app_dir/org.chromium.Chromium/config/chromium/Default/History", "x")?
+        let found = find_browsers(on(.Linux, h))
+        assert shown(found) == ["chrome:Default", "brave:Default", "edge:Default", "firefox:Local,Snap,Flatpak,Old", "chromium:Default,Default,Default"]
+        assert found[4].profiles[0].folder == "$h/.config/chromium/Default"
+        assert found[4].profiles[1].folder == "$h/snap/chromium/common/chromium/Default"
+        assert find_browsers(on(.Mac, h)).is_empty()
+    } }
+}

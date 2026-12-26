@@ -1,0 +1,199 @@
+/// When uBlock Origin is asked for, which pages wait for it, and that nothing waits for good.
+namespace app
+
+/// A browser that has it, with a window that is ready.
+priv fn guarded(saved: str = "") -> (Browser, str) {
+    let b = Browser.new(Model.new())
+    b.has_ublock = true
+    b.settings.restore(saved)
+    b.set_clock(1000)
+    let first = brief(b.start("https://1.test/"))
+    first.push(", ${brief(b.on(.WindowReady { window: b.window(0), width: 800.0, height: 600.0 }))}")
+    (move b, first)
+}
+
+priv const OFF: str = "[{\"id\":\"ublock\",\"profile\":\"0000000000000000\",\"of\":\"\",\"value\":[\"off\"]}]"
+priv const WORK: ProfileId = ProfileId { n: 7 }
+
+test "the first page waits until uBlock Origin answers, and is asked for once" {
+    let (b, first) = guarded()
+    let p = b.page_at(0).n
+    assert first == "open-window, load ublock 0, place, focus-window"
+    assert brief(b.on(.Extended { profile: DEFAULT_PROFILE })) == "open $p"
+    assert brief(b.on(.Extended { profile: DEFAULT_PROFILE })) == ""
+    // Its engine settings are told when the page is there, and that asks for nothing twice.
+    assert brief(b.on(.PageOpened { page: PageId { n: p } })).contains("show $p, focus $p")
+    // The next page of the profile does not wait.
+    let _ = b.send(.Do { command: .NewTab })
+    assert b.send(.Go { address: "https://2.test/" }).contains("open ")
+}
+
+test "an answer before the window is ready does not open the page early" {
+    let b = Browser.new(Model.new())
+    b.has_ublock = true
+    assert brief(b.start("https://1.test/")) == "open-window, load ublock 0"
+    assert brief(b.on(.Extended { profile: DEFAULT_PROFILE })) == ""
+    assert brief(b.on(.WindowReady { window: b.window(0), width: 800.0, height: 600.0 })).contains("open ${b.page_at(0).n}")
+}
+
+test "without an answer the page opens when the time is up, also when the clock goes back" {
+    let (b, _) = guarded()
+    let p = b.page_at(0).n
+    let due = b.wake_at() ?? 0
+    assert due == 1000 + READY_MS
+    b.set_clock(due - 1)
+    assert brief(b.on(.Tick)) == ""
+    b.set_clock(500)
+    let left = b.wake_at() ?? 0
+    assert left <= 500 + READY_MS
+    b.set_clock(left)
+    assert brief(b.on(.Tick)) == "open $p" && b.wake_at().is_none()
+}
+
+test "a build without uBlock Origin, and a profile where it is off, open pages at once" {
+    let (b, first) = guarded(OFF)
+    assert first.contains("open ${b.page_at(0).n}") && !first.contains("ublock")
+    let plain = Browser.new(Model.new())
+    let _ = plain.start("https://1.test/")
+    assert brief(plain.on(.WindowReady { window: plain.window(0), width: 800.0, height: 600.0 })).contains("open ${plain.page_at(0).n}")
+}
+
+test "the switch turns it off and on for its own profile, and says so to the engine once" {
+    let (b, _) = guarded()
+    let _ = b.on(.Extended { profile: DEFAULT_PROFILE })
+    b.open_all()
+    b.change(UBLOCK_ON.plain(), "off", DEFAULT_PROFILE)
+    assert brief(b.take_ops()) == "unload ublock 0, keep ublock=off"
+    b.change(UBLOCK_ON.plain(), "off", DEFAULT_PROFILE)
+    assert b.take_ops().is_empty()
+    b.change(UBLOCK_ON.plain(), "on", DEFAULT_PROFILE)
+    assert brief(b.take_ops()) == "load ublock 0, keep ublock=on"
+    // One no page has used yet hears nothing until it is.
+    b.change(UBLOCK_ON.plain(), "off", WORK)
+    assert brief(b.take_ops()).starts_with("keep ") && b.settings.on(UBLOCK_ON, DEFAULT_PROFILE)
+}
+
+test "turning it off while pages wait for it lets them go" {
+    let (b, _) = guarded()
+    let p = b.page_at(0).n
+    b.told.push(DEFAULT_PROFILE)
+    b.change(UBLOCK_ON.plain(), "off", DEFAULT_PROFILE)
+    let ops = brief(b.take_ops())
+    assert ops.contains("unload ublock 0, open $p")
+    // The answer to the first question comes late.
+    assert brief(b.on(.Extended { profile: DEFAULT_PROFILE })) == ""
+}
+
+test "each profile waits for its own, and a page that another one opened does not wait" {
+    let (b, _) = guarded()
+    let _ = b.on(.Extended { profile: DEFAULT_PROFILE })
+    b.open_all()
+    b.extended.push(Extending { profile: WORK, on: true, until: .Some(9000) })
+    assert b.waits_for_extension(WORK) && !b.waits_for_extension(DEFAULT_PROFILE)
+    b.extended[0].until = .Some(9000)
+    let offered = brief(b.on(.PageOffered { opener: .Some(b.page_at(0)), adopt: "9", url: "https://2.test/", background: false }))
+    assert offered.contains("adopt ") && offered.contains(" 9")
+}
+
+/// The engine lists what it loaded for uBlock Origin, and one more.
+priv fn Browser.lists_ublock(mut b: Browser, name: str) {
+    b.has_extensions(DEFAULT_PROFILE, [Extension { name: name.clone(), icon: [1], ..plain_extension(BUILT_IN_ID) }, plain_extension(RED)])
+    let _ = b.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: BUILT_IN_ID, has_button: name == "uBlock Origin", has_panel: false }] } })
+}
+
+test "a person has one uBlock Origin, on or off, whatever the engine loaded for it" {
+    let (b, _) = guarded()
+    let _ = b.on(.Extended { profile: DEFAULT_PROFILE })
+    b.open_all()
+    b.lists_ublock("uBlock Origin")
+    let ublock = b.extension(DEFAULT_PROFILE, BUILT_IN_ID) ?? plain_extension(RED)
+    assert ublock.on && ublock.has_button && !ublock.can_remove() && ublock.icon == [1]
+    // Off at once, and still off when the engine lists the empty one as on.
+    b.change(UBLOCK_ON.plain(), "off", DEFAULT_PROFILE)
+    for _ in 0..2 {
+        let off = b.extension(DEFAULT_PROFILE, BUILT_IN_ID) ?? plain_extension(RED)
+        assert off.name == "uBlock Origin" && !off.on && !off.has_button
+        assert b.extensions(DEFAULT_PROFILE).len() == 2 && !b.wants_more(DEFAULT_PROFILE, BUILT_IN_ID)
+        b.lists_ublock("uBlock Origin (off)")
+    }
+    assert b.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && e.icon.is_empty()
+    // On again, but not before the real one is there.
+    b.change(UBLOCK_ON.plain(), "on", DEFAULT_PROFILE)
+    b.lists_ublock("uBlock Origin (off)")
+    assert b.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && !e.on
+    b.lists_ublock("uBlock Origin")
+    assert b.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && e.on && e.has_button
+}
+
+test "uBlock Origin that was off at the start is listed as off, and a build without it lists none" {
+    let (b, _) = guarded(OFF)
+    b.open_all()
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(RED)])
+    assert b.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && !e.on && e.name == "uBlock Origin"
+    let plain = browsing(1)
+    plain.has_extensions(DEFAULT_PROFILE, [plain_extension(RED)])
+    assert plain.extensions(DEFAULT_PROFILE).len() == 1
+}
+
+/// The engine lists it without a pin, for a request after all that was changed.
+priv fn Browser.lists_unpinned(mut b: Browser) -> str {
+    let number = b.asks_again(DEFAULT_PROFILE)
+    brief(b.on(.Extension { news: .Listed { profile: DEFAULT_PROFILE, number, items: [plain_extension(BUILT_IN_ID)] } }))
+}
+
+test "uBlock Origin that is off stays off in the list while another one is changed" {
+    let (b, _) = guarded(OFF)
+    b.open_all()
+    b.lists_ublock("uBlock Origin (off)")
+    let _ = b.changes(RED, .Turn { on: false })
+    assert b.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && !e.on && b.extension(DEFAULT_PROFILE, RED) is .Some(r) && !r.on
+}
+
+test "uBlock Origin gets its button each time it comes on, until the person takes it out" {
+    let (b, _) = guarded()
+    let _ = b.on(.Extended { profile: DEFAULT_PROFILE })
+    b.open_all()
+    // Not while nothing of extensions is to be seen.
+    b.lists_ublock("uBlock Origin")
+    assert b.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && e.pinned.is_none()
+    b.ext.shown = true
+    let pins = "configure 0 {options:{pinned:true}}"
+    assert b.lists_unpinned().contains(pins)
+    // An engine that does not do it is not asked for ever.
+    assert !b.lists_unpinned().contains(pins)
+    // Off and on again, the engine has forgotten it.
+    b.change(UBLOCK_ON.plain(), "off", DEFAULT_PROFILE)
+    b.change(UBLOCK_ON.plain(), "on", DEFAULT_PROFILE)
+    let _ = b.take_ops()
+    assert b.lists_unpinned().contains(pins)
+    // The person takes it out, and it stays out when it comes on again, and at the next start.
+    assert b.changes(BUILT_IN_ID, .Pin { on: false }).contains("pinned:false")
+    b.change(UBLOCK_ON.plain(), "off", DEFAULT_PROFILE)
+    b.change(UBLOCK_ON.plain(), "on", DEFAULT_PROFILE)
+    let _ = b.take_ops()
+    assert !b.lists_unpinned().contains(pins)
+    let (next, _) = guarded(b.settings.to_saved())
+    let _ = next.on(.Extended { profile: DEFAULT_PROFILE })
+    next.open_all()
+    next.ext.shown = true
+    next.lists_ublock("uBlock Origin")
+    assert next.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && e.has_button && e.pinned.is_none()
+    assert next.changes(BUILT_IN_ID, .Pin { on: true }).contains("pinned:true") && !next.settings.to_saved().contains(TAKEN_OUT)
+}
+
+test "who looks at the extensions before the first page has uBlock Origin there at once" {
+    for (saved, on) in [("", true), (OFF, false)] {
+        let b = Browser.new(Model.new())
+        b.has_ublock = true
+        b.settings.restore(saved)
+        let _ = b.start("")
+        let _ = b.on(.WindowReady { window: b.window(0), width: 800.0, height: 600.0 })
+        b.look_at_extensions(DEFAULT_PROFILE)
+        let ops = brief(b.take_ops())
+        assert ops.contains("list-extensions 0") && ops.contains("load ublock 0") == on
+        assert b.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && e.on == on && !e.has_button
+        // Once is enough.
+        b.look_at_extensions(DEFAULT_PROFILE)
+        assert b.take_ops().is_empty()
+    }
+}

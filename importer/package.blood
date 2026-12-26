@@ -1,0 +1,11 @@
+/// Reads bounded copies of other browsers' files. No engine needed.
+Package {
+    name: "importer"
+    caps: [.Env, .Fs]
+    deps: [Dep { name: "app", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["bloodia_*"]
+        common: Link { c_sources: ["profile.c", "sqlite.c", "sessions.c", "safari.c"], libs: ["sqlite3"] }
+        macos: Link { frameworks: ["CoreFoundation"] }
+    }
+}

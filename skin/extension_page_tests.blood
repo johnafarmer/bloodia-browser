@@ -1,0 +1,24 @@
+/// How much room an extension's page gives to words from outside.
+namespace skin
+
+test "every sentence and site has room of its own, in every window" {
+    let long = "A sentence that is long enough to need more than one line in most windows, and to be cut in some if nobody looked"
+    for w in [480.0f32, 560.0, 841.0, 1440.0] {
+        let sites = [ReachSite { site: "https://s$i.test/*", words: "s$i.test" } for i in 0..200]
+        let r = ReachView { of: "0 it", now: .Chosen, open: true, sites, field: SearchField { field: ui.TextField {} }, problem: "No" }
+        let s = SettingsView {
+            section: .Extensions, sections: [.Extensions], head: .Some(ExtensionHead { name: "It", on: true })
+            groups: [
+                SettingGroup { title: "", body: .Options { of: [OptionRow { id: "on", name: "On", note: long.clone(), control: .Switch { on: true }, lines: 2 }] } }
+                SettingGroup { title: "May", body: .May { of: [AskedRow { sign: icons.GLOBE, words: long.clone() }, AskedRow { sign: icons.GLOBE, words: "Short" }], below: long.clone() } }
+                SettingGroup { title: "Sites", body: .Reach { of: r } }
+                SettingGroup { title: "More", body: .Options { of: [OptionRow { id: "remove", name: long.clone(), note: long.clone(), control: .Question { yes: "Remove", no: "Keep" }, lines: 3 }] } }
+            ]
+        }
+        let at = settings_shape(.Linux, w, 700.0, 280.0, s)
+        for i in 1..4 { assert at.groups[i].at.y > at.groups[i - 1].at.bottom() && at.groups[i].at.right() <= at.column.right() }
+        assert at.groups[0].at.h <= TALL_ROW + NOTE_LINE + 1.0 && at.groups[2].at.h > 200.0 * 36.0
+        let (.Some(field), .Some(first)) = (at.spot(s, REACH), at.spot(s, REACH_FIRST)) else { assert false; return }
+        assert first.y == at.groups[2].at.y && field.y > first.y + 200.0 * 36.0 && field.bottom() < at.groups[2].at.bottom() + 1.0
+    }
+}

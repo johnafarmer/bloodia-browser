@@ -1,0 +1,163 @@
+/// The profiles in one browser's folder.
+namespace importer
+
+/// `names` is what the folder holds.
+fn Browser.chromium_profiles(b: Browser, root: str, names: Vec<str>) -> Vec<Profile> needs { Source, std.sys.Fs } {
+    let state = read_state(root)
+    // The one used last, then the order the browser shows them in, then any it does not list.
+    let folders: Vec<str> = []
+    if state.last != "" { folders.push(state.last.clone()) }
+    for n in state.named { if !folders.contains(n.folder) { folders.push(n.folder.clone()) } }
+    if !folders.contains("Default") { folders.push("Default") }
+    for n in names {
+        // Counted before it is compared: a folder can hold any number of names.
+        if folders.len() >= MAX_TRIED { break }
+        if n.starts_with("Profile ") && !folders.contains(n) { folders.push(n.clone()) }
+    }
+    let out: Vec<Profile> = []
+    if b.is_profile {
+        if chromium_kinds(root) is .Some(kinds) { out.push(Profile { folder: root.clone(), name: b.name.clone(), kinds }) }
+        if look(root, "_side_profiles") == .Folder {
+            let others = (try std.sys.Fs.list(std.path.join(root, "_side_profiles"))).ok() ?? []
+            for e in others {
+                if folders.len() >= MAX_TRIED { break }
+                folders.push("_side_profiles/${e.name}")
+            }
+        }
+    }
+    for folder in folders {
+        if out.len() >= MAX_PROFILES { break }
+        if look(root, folder) != .Folder { continue }
+        let path = std.path.join(root, folder)
+        let .Some(kinds) = chromium_kinds(path) else { continue }
+        let name = name_of(state.name(folder), if folder == "Default" { "Default" } else { "Profile ${out.len() + 1}" })
+        out.push(Profile { folder: path, name, kinds: move kinds })
+    }
+    out
+}
+
+/// `None` for a folder that is not a profile.
+priv fn chromium_kinds(folder: str) -> Option<Vec<Kind>> needs { std.sys.Fs } {
+    if !has(folder, ["Preferences", "Bookmarks", "History", "Login Data"]) { return .None }
+    let kinds: Vec<Kind> = []
+    if has(folder, ["Bookmarks", "AccountBookmarks"]) { kinds.push(.Bookmarks) }
+    if has(folder, ["History"]) { kinds.push(.History) }
+    if has(folder, ["Sessions", "Sessions_Encrypted"]) { kinds.push(.Tabs) }
+    if has(folder, ["Login Data", "Login Data For Account"]) { kinds.push(.Passwords) }
+    if has(folder, ["Preferences", "Secure Preferences"]) { kinds.push(.Extensions) }
+    .Some(kinds)
+}
+
+/// Arc has no bookmarks, and its open tabs are not in Chromium's file. Its pinned tabs, which stand in for bookmarks, and its
+/// open ones are in a file beside its Chromium folder.
+fn arc_profiles(move all: Vec<Profile>, folder: str) -> Vec<Profile> needs { std.sys.Fs } {
+    let above = std.path.parent(folder) catch { std.NotFound => return all }
+    let sidebar = has(above, ["StorableSidebar.json"])
+    for p in mut all {
+        p.kinds.retain { k => k != .Bookmarks && k != .Tabs }
+        if sidebar { p.kinds.push(.Bookmarks); p.kinds.push(.Tabs) }
+    }
+    all
+}
+
+/// What Chromium's `Local State` says of the profiles. A damaged one says nothing, and the folders are found all the same.
+priv struct State { last: str, named: Vec<Named> }
+priv struct Named { folder: str, name: str }
+
+priv fn State.name(s: State, folder: str) -> str {
+    for n in s.named { if n.folder == folder { return n.name.clone() } }
+    ""
+}
+
+priv fn read_state(root: str) -> State needs { Source } {
+    let none = State { last: "", named: [] }
+    let .Some(bytes) = names_file(root, "Local State") else { return none }
+    try {
+        let .Some(profile) = std.json.Cursor.new(bytes).opt_field("profile")? else { return none }
+        let named: Vec<Named> = []
+        if profile.opt_field("info_cache")? is .Some(cache) {
+            let members = cache
+            while members.next_field()? is .Some(f) {
+                if named.len() >= MAX_PROFILES { break }
+                named.push(Named { folder: f.key_str()?, name: string_in(f.value, "name") })
+            }
+        }
+        State { last: string_in(profile, "last_used"), named }
+    } catch { std.json.Bad { .. } => none }
+}
+
+/// The file with the names of the profiles, or `None` when it can't be had.
+priv fn names_file(root: str, name: str) -> Option<Vec<u8>> needs { Source } {
+    (try read_file(root, name, MAX_NAMES_FILE)).ok()
+}
+
+/// The text under `key`, or an empty one when there is none.
+fn string_in(at: std.json.Cursor, key: str) -> str {
+    let .Ok(.Some(text)) = (try at.opt_str(key)) else { return "" }
+    text
+}
+
+fn firefox_profiles(root: str) -> Vec<Profile> needs { Source, std.sys.Fs } {
+    let .Some(bytes) = names_file(root, "profiles.ini") else { return [] }
+    let first: Vec<Profile> = []
+    let rest: Vec<Profile> = []
+    for p in read_ini((try std.text.from_utf8_slice(bytes)).ok() ?? "") {
+        // One that lies elsewhere on the disk is left out: only what is in the browser's own folder is read.
+        if look(root, p.folder) != .Folder { continue }
+        let path = std.path.join(root, p.folder)
+        let kinds = firefox_kinds(path)
+        if kinds.is_empty() { continue }
+        let made = Profile { folder: path, name: name_of(p.name, "Profile ${first.len() + rest.len() + 1}"), kinds }
+        if p.in_use { first.push(move made) } else { rest.push(move made) }
+    }
+    for p in rest { first.push(p.clone()) }
+    first
+}
+
+priv fn firefox_kinds(folder: str) -> Vec<Kind> needs { std.sys.Fs } {
+    let kinds: Vec<Kind> = []
+    if has(folder, ["places.sqlite"]) { kinds.push(.Bookmarks); kinds.push(.History) }
+    if has(folder, ["sessionstore.jsonlz4", "sessionstore-backups/recovery.jsonlz4", "sessionstore-backups/previous.jsonlz4"]) { kinds.push(.Tabs) }
+    if has(folder, ["logins.db", "logins.json"]) { kinds.push(.Passwords) }
+    kinds
+}
+
+priv struct IniProfile { folder: str, name: str, in_use: bool }
+
+/// Each installed Firefox names the profile it opens. Where none does, the one marked as default is it.
+priv fn read_ini(text: str) -> Vec<IniProfile> {
+    let out: Vec<IniProfile> = []
+    let opened: Vec<str> = []
+    let section = ""
+    for line in text.lines() {
+        let line = line.trim()
+        if line.starts_with("[") {
+            section = line.clone()
+            if section.starts_with("[Profile") {
+                if out.len() >= MAX_PROFILES { break }
+                out.push(IniProfile { folder: "", name: "", in_use: false })
+            }
+            continue
+        }
+        let at = line.find("=") catch { std.NotFound => continue }
+        let (key, value) = (line[0..at].clone(), line[at + 1..line.len()].clone())
+        if section.starts_with("[Install") && key == "Default" && opened.len() < MAX_PROFILES { opened.push(value.clone()) }
+        if !section.starts_with("[Profile") { continue }
+        let last = out.len() - 1
+        if key == "Path" { out[last].folder = value.clone() }
+        if key == "Name" { out[last].name = value.clone() }
+        if key == "Default" { out[last].in_use = value == "1" }
+    }
+    if !opened.is_empty() { for p in mut out { p.in_use = opened.contains(p.folder) } }
+    out
+}
+
+/// Safari's tab database is in its app container beside the profile.
+fn safari_profiles(root: str) -> Vec<Profile> needs { std.sys.Fs } {
+    let kinds: Vec<Kind> = []
+    if has(root, ["Bookmarks.plist"]) { kinds.push(.Bookmarks) }
+    if has(root, ["History.db"]) { kinds.push(.History) }
+    if has(root, ["LastSession.plist"]) ||
+       (safari_library(root) is .Some(library) && has(library, ["$SAFARI_CONTAINER/SafariTabs.db"])) { kinds.push(.Tabs) }
+    if kinds.is_empty() { [] } else { [Profile { folder: root.clone(), name: "Safari", kinds }] }
+}

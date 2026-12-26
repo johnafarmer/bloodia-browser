@@ -1,0 +1,38 @@
+namespace importer
+
+priv fn done(what: app.ImportWork, root: Option<str>) -> app.ImportNews needs { Source, SQLite, std.sys.Env, std.sys.Fs } {
+    let w = Work { what: what.clone(), root: root.clone() }
+    w.run()
+    let Work { news, .. } = move w
+    news
+}
+
+test "each kind is read from where it is, and what can't be says why" {
+    provide { std.Unsafe } { provide { Source, SQLite, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        put("$h/p/Bookmarks", json("{'roots':{'other':{'children':[{'type':'url','name':'A','url':'https://a.test/'}]}}}"))?
+        put("$h/p/History", "no database")?
+        put("$h/p/Preferences", "{}")?
+        std.sys.Fs.make_dir_all("$h/root")?
+        let from = app.ImportSource { name: "Chrome", family: .Chromium, path: "$h/p" }
+        let root: Option<str> = .Some("$h/root")
+        assert done(.Read { from: from.clone(), kind: .Bookmarks }, .None) is .Bookmarks { tree, skipped: 0, part: false } && tree.other.len() == 1
+        assert done(.Read { from: from.clone(), kind: .History }, root) is .Failed { why: .Damaged }
+        assert done(.Read { from: from.clone(), kind: .History }, .None) is .Failed { why: .NoCopy }
+        assert done(.Read { from: from.clone(), kind: .Tabs }, root) is .Failed { why: .Missing }
+        assert done(.Extensions { from: from.clone() }, root) is .Extensions { all } && all.is_empty()
+        put("$h/my.html", "<DL><A HREF=\"https://b.test/\">B</A></DL>")?
+        assert done(.Read { from: app.ImportSource { name: "my.html", family: .File, path: "$h/my.html" }, kind: .Bookmarks }, .None) is .Bookmarks { tree: file, .. } && file.other.len() == 1
+        assert std.sys.Fs.stat("$h/root/import")?.mode.to_u32() & 0o777 == 0o700 && std.sys.Fs.list("$h/root/import")?.is_empty()
+    } }
+}
+
+test "a browser is told of with only the kinds that can be read" {
+    let all = [Kind.Bookmarks, .History, .Tabs, .Passwords, .Extensions].to_vec()
+    for (family, want) in [(Family.Chromium, 3u64), (.Firefox, 3), (.Arc, 3), (.Safari, 3)] {
+        let told = (Found { id: "x", name: "X", family, profiles: [Profile { folder: "/x", name: "x", kinds: all.clone() }], refused: false }).told()
+        assert told.profiles[0].kinds.len() == want && told.profiles[0].has_extensions
+    }
+}

@@ -11,10 +11,12 @@ pub struct NewTab {
     pub background: bool = false
     /// The engine's id of a page it already made, when a page opened this one.
     pub adopt: str = ""
+    /// The tab it goes above, when it has no opener.
+    pub above: Option<TabId> = .None
 }
 
 /// Opens a tab in the profile the window shows. One with an opener goes below it in the opener's profile, joins its group,
-/// and in the background goes below the tabs that opener already opened. Any other goes to the end. A tab stays in the
+/// and in the background goes below the tabs that opener already opened. One with `above` goes there, and joins a group that it lands inside of. Any other goes to the end. A tab stays in the
 /// background when the window shows another profile than the tab's.
 pub fn Model.open(mut m: Model, window: WindowId, move new: NewTab, now: u64) -> Vec<PageOp> {
     let .Some(w) = m.window_index(window) else { return [] }
@@ -32,6 +34,9 @@ pub fn Model.open(mut m: Model, window: WindowId, move new: NewTab, now: u64) ->
         tab.opener = new.opener
         tab.group = m.windows[w].lists[l].tabs[o].group
         at = m.windows[w].lists[l].below_opener(o, new.background)
+    } else if m.windows[w].lists[l].index_of(new.above) is .Some(a) {
+        at = if m.windows[w].lists[l].tabs[a].is_right() { a - 1 } else { a }
+        if at > 0 && m.windows[w].lists[l].tabs[at].group == m.windows[w].lists[l].tabs[at - 1].group { tab.group = m.windows[w].lists[l].tabs[at].group }
     }
     m.windows[w].lists[l].put(at, [move tab])
     m.windows[w].lists[l].tidy()
@@ -292,7 +297,7 @@ pub fn Model.page_changed(mut m: Model, page: PageId, change: PageChange, now: u
             // The title may be the last page's too, and names this address all the same. An empty one is only not there yet.
             if m.at(s).failed || clean.is_empty() { return }
             let address = m.at(s).url.clone()
-            if m.profile_index(m.windows[s.w].lists[s.l].profile) is .Some(p) { m.profiles[p].history.name(address, clean) }
+            if m.profile_index(m.windows[s.w].lists[s.l].profile) is .Some(p) { m.profiles[p].history.name(address, clean, now) }
         }
         .Icon { address } => {
             if m.at(s).icon == address { return }

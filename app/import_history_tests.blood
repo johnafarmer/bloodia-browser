@@ -1,0 +1,189 @@
+namespace app
+
+fn seen(name: str, last: u64, count: u64) -> OtherPage { OtherPage { address: "https://$name.test/", title: std.text.upper(name), last, count } }
+
+/// "a5x2" for a page last seen at 5 and twice in all, with "(3x1)" for one earlier time.
+fn pages_in(h: History) -> str {
+    let out: Vec<str> = []
+    for v in h.pages {
+        let earlier = ["${e.at}x${e.count}" for e in v.earlier]
+        out.push("${host_of(v.address).replace(".test", "")}${v.last}x${v.count}${if earlier.is_empty() { "" } else { "(${std.text.join(earlier, " ")})" }}")
+    }
+    std.text.join(out, " ")
+}
+
+test "pages come in the order of their visits, and a second time nothing does" {
+    let h = History.new()
+    h.visit("https://a.test/", 10)
+    h.visit("https://b.test/", 20)
+    let from = [seen("c", 15, 3), seen("d", 5, 0), seen("c", 12, 9), seen("e", 99, 1), OtherPage { address: "file:///x", title: "", last: 3, count: 1 }, OtherPage { address: "https://f.test/", title: "", last: 0, count: 1 }].to_vec()
+    assert h.bring(from, 50) == Brought { came: 3, here_already: 1, unfit: 2 }
+    assert pages_in(h) == "d5x1 a10x1 c15x9 b20x1 e50x1"
+    let revision = h.revision
+    assert h.bring(from, 50) == Brought { here_already: 4, unfit: 2 } && h.revision == revision
+}
+
+test "of a page that is here the later visit and the higher count hold, and the person's title" {
+    let h = History.new()
+    for at in [10u64, 20, 30] { h.visit("https://a.test/", at) }
+    h.name("https://a.test/", "Mine", 30)
+    h.visit("https://b.test/", 40)
+    assert h.bring([seen("a", 15, 2), seen("b", 35, 7)].to_vec(), 99).here_already == 2
+    assert pages_in(h) == "a30x3(10x1 20x1) b40x7" && h.pages[0].title == "Mine" && h.pages[1].title == "B"
+    // The days before stay where there is a visit to spare for them.
+    let _ = h.bring([seen("a", 50, 5), seen("b", 60, 2)].to_vec(), 99)
+    assert pages_in(h) == "a50x5(10x1 20x1 30x1) b60x8(40x7)"
+}
+
+test "an only visit keeps its day when the other browser saw the page later, and twice is once" {
+    let h = History.new()
+    h.visit("https://a.test/", 10)
+    let from = [seen("a", 20, 1)].to_vec()
+    let _ = h.bring(from, 99)
+    let _ = h.bring(from, 99)
+    assert pages_in(h) == "a20x2(10x1)"
+    // Clearing the later time leaves the person's own visit.
+    h.clear(15, 99)
+    assert pages_in(h) == "a10x1"
+}
+
+test "a page with no room for another day keeps the person's last visit" {
+    let h = History.new()
+    for day in 1..MAX_EARLIER + 2 { h.visit("https://a.test/", day * DAY_MS) }
+    let before = h.pages[0].clone()
+    assert before.earlier.len() == MAX_EARLIER
+    assert h.bring([seen("a", 900 * DAY_MS, 1)].to_vec(), 999 * DAY_MS).here_already == 1 && h.pages[0].last == before.last && h.pages[0].earlier == before.earlier
+}
+
+test "what comes takes only the free places, the newest first, and never one of the person's" {
+    let h = History.new()
+    for i in 0..MAX_VISITED - 2 { h.pages.push(Visited { address: "https://own.test/$i", title: "", last: i + 1, count: 1 }) }
+    let from = [seen("n$i", 50000 + i, 1) for i in 0..5]
+    assert h.bring(from, 99999) == Brought { came: 2, no_room: 3 } && h.pages.len() == MAX_VISITED
+    assert h.pages[0].address == "https://own.test/0" && h.pages[MAX_VISITED - 1].address == "https://n4.test/" && h.pages[MAX_VISITED - 2].address == "https://n3.test/"
+    assert h.bring(from, 99999) == Brought { here_already: 2, no_room: 3 }
+}
+
+test "later visits push out what was brought, however new, before anything of the person's" {
+    let h = History.new()
+    for i in 0..MAX_VISITED - 2 { h.pages.push(Visited { address: "https://own.test/$i", title: "", last: i + 1, count: 1 }) }
+    let _ = h.bring([seen("n0", 50000, 1), seen("n1", 50001, 1)].to_vec(), 99999)
+    // One that the person goes to is theirs from then on.
+    h.visit("https://n0.test/", 60000)
+    h.visit("https://new.test/", 60001)
+    assert h.pages.len() == MAX_VISITED && h.find("https://n1.test/") == .None && h.find("https://n0.test/").is_some() && h.pages[0].address == "https://own.test/0"
+    h.visit("https://newer.test/", 60002)
+    assert h.pages.len() == MAX_VISITED && h.pages[0].address == "https://own.test/1"
+}
+
+fn own(address: str, last: u64) -> Visited { Visited { address: address.clone(), title: "", last, count: 1 } }
+
+test "pages that are leaving count for the bounds, and what was brought still goes before the person's own" {
+    let h = History.new()
+    for i in 0..MAX_VISITED - 1 { h.pages.push(own("https://own.test/$i", i + 1)) }
+    h.forget(set_of_pages(["https://own.test/0", "https://own.test/1"]))
+    // One place is free, although three fewer are listed than there may be.
+    assert h.bring([seen("n0", 50000, 1), seen("n1", 50001, 1)], 99999) == Brought { came: 1, no_room: 1 }
+    assert h.pages.len() + h.leaving.len() == MAX_VISITED && h.to_saved().len() == MAX_VISITED
+    h.visit("https://new.test/", 60000)
+    assert h.find("https://n1.test/") == .None && h.pages[0].address == "https://own.test/2" && h.pages.len() + h.leaving.len() == MAX_VISITED
+    // The engine kept them, so they are listed again, and nothing had to go for it.
+    h.settle(set_of_pages(["https://own.test/0", "https://own.test/1"]), false)
+    assert h.pages.len() == MAX_VISITED && h.pages[0].address == "https://own.test/0"
+}
+
+test "clearing takes imported visits with their titles, and leaves the rest" {
+    let h = History.new()
+    h.visit("https://a.test/", 10)
+    h.visit("https://b.test/", 11)
+    h.name("https://b.test/", "Mine", 11)
+    let _ = h.bring([seen("a", 50, 5), seen("b", 50, 5), seen("c", 60, 1), seen("d", 20, 1)].to_vec(), 99)
+    assert pages_in(h) == "d20x1 a50x5(10x1) b50x5(11x1) c60x1" && h.pages[1].title == "A" && h.pages[1].titled == 50 && h.pages[0].titled == 20
+    h.clear(40, 99)
+    assert pages_in(h) == "a10x1 b11x1 d20x1" && [v.title.clone() for v in h.pages] == ["", "Mine", "D"]
+    // One from another browser is still that, and the person's own still theirs.
+    assert [v.brought for v in h.pages] == [false, false, true]
+}
+
+test "a title that was brought goes when the visit it came with is cleared, also from a page seen before" {
+    let h = History.new()
+    h.visit("https://a.test/", 90)
+    let _ = h.bring([seen("a", 50, 1)].to_vec(), 99)
+    assert h.pages[0].title == "A" && h.pages[0].titled == 50
+    h.clear(95, 99)
+    assert h.pages[0].title == "A"
+    h.clear(45, 60)
+    assert pages_in(h) == "a90x1" && h.pages[0].title == ""
+}
+
+test "a page that was just removed comes back as an import, once, whatever the engine answers late" {
+    for gone in [true, false] {
+        let h = History.new()
+        h.visit("https://a.test/", 10)
+        h.visit("https://b.test/", 20)
+        h.forget(set_of_pages(["https://a.test/"]))
+        let from = [seen("a", 5, 1)].to_vec()
+        assert h.bring(from, 99) == came(1) && h.bring(from, 99) == Brought { here_already: 1 }
+        assert h.to_saved().len() == 2
+        h.settle(set_of_pages(["https://a.test/"]), gone)
+        assert pages_in(h) == "a5x1 b20x1" && h.pages[0].brought && h.leaving.is_empty() && h.to_saved().len() == 2
+    }
+}
+
+test "a file from before pages were brought has none that were" {
+    let page = std.json.decode<Visited>("{\"address\":\"https://a.test/\",\"title\":\"A\",\"last\":5,\"count\":2}")?
+    assert !page.brought && std.json.decode<Visited>(std.json.encode<Visited>(page))? == page
+}
+
+test "the file always holds them" {
+    let h = History.new()
+    h.visit("https://own.test/", 1)
+    let long = "x".repeat(MAX_VISITED_ADDRESS - 40)
+    let from = [OtherPage { address: "https://a.test/$i/$long", title: "t".repeat(9000), last: 100 + i, count: 1 } for i in 0..MAX_VISITED]
+    let r = h.bring(from, 99999)
+    let size: u64 = 0
+    for v in h.pages { size += v.size() }
+    assert size <= MAX_HISTORY_SIZE && r.came > 0 && r.no_room > 0 && r.came + r.no_room == MAX_VISITED && h.pages[0].address == "https://own.test/"
+    assert h.bring(from, 99999) == Brought { here_already: r.came, no_room: r.no_room }
+}
+
+fn visits_of(v: Visited) -> Vec<u64> {
+    let all = [e.at for e in v.earlier]
+    all.push(v.last)
+    all
+}
+
+test "whatever was visited, nothing of it is lost, and twice is once" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..40 {
+        let h = History.new()
+        for now in 1..1 + t.pick(80) { h.visit("https://${t.pick(12)}.test/", now * 2) }
+        for _ in 0..3 {
+            let from = [seen("${t.pick(20)}", t.pick(250), t.pick(6)) for _ in 0..t.pick(25)]
+            let before = [v.clone() for v in h.pages]
+            let r = h.bring(from, 200)
+            assert r.came + r.here_already + r.unfit == from.len() && r.no_room == 0
+            for v in before {
+                let .Some(i) = h.find(v.address) else { assert false; return }
+                assert h.pages[i].last >= v.last && h.pages[i].count >= v.count
+                // Every visit is still there, at its time.
+                for at in visits_of(v) { assert visits_of(h.pages[i]).contains(at) }
+            }
+            for i in 0..h.pages.len() {
+                if i > 0 { assert h.pages[i].last >= h.pages[i - 1].last }
+                // It would come back from a file as it is.
+                let read = h.pages[i].clone()
+                read.check(200)
+                // Without a title its time says nothing.
+                if read.title.is_empty() { read.titled = h.pages[i].titled }
+                assert read == h.pages[i]
+            }
+            let revision = h.revision
+            assert h.bring(from, 200) == Brought { here_already: r.came + r.here_already, unfit: r.unfit } && h.revision == revision
+        }
+        // Nothing of a time that is cleared stays behind.
+        let since = 1 + t.pick(200)
+        h.clear(since, 250)
+        for v in h.pages { assert v.last < since && v.titled < since && (v.earlier.is_empty() || v.earlier[v.earlier.len() - 1].at < v.last) }
+    }
+}

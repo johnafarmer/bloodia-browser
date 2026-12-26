@@ -1,0 +1,38 @@
+/// The extensions of another browser, and which of them could be added to Bloodia. A list to look at: nothing is added.
+namespace app
+
+@derive(Eq, Show)
+pub struct OtherExtension {
+    pub id: str
+    /// As its maker wrote it. Text to show, never to trust.
+    pub name: str
+    pub way: ExtensionWay
+}
+
+/// The order in which they are listed.
+@derive(Copy, Eq, Show)
+pub enum ExtensionWay {
+    Here
+    /// It can be added from the Chrome Web Store.
+    Store
+    /// It is not from the Chrome Web Store: from a folder, another program, another store or the owner of the computer.
+    Elsewhere
+    /// It is made for a browser from before Manifest V3.
+    TooOld
+}
+
+priv fn ExtensionWay.place(w: ExtensionWay) -> u64 { match w { .Here => 0, .Store => 1, .Elsewhere => 2, .TooOld => 3 } }
+
+/// What the store calls uBlock Origin, and its small version. Bloodia comes with the whole one.
+priv fn is_ublock(id: str) -> bool { id == "cjpalhdlnbpafiamejdnhcphjbkeiagm" || id == "ddkjiahejlhfcafbddmgiahcphecmpfh" }
+
+/// The list for `profile`, with what Bloodia has already marked as such. It has to be open for its extensions to be known.
+fn Browser.compare_extensions(b: Browser, profile: ProfileId, others: Vec<OtherExtension>) -> Vec<OtherExtension> {
+    let out: Vec<OtherExtension> = []
+    for e in others {
+        let here = (b.has_ublock && is_ublock(e.id)) || b.extension(profile, e.id).is_some()
+        out.push(OtherExtension { id: e.id.clone(), name: skin.one_line(clip(e.name, MAX_TITLE)), way: if here { .Here } else { e.way } })
+    }
+    out.sort_by { x, y => if x.way == y.way { std.text.lower(x.name).cmp(std.text.lower(y.name)) } else { x.way.place().cmp(y.way.place()) } }
+    out
+}

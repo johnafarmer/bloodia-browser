@@ -1,0 +1,122 @@
+/// The bookmarks of Chrome and its relatives, from the profile's `Bookmarks` and, for a person who is signed in,
+/// `AccountBookmarks`. Follows Ardia 0.2.53.
+namespace importer
+
+/// A bigger file is not read.
+pub const MAX_BOOKMARKS_FILE: u64 = 64 * 1024 * 1024
+/// More bookmarks and folders than this are not taken from one browser.
+pub const MAX_READ_BOOKMARKS: u64 = 250000
+
+@derive(Eq, Show)
+pub struct ReadBookmarks {
+    /// As the browser has it. Nothing is checked yet: an address may be of any kind, and a folder at any depth.
+    pub tree: app.SavedBookmarks
+    /// How many were too many.
+    pub left: u64 = 0
+    /// One of two files could not be read, and its bookmarks are missing here.
+    pub part: bool = false
+}
+
+/// The bookmarks in this profile, whose folder is given as `find_browsers` found it, those of the account after the others.
+pub fn chromium_bookmarks(profile: str) -> ReadBookmarks needs { Source } fails { ReadError } {
+    let r = Reader { out: [], left: 0 }
+    let (bar, other): (Vec<app.SavedBookmark>, Vec<app.SavedBookmark>) = ([], [])
+    let phone: Vec<app.SavedBookmark> = []
+    let (good, bad): (u64, Option<ReadError>) = (0, .None)
+    for name in ["Bookmarks", "AccountBookmarks"] {
+        let read = try { read_roots(read_file(profile, name, MAX_BOOKMARKS_FILE)?, mut r)? }
+        if read is .Ok(roots) {
+            for s in roots.bar { bar.push(s.clone()) }
+            for s in roots.other { other.push(s.clone()) }
+            for s in roots.phone { phone.push(s.clone()) }
+            good += 1
+        } else if read is .Err(why) { if why != .Missing { bad = .Some(why) } }
+    }
+    if good == 0 { fail bad ?? .Missing }
+    if !phone.is_empty() {
+        other.push(app.SavedBookmark { depth: 0, title: "Mobile bookmarks", address: "", added: 0 })
+        for s in phone { other.push(app.SavedBookmark { depth: s.depth + 1, title: s.title.clone(), address: s.address.clone(), added: s.added }) }
+    }
+    ReadBookmarks { tree: app.SavedBookmarks { bar, other }, left: r.left, part: bad.is_some() }
+}
+
+struct Roots { bar: Vec<app.SavedBookmark>, other: Vec<app.SavedBookmark>, phone: Vec<app.SavedBookmark> }
+
+/// Collects one place's bookmarks, and counts over all.
+struct Reader { out: Vec<app.SavedBookmark>, taken: u64 = 0, left: u64 }
+
+fn read_roots(bytes: [u8], mut r: Reader) -> Roots fails { ReadError } {
+    let roots = Roots { bar: [], other: [], phone: [] }
+    let found = false
+    try {
+        let p = std.json.Pull.new(without_mark(bytes))
+        p.enter_object()?
+        while p.next_field_key()? is .Some(key) {
+            if !std.json.key_eq(key, "roots") || p.peek_kind()? != .Object { p.skip_value()?; continue }
+            found = true
+            p.enter_object()?
+            while p.next_field_key()? is .Some(name) {
+                let (bar, other) = (std.json.key_eq(name, "bookmark_bar"), std.json.key_eq(name, "other"))
+                if !(bar || other || std.json.key_eq(name, "synced")) || p.peek_kind()? != .Object { p.skip_value()?; continue }
+                p.enter_object()?
+                while p.next_field_key()? is .Some(part) {
+                    if std.json.key_eq(part, "children") { read_children(mut p, 0, mut r)? } else { p.skip_value()? }
+                }
+                let read = std.mem.take(mut r.out)
+                if bar { roots.bar = move read } else if other { roots.other = move read } else { roots.phone = move read }
+            }
+        }
+    } catch { std.json.Bad { .. } => { r.out.clear(); fail .Damaged } }
+    if !found { fail .Damaged }
+    roots
+}
+
+/// The JSON reader refuses a file nested deeper than 128, which is some 60 folders, so this goes no deeper.
+priv fn read_children(mut p: std.json.Pull, depth: u64, mut r: Reader) fails { std.json.Bad } {
+    if p.peek_kind()? != .Array { p.skip_value()?; return }
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(kind) {
+        if kind == .Object { read_node(mut p, depth, mut r)? } else { p.skip_value()? }
+    }
+}
+
+priv fn read_node(mut p: std.json.Pull, depth: u64, mut r: Reader) fails { std.json.Bad } {
+    let at = r.out.len()
+    let room = r.taken < MAX_READ_BOOKMARKS
+    // Its children can come before its name, and stand behind it all the same.
+    if room {
+        r.out.push(app.SavedBookmark { depth, title: "", address: "", added: 0 })
+        r.taken += 1
+    }
+    let (title, kind, address, added): (str, str, str, u64) = ("", "", "", 0)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        let part = [std.json.key_eq(key, name) for name in ["children", "name", "type", "url", "date_added"]]
+        if part[0] { read_children(mut p, depth + 1, mut r)?; continue }
+        if p.peek_kind()? != .Str { p.skip_value()?; continue }
+        let text = p.read_str()?
+        if part[1] { title = text } else if part[2] { kind = text } else if part[3] { address = text } else if part[4] { added = chromium_time(text) }
+    }
+    let page = kind == "url" && !address.is_empty()
+    if !room {
+        if page { r.left += 1 }
+        return
+    }
+    if !page && kind != "folder" { r.out.truncate(at); return }
+    if page { r.out.truncate(at + 1) }
+    r.out[at].title = move title
+    if page { r.out[at].address = move address }
+    r.out[at].added = added
+}
+
+/// Chromium counts microseconds from the year 1601. In milliseconds from 1970, or 0 for what is no time.
+fn chromium_time(text: str) -> u64 {
+    let n = std.num.parse_u64(text) catch { std.Malformed { .. } => return 0, std.Overflow { .. } => return 0 }
+    if n > BEFORE_1970 { (n - BEFORE_1970) / 1000 } else { 0 }
+}
+priv const BEFORE_1970: u64 = 11644473600000000
+
+/// Without the mark some programs put before UTF-8.
+fn without_mark(bytes: [u8]) -> [u8] {
+    if bytes.len() >= 3 && std.bytes.eq(bytes[0..3], b"\xef\xbb\xbf") { bytes[3..bytes.len()] } else { bytes }
+}

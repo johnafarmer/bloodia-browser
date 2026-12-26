@@ -1,0 +1,23 @@
+/// What an import brings never costs the person their own changes.
+namespace store
+
+test "after tabs were brought into a very long session, what the person opens then is still there at the next start" {
+    provide { std.sys.MemFs } {
+        let r = restore("/r", 0)?
+        let long = "x".repeat(8000)
+        let tabs = [app.SavedTab { address: "https://own$i.test/$long", title: "", icon: "", pinned: false, home: "", group: .None, muted: false, used: 1, split: .None } for i in 0..6000]
+        let list = app.SavedList { profile: app.DEFAULT_PROFILE.to_hex(), selected: 0, groups: [], tabs }
+        let whole = app.SavedWindow { shows: app.DEFAULT_PROFILE.to_hex(), x: 0, y: 0, width: 800, height: 600, maximized: false, lists: [move list] }
+        r.model = app.Model.from_saved(app.SavedSession { profiles: [], windows: [move whole] }, 1)
+        let window = r.model.windows[0].id
+        r.model.revision += 1
+        assert r.store.save_all(r.model)
+        let from = [app.OtherTab { address: "https://other$i.test/$long", title: "" } for i in 0..3999]
+        let (brought, _) = r.model.bring_tabs(window, app.DEFAULT_PROFILE, from, "Chrome")
+        assert brought.came + brought.no_room == 3999
+        let _ = r.model.open(window, app.NewTab { url: "https://later.test/" }, 3)
+        assert r.store.save_all(r.model)
+        let back = restore("/r", 4)?
+        assert back.damaged.is_empty() && addresses(back.model).contains("https://later.test/") && addresses(back.model).len() == 6001 + brought.came
+    }
+}

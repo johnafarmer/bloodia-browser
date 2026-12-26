@@ -1,0 +1,70 @@
+/// The side panel that the engine on Linux draws by itself when an extension opens one from its own code. It stands inside the page,
+/// with a header of the engine's, and no news says so. Two panels are never open at once:
+///
+/// - Before Bloodia opens one it asks whether the engine has one there, and then leaves that one alone.
+/// - While Bloodia's is open, it asks after a press that can have opened the engine's. Bloodia's goes then.
+///
+/// Nothing asks by the clock, and with no panel of Bloodia's nothing asks at all but the press that wants one.
+namespace app
+
+/// The question that is open.
+struct PanelLook {
+    page: PageId
+    /// The extension whose panel waits for the answer. `None` when Bloodia's is open already.
+    extension: Option<str> = .None
+    /// The answer comes from the page, which may never give it.
+    due: u64
+}
+
+/// How long the answer may take, and how long the engine has to open its panel after a press.
+priv const LOOK_MS: u64 = 300
+
+/// Asks for the extension's panel, once it is sure that there is none of the engine's.
+fn Browser.find_panel(mut b: Browser, page: PageId, extension: str) {
+    if !b.ext.engine_panels { return b.out.push(.Extension { op: .FindPanel { page, extension: extension.clone() } }) }
+    b.ext.look = .Some(PanelLook { page, extension: .Some(extension.clone()), due: b.clock + LOOK_MS })
+    b.out.push(.Extension { op: .FindEnginePanel { page } })
+}
+
+/// The person pressed something in this window that can have an extension open a panel.
+fn Browser.watch_engine_panel(mut b: Browser, window: WindowId) {
+    if !b.ext.engine_panels || b.ext.views.is_empty() { return }
+    let .Some(page) = b.shown_page(window) else { return }
+    if b.panel_of(page).is_some() { b.ext.look_at = .Some((page, b.clock + LOOK_MS)) }
+}
+
+fn Browser.engine_panel_told(mut b: Browser, page: PageId, there: bool) {
+    if b.ext.look is .Some(l) { if l.page != page { return } } else { return }
+    let .Some(look) = std.mem.take(mut b.ext.look) else { return }
+    if look.extension is .Some(id) {
+        if !there { return b.out.push(.Extension { op: .FindPanel { page, extension: id.clone() } }) }
+        if b.model.spot_of_page(page) is .Some(at) { b.say(b.model.windows[at.w].id, "Another side panel is open here. Close it first.") }
+    } else if there && b.panel_of(page) is .Some(v) { b.close_view(v.id) }
+}
+
+fn Browser.engine_panel_due(b: Browser) -> Option<u64> {
+    let look: Option<u64> = if b.ext.look is .Some(l) { .Some(l.due) } else { .None }
+    let at: Option<u64> = if b.ext.look_at is .Some(x) { .Some(x.1) } else { .None }
+    if look is .Some(a) && at is .Some(c) { .Some(std.num.min(a, c)) } else if look.is_some() { look } else { at }
+}
+
+fn Browser.look_for_engine_panel(mut b: Browser) {
+    // Without an answer the person's press counts for more.
+    let late: Option<PageId> = if b.ext.look is .Some(l) && b.clock >= l.due { .Some(l.page) } else { .None }
+    if late is .Some(page) { b.engine_panel_told(page, false) }
+    let .Some((page, at)) = b.ext.look_at else { return }
+    if b.clock < at { return }
+    b.ext.look_at = .None
+    if b.ext.look.is_some() || b.panel_of(page).is_none() { return }
+    b.ext.look = .Some(PanelLook { page, due: b.clock + LOOK_MS })
+    b.out.push(.Extension { op: .FindEnginePanel { page } })
+}
+
+/// The clock went back by this much.
+fn Browser.turn_looks_back(mut b: Browser, by: u64) {
+    if std.mem.take(mut b.ext.look) is .Some(l) { b.ext.look = .Some(PanelLook { page: l.page, extension: l.extension, due: l.due - std.num.min(l.due, by) }) }
+    if b.ext.look_at is .Some((page, at)) { b.ext.look_at = .Some((page, at - std.num.min(at, by))) }
+}
+
+/// How far the page is zoomed, in percent.
+pub fn Browser.zoom_of(b: Browser, page: PageId) -> u16 { if b.live(page) is .Some(p) { b.pages[p].zoom } else { 100 } }

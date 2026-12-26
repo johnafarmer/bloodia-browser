@@ -27,6 +27,8 @@ pub struct Browser {
     now: u64
     /// The time as the platform last told it, in milliseconds.
     clock: u64
+    /// The tabs that pages opened.
+    offered: Burst
     /// Newest first, of every profile that was opened in this run.
     pub downloads: Vec<Download>
     last_download: u64
@@ -52,6 +54,9 @@ pub struct Browser {
     /// The profiles that are open, and so know the settings the engine carries out.
     told: Vec<ProfileId>
     pub ext: ExtensionState
+    /// Whether uBlock Origin lies in the app. The platform sets it before `start`.
+    pub has_ublock: bool
+    extended: Vec<Extending>
     system_light: bool
     less_motion: bool
     /// The computer saves its battery.
@@ -65,8 +70,15 @@ pub struct Browser {
     /// Counts the person's own pictures, so 0 is none. The platform sets it to 1 before `start` when `store` has one.
     pub picture: u64
     pictures: Pictures
+    import: ImportRun
     /// A number from the system's random source, for the profiles made in this run. The platform sets it before `start`.
     pub random: u64
+    /// What the person clears, until they have seen how it went.
+    pub clearing: Option<Clearing>
+    /// What `store.load_clearing` found: a clearing that the last run did not finish. The platform sets it before `start`.
+    pub unfinished: str
+    /// `None` until the history page has asked for it.
+    zone: Option<Zone>
     /// Every shortcut, as the windows listen for it.
     keys: Vec<skin.Hot>
 }
@@ -82,11 +94,11 @@ pub fn Browser.new(move model: Model) -> Browser {
         }
     }
     Browser {
-        model: move model, screens: [], pages: [], icons: [], icons_seen: .None, focus: .None, leaving: .None, partings: [], asks: [], offers: [], site: .None, site_lists: [], quitting: false, now: 0, clock: 0, downloads: [], last_download: 0, folders: [], moved: 0, warned: 0, leaves_surely: false, out: []
-        frame: if System.current() == .Mac { .Mac } else { .Linux }, tints_page: true, settings: Settings.new(), settings_unsaved: false, told: [], system_light: false, less_motion: false, saves_power: false, knows_place: true
+        model: move model, screens: [], pages: [], icons: [], icons_seen: .None, focus: .None, leaving: .None, partings: [], asks: [], offers: [], site: .None, site_lists: [], quitting: false, now: 0, clock: 0, offered: Burst {}, downloads: [], last_download: 0, folders: [], moved: 0, warned: 0, leaves_surely: false, out: []
+        frame: if System.current() == .Mac { .Mac } else { .Linux }, tints_page: true, settings: Settings.new(), settings_unsaved: false, told: [], has_ublock: false, extended: [], system_light: false, less_motion: false, saves_power: false, knows_place: true
         ext: ExtensionState {}
-        random: 0, keys
-        asking: .None, folder_for: .None, picture: 0, pictures: Pictures {}
+        random: 0, clearing: .None, unfinished: "", zone: .None, keys
+        asking: .None, folder_for: .None, picture: 0, pictures: Pictures {}, import: ImportRun {}
     }
 }
 
@@ -101,6 +113,7 @@ pub fn Browser.start(mut b: Browser, url: str) -> Vec<EngineOp> {
         b.carry(b.model.start(now))
         if !url.is_empty() { b.carry(b.model.open(b.model.windows[0].id, NewTab { url: url.clone() }, now)) }
     }
+    b.finish_clearing()
     b.ask_for_icons()
     b.take_ops()
 }
@@ -110,6 +123,7 @@ pub fn Browser.start(mut b: Browser, url: str) -> Vec<EngineOp> {
 pub fn Browser.set_clock(mut b: Browser, now: u64) {
     if now < b.clock { b.turn_back(b.clock - now) }
     b.clock = now
+    b.model.clock = now
     b.now = std.num.max(b.now, now)
 }
 
@@ -142,6 +156,7 @@ fn Browser.handle(mut b: Browser, event: Event) {
             b.screens[s].width = width
             b.screens[s].height = height
             b.focus = .Some(window)
+            b.keep_promise(window)
             b.arrange()
             b.ask_for(window)
             b.give_keyboard(window)
@@ -165,7 +180,7 @@ fn Browser.handle(mut b: Browser, event: Event) {
         .WindowFocused { window } => {
             b.focus = .Some(window)
             if b.screen(window) is .Some(s) {
-                if !b.screens[s].chrome.active { b.hold_strip(s); b.hold_offer(s) }
+                if !b.screens[s].chrome.active { b.hold_strip(s); b.hold_question(window); b.hold_offer(s) }
                 b.screens[s].chrome.active = true
                 b.login_again(s)
             }
@@ -175,9 +190,11 @@ fn Browser.handle(mut b: Browser, event: Event) {
             b.screens[s].chrome.active = false
             b.cover_login(s)
         }
+        .WindowMaximized { window, on } => if b.screen(window) is .Some(s) { b.screens[s].chrome.maximized = on }
         .WindowFilled { window, on } => if b.screen(window) is .Some(s) { b.window_fills(s, on) }
         .WindowClosed { window } => b.close_window(window)
         .KeyPressed { window, chord } => {
+            if b.screen(window) is .Some(s) { b.screens[s].chrome.by_pointer = false }
             if shortcut_for(System.current(), chord) is .Some(k) { b.receive(window, .Do { command: k.command }) }
             else if chord.key == "Escape" && !b.escape_find(window) { b.dismiss(window) }
         }
@@ -188,6 +205,8 @@ fn Browser.handle(mut b: Browser, event: Event) {
                 // The question stays, but the page has the keyboard again.
                 had = std.mem.replace(mut b.screens[s].chrome.strip.keys, false)
             }
+            if b.leave_panel(window) { had = true }
+            b.watch_engine_panel(window)
             if page is .Some(p) { b.enter_pane(window, p) }
             b.dismiss(window)
             if had { b.give_keyboard(window) }
@@ -198,6 +217,7 @@ fn Browser.handle(mut b: Browser, event: Event) {
             b.page_changed(page, change)
             b.question_hears(page, change)
         }
+        .Extended { profile } => b.extension_answered(profile)
         .PageFilled { page, on } => b.page_fills(page, on)
         .PageClosed { page } => b.page_closed(page)
         .Found { page, count, active, done } => b.found(page, count, active, done)
@@ -213,7 +233,7 @@ fn Browser.handle(mut b: Browser, event: Event) {
         .IconFetched { address, file } => b.icon_fetched(address, file)
         .PageWanted { page } => if b.model.tab_of_page(page) is .Some(tab) { b.carry(b.model.switch_to(tab, b.tick())) }
         .PageOffered { opener, adopt, url, background } => b.take_offer(opener, adopt, url, background)
-        .PageArrived { window, profile, adopt, url, background } => b.take_arrival(window, profile, adopt, url, background)
+        .PageArrived { window, profile, adopt, url, background, before } => b.take_arrival(window, profile, adopt, url, background, before)
         .Asked { ask } => b.asked(ask)
         .AskGone { id } => b.ask_gone(id)
         .PasswordOffered { offer } => b.offered(offer)
@@ -221,6 +241,13 @@ fn Browser.handle(mut b: Browser, event: Event) {
         .LoginShown { window, opening, origin, user, secret } => b.login_shown(window, opening, origin, user, secret.clone())
         .OfferGone { page, n } => b.offer_gone(page, n)
         .SitesReplied { profile, call, reply } => b.sites_replied(profile, call, reply)
+        .ClearingKept { n, ok } => {
+            b.clearing_kept(n, ok)
+            b.import_note_kept(n, ok)
+        }
+        .SavedWithoutTrace { profile, what, ok } => b.saved_without_trace(profile, what, ok)
+        .ClearReplied { profile, call, reply } => b.clear_replied(profile, call, reply)
+        .ZoneTold { zone } => b.zone = .Some(zone.clone())
         .Quitting => b.quitting = true
         .QuitCancelled => {
             b.quitting = false
@@ -229,6 +256,7 @@ fn Browser.handle(mut b: Browser, event: Event) {
         }
         .Refused { page, wish } => b.notify(page, wish)
         .FilePicked { window, kind, path } => b.file_picked(window, kind, path)
+        .Imported { news } => b.import_told(news)
         .PictureReady => b.picture_ready()
         .PictureFailed => b.picture_failed("Bloodia can't read that picture")
         .PictureUnsaved => b.picture_failed("Bloodia can't save that picture")
@@ -241,6 +269,7 @@ fn Browser.handle(mut b: Browser, event: Event) {
         .Tick => b.time_passed()
     }
     b.check_question()
+    b.show_question()
     b.follow_pages()
     let freed = b.close_orphans()
     freed.append_move(b.end_editing())
@@ -249,6 +278,7 @@ fn Browser.handle(mut b: Browser, event: Event) {
     b.report_windows()
     b.ask_for_icons()
     b.next_picture()
+    b.next_import()
 }
 
 /// The window the person did this in, for an event that a person makes. It ends the closing of a window that a page held up.
@@ -260,8 +290,9 @@ priv fn Event.used_window(e: Event) -> Option<WindowId> {
 }
 
 /// Puts away what lies over the page, and gives the page the keyboard back.
-priv fn Browser.dismiss(mut b: Browser, window: WindowId) {
+fn Browser.dismiss(mut b: Browser, window: WindowId) {
     let .Some(s) = b.screen(window) else { return }
+    if b.question_is_new(window) { return }
     let held = b.holds_keyboard(s)
     b.give_up_bar(s)
     let .Some(s) = b.screen(window) else { return }
@@ -276,10 +307,11 @@ priv fn Browser.dismiss(mut b: Browser, window: WindowId) {
 fn Browser.receive(mut b: Browser, window: WindowId, msg: Msg) {
     let .Some(at) = b.screen(window) else { return }
     let held = b.holds_keyboard(at)
+    let popup = b.typed_popup(window)
     let returns = if msg is .Did { act } { returns_keyboard(act) } else { msg is .SelectTab { .. } }
     let now = b.tick()
     // Any other act means the button is up, whether or not the release was seen.
-    if !(msg is .Did { act: .DragTab { .. } }) && !(msg is .Did { act: .DragSplit { .. } }) && !(msg is .Did { act: .DropTab { .. } }) && !(msg is .Did { act: .Settle }) { b.screens[at].chrome.pressed = false }
+    if !(msg is .Did { act: .DragTab { .. } }) && !(msg is .Did { act: .DragSplit { .. } }) && !(msg is .Did { act: .DragPanel { .. } }) && !(msg is .Did { act: .DropTab { .. } }) && !(msg is .Did { act: .DragExtension { .. } }) && !(msg is .Did { act: .Settle }) { b.screens[at].chrome.pressed = false }
     match msg {
         .Did { act } => b.did(at, act)
         .Do { command } => b.run(window, command)
@@ -288,11 +320,13 @@ fn Browser.receive(mut b: Browser, window: WindowId, msg: Msg) {
         .MuteTab { tab, muted } => b.carry(b.model.mute(tab, muted))
         .ShowProfile { profile } => b.carry(b.model.switch_profile(window, profile, now))
         .UseExtension { profile, act } => b.use_extension(window, profile, act)
+        .Bookmark { profile, act } => b.change_bookmarks(profile, act)
+        .Import { act } => b.do_import(window, act)
         .Go { address } => if b.model.selected(window) is .Some(tab) { b.carry(b.model.navigate(tab, address)) }
     }
     // The window may be gone, or another one.
     let .Some(s) = b.screen(window) else { return }
-    if held != b.holds_keyboard(s) || returns {
+    if held != b.holds_keyboard(s) || popup != b.typed_popup(window) || returns {
         b.arrange()
         b.give_keyboard(window)
     }
@@ -323,6 +357,7 @@ fn Browser.close_tab(mut b: Browser, id: TabId) {
 fn Browser.close_window(mut b: Browser, window: WindowId) {
     if b.model.windows.len() <= 1 { b.quit(); return }
     b.leaving = .Some(window)
+    b.report_closing(window)
     b.leave_next()
 }
 
@@ -404,20 +439,22 @@ priv fn Browser.take_offer(mut b: Browser, opener: Option<PageId>, adopt: str, u
     let .Some(from) = opener else { b.out.push(move refuse); return }
     let .Some(tab) = b.model.tab_of_page(from) else { b.out.push(move refuse); return }
     let .Some(window) = b.model.window_of(tab) else { b.out.push(move refuse); return }
+    if !b.offered.takes(b.clock, 0, 1) { b.out.push(move refuse); return }
     // The tab must not pass for one of Bloodia's own pages.
     let address = if is_own_page(url) { "about:blank" } else { url.clone() }
     b.carry(b.model.open(window, NewTab { url: address, opener: .Some(tab), background, adopt: adopt.clone() }, b.tick()))
 }
 
 /// Takes in a page that no page opened, at the end of the window it was made for or in a new one.
-priv fn Browser.take_arrival(mut b: Browser, window: Option<WindowId>, profile: ProfileId, adopt: str, url: str, background: bool) {
+priv fn Browser.take_arrival(mut b: Browser, window: Option<WindowId>, profile: ProfileId, adopt: str, url: str, background: bool, before: Option<PageId>) {
     let gone = if window is .Some(w) { b.model.window(w).is_none() } else { false }
-    if b.quitting || adopt.is_empty() || gone || b.model.profile(profile).is_none() {
+    if b.quitting || adopt.is_empty() || gone || b.model.profile(profile).is_none() || !b.ext.burst.takes(b.clock, if window.is_none() { 1 } else { 0 }, 1) {
         b.out.push(.RefuseOffer { adopt: adopt.clone() })
         return
     }
     let address = if is_own_page(url) { "about:blank" } else { url.clone() }
     let now = b.tick()
     let .Some(home) = window else { b.carry(b.model.open_window_for(profile, address, adopt, now)); return }
-    b.carry(b.model.open(home, NewTab { url: address, profile: .Some(profile), background, adopt: adopt.clone() }, now))
+    let above: Option<TabId> = if before is .Some(page) { if b.model.spot_of_page(page) is .Some(at) { .Some(b.model.at(at).id) } else { .None } } else { .None }
+    b.carry(b.model.open(home, NewTab { url: address, profile: .Some(profile), background, adopt: adopt.clone(), above }, now))
 }

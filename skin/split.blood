@@ -26,14 +26,14 @@ pub fn split_shape(room: ui.Rect, share: f32) -> SplitShape {
     SplitShape { left_head: left.with_h(head), left: below(left, head), gap, right_head: right.with_h(head), right: below(right, head) }
 }
 
-priv fn below(r: ui.Rect, head: f32) -> ui.Rect { ui.Rect.new(r.x, r.y + head, r.w, r.h - head) }
+fn below(r: ui.Rect, head: f32) -> ui.Rect { ui.Rect.new(r.x, r.y + head, r.w, r.h - head) }
 
-/// The handle's middle.
-priv fn SplitShape.handle(s: SplitShape) -> (f32, f32) { (s.gap.x + s.gap.w / 2.0, (s.gap.y + s.gap.h / 2.0).round() + 0.5) }
+/// The middle of a gap's handle.
+priv fn handle_of(gap: ui.Rect) -> (f32, f32) { (gap.x + gap.w / 2.0, (gap.y + gap.h / 2.0).round() + 0.5) }
 
-/// The rows of the handle that reach over the pages, one point high each. The pages have to leave them free.
-fn SplitShape.handle_rows(s: SplitShape) -> Vec<ui.Rect> {
-    let (x, y) = s.handle()
+/// The rows of a gap's handle that reach over the pages, one point high each. The pages have to leave them free.
+fn handle_rows(gap: ui.Rect) -> Vec<ui.Rect> {
+    let (x, y) = handle_of(gap)
     [ui.Rect.new(x - 6.5 + (i - 2.0).abs(), y - 2.5 + i, 13.0 - (i - 2.0).abs() * 2.0, 1.0) for i in [0.0f32, 1.0, 2.0, 3.0, 4.0]]
 }
 
@@ -66,16 +66,17 @@ pub struct PaneView {
     pub empty: bool = false
 }
 
-fn panes(mut v: ui.View<Act>, pair: PairView, room: ui.Rect, look: Look) {
+/// `away` is whether the person is in the side panel, and so in neither pane.
+fn panes(mut v: ui.View<Act>, pair: PairView, room: ui.Rect, away: bool, look: Look) {
     let at = split_shape(room, pair.share)
     if pair.left.bare { fill(mut v, "bare-left", at.left, look.p.page) }
     if pair.right.bare { fill(mut v, "bare-right", at.right, look.p.page) }
-    pane_head(mut v, "left-head", pair.left, at.left_head, !pair.on_right, look)
-    pane_head(mut v, "right-head", pair.right, at.right_head, pair.on_right, look)
-    gap(mut v, at, look)
+    pane_head(mut v, "left-head", pair.left, at.left_head, !pair.on_right && !away, look)
+    pane_head(mut v, "right-head", pair.right, at.right_head, pair.on_right && !away, look)
+    gap(mut v, .Split, at.gap, look)
 }
 
-priv fn pane_head(mut v: ui.View<Act>, key: str, pane: PaneView, at: ui.Rect, on: bool, look: Look) {
+fn pane_head(mut v: ui.View<Act>, key: str, pane: PaneView, at: ui.Rect, on: bool, look: Look) {
     let p = look.p
     let id = pane.id
     let back = if on { p.raised } else { p.surface }
@@ -113,25 +114,38 @@ priv fn pane_menu(mut v: ui.View<Act>, id: u64) {
     }
 }
 
+/// What a gap parts.
+@derive(Copy, Eq)
+enum GapOf { Split, Panel }
+
 /// The gap takes the pointer all the way down. The diamond shows that it does.
-priv fn gap(mut v: ui.View<Act>, shape: SplitShape, look: Look) {
+fn gap(mut v: ui.View<Act>, parted: GapOf, at: ui.Rect, look: Look) {
     let p = look.p
-    let at = shape.gap
-    place(mut v, "gap", at, v.style(ui.Style { bg: .Some(p.chrome) })) { mut v =>
-        press(mut v, "Move the split", at.w, at.h, look, false, .Settle)
-        v.on_drag() { e =>
-            match e.kind {
-                .Start => .Some(.TakeSplit)
-                .Move => if e.dx.abs() >= DRAG_FROM { .Some(.DragSplit { x: e.x }) } else { .None }
-                .End | .Cancel => .Some(.LetSplitGo)
-            }
-        }
-        v.on_input() { move e => if e.kind is .Down { button, clicks } && button == .Left && clicks == 2 { .Send(.EvenSplit) } else { .Pass } }
+    let key = if parted == .Split { "gap" } else { "panel-gap" }
+    let label = if parted == .Split { "Move the split" } else { "Move the side panel's edge" }
+    place(mut v, key, at, v.style(ui.Style { bg: .Some(p.chrome) })) { mut v =>
+        press(mut v, label, at.w, at.h, look, false, .Settle)
+        gap_moves(mut v, parted)
         fill(mut v, "left-line", ui.Rect.new(0.0, 0.0, 1.0, at.h), p.edge)
         fill(mut v, "right-line", ui.Rect.new(at.w - 1.0, 0.0, 1.0, at.h), p.edge)
     }
-    let (x, y) = shape.handle()
-    diamond(mut v, "handle", x, y, 9.0, p.trim, p.chrome)
+    let (x, y) = handle_of(at)
+    diamond(mut v, "$key-handle", x, y, 9.0, p.trim, p.chrome)
+}
+
+priv fn gap_moves(mut v: ui.View<Act>, parted: GapOf) {
+    v.on_drag() { e => gap_act(e, parted) }
+    v.on_input() { move e => if e.kind is .Down { button, clicks } && button == .Left && clicks == 2 { .Send(even_act(parted)) } else { .Pass } }
+}
+
+priv fn even_act(parted: GapOf) -> Act { if parted == .Split { .EvenSplit } else { .EvenPanel } }
+
+priv fn gap_act(e: ui.DragEvent, parted: GapOf) -> Option<Act> {
+    match e.kind {
+        .Start => .Some(.TakeSplit)
+        .Move => if e.dx.abs() < DRAG_FROM { .None } else if parted == .Split { .Some(.DragSplit { x: e.x }) } else { .Some(.DragPanel { x: e.x }) }
+        .End | .Cancel => .Some(.LetSplitGo)
+    }
 }
 
 /// The dimming behind the command bar, over two panes. Our own paint and pages blend differently.

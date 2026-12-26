@@ -35,6 +35,10 @@ fn EngineOp.brief(op: EngineOp) -> str {
         .ShowDownloadsFolder { .. } => "show-downloads-folder"
         .AskDownloadsFolder { change, .. } => "downloads-folder ${change ?? "?"}"
         .AnswerClosing { request, leave } => if leave { "leave $request" } else { "stay $request" }
+        .AskZone { .. } => "zone"
+        .SaveWithoutTrace { profile, what } => if what == .Bookmarks { "save-bookmarks ${profile.n}" } else { "save ${profile.n}" }
+        .KeepClearing { body, .. } => if body.is_empty() { "forget-clearing" } else { "keep-clearing" }
+        .CallClear { profile, call } => "clear ${profile.n} ${call.service().0} ${call.service().1}"
         .RefuseOffer { adopt } => "refuse $adopt"
         .Answer { ask, verdict, remember } => "answer ${ask.id} ${match verdict { .Allow => "allow", .Refuse => "refuse", .Dismiss => "dismiss" }}${if remember { " and remember" } else { "" }}"
         .AnswerOffer { page, n, answer } => "offer ${page.n} $n ${match answer { .Keep { user } => "keep $user", .Never => "never", .Later => "later" }}"
@@ -49,10 +53,16 @@ fn EngineOp.brief(op: EngineOp) -> str {
         .FillScreen { on, .. } => if on { "fill" } else { "unfill" }
         .LeaveFullScreen { page } => "leave ${page.n}"
         .AskFile { kind, .. } => if kind == .Image { "pick a picture" } else { "pick a folder" }
+        .Import { work } => match work {
+            .Find => "find browsers"
+            .Extensions { from } => "list extensions of ${from.path}"
+            .Read { from, kind } => "read ${from.path} ${"$kind".replace("ImportKind.", "")}"
+        }
         .UsePicture { file, whole } => if file is .Some(path) { "copy $path" } else if whole { "read the picture" } else { "read the small picture" }
         .DropPicture => "drop the picture"
         .KeepSettings { body } => "keep ${values_in(body)}"
         .Extension { op: what } => what.brief()
+        .Extend { profile, extension, on } => "${if on { "load" } else { "unload" }} ${extension.folder} ${profile.n}"
         .Quit => "quit"
     }
 }
