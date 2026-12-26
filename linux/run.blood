@@ -31,6 +31,7 @@ pub extern service Callbacks {
     @c_symbol("bloodia_on_save") fn save() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_work") fn work() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_worked") fn worked() -> std.ffi.CFn<fn(u64, i32, u32) -> ()>
+    @c_symbol("bloodia_on_login") fn login() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_write") fn write() -> std.ffi.CFn<fn(u64) -> i32>
     @c_symbol("bloodia_on_views") fn views() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("bloodia_on_retire") fn retire() -> std.ffi.CFn<fn(u64) -> ()>
@@ -97,6 +98,8 @@ struct App {
     /// The file picker that is open.
     picker: Option<Picker> = .None
     work: Option<Work> = .None
+    /// The box of the passwords that are coming over, or 0.
+    passwords: u64 = 0
     extended: Vec<Extended> = []
     /// Counts what was asked about extensions.
     turns: u64 = 0
@@ -176,7 +179,8 @@ fn close_app(handle: u64) needs { Live } {
     if !x11 { table.set_dispatch(.None, 0) }
     stop_look(handle)
     let _ = put_picker_away(handle)
-    let _ = end_work(handle)
+    if end_work(handle) is .Some(task) { if task.import is .Some(i) { importer.drop_logins(i.held) } }
+    end_passwords(handle)
     for window in window_ids(handle) { close_window(handle, window) }
     save_rest(handle)
     std.hot.box_drop<App>(handle)
@@ -224,6 +228,7 @@ fn flush(handle: u64) needs { Live } {
     let busy = std.hot.with_box_mut<App, bool>(handle) { mut a =>
         let asked = a.browser.take_ops()
         a.ops.append_move(move asked)
+        a.keep_held()
         let busy = a.sending
         a.sending = true
         busy
@@ -231,16 +236,11 @@ fn flush(handle: u64) needs { Live } {
     if busy { return }
     let carried = false
     loop {
-        let close = std.hot.with_box<App, Option<app.PageId>>(handle) { a =>
-            if !a.ops.is_empty() && a.ops[0] is .AskToClose { page } { return .Some(page) }
-            .None
-        }
-        if close is .Some(page) { begin_close(handle, page) }
+        // Keys wait from now on, also while other steps come first.
+        if is_x11(handle) && std.hot.with_box<App, bool>(handle, { a => a.inside }) { leave_owner_x11(handle) }
+        for page in std.hot.with_box<App, Vec<app.PageId>>(handle, { a => a.pages_closing() }) { begin_close(handle, page) }
         let next = std.hot.with_box_mut<App, Option<app.EngineOp>>(handle) { mut a =>
-            let at: u64 = 0
-            // An extension's popup or panel goes later too, but the keyboard leaves it before the next key is read.
-            if a.inside { while at < a.ops.len() && a.ops[at] is .Extension { op: .CloseView { .. } | .HideView { .. } | .PlaceView { .. } } { at += 1 } }
-            if at >= a.ops.len() || (a.inside && !is_light(a.ops[at])) { .None } else { a.ops.try_remove(at) }
+            if a.ops.is_empty() || (a.inside && !is_light(a.ops[0])) { .None } else { a.ops.try_remove(0) }
         }
         let .Some(op) = next else { break }
         carried = true

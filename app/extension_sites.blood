@@ -9,7 +9,8 @@ fn may_row(sentence: str) -> skin.AskedRow {
 }
 
 /// What it may do now, every sentence of the engine's included. That it reaches every website comes first. The engine has no
-/// sentence for the sites here, so that line is made from what it says of them.
+/// sentence for the sites here, so that line is made from what it says of them. For one that is off with no site
+/// granted, it says "all" of what a new version asks for, and nobody has allowed that.
 fn Extension.may_do(e: Extension) -> Vec<skin.AskedRow> {
     let rows: Vec<skin.AskedRow> = []
     let all = e.sites != .OnPress && e.chosen.any({ p => is_every_site(p) })
@@ -21,6 +22,7 @@ fn Extension.may_do(e: Extension) -> Vec<skin.AskedRow> {
     let sites = match e.sites {
         _ if all => ""
         .Nowhere => ""
+        .All if !e.on && e.chosen.is_empty() => ""
         .OnPress => "Read and change the page you click it on"
         .Chosen => "Read and change pages on the sites below"
         .All => if e.chosen.is_empty() { "Read and change pages on every site it asks for" } else { "Read and change pages on ${some_sites(e.chosen)}" }

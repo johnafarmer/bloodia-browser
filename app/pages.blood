@@ -302,6 +302,34 @@ pub fn Browser.keyboard_pending(b: Browser, window: WindowId, on_screen: Vec<Pag
     on_screen.find_index({ p => screen.next_beside != .Some(p) }).is_some()
 }
 
+/// What a key belongs to.
+@derive(Copy, Eq, Show)
+pub enum KeyOwner {
+    /// Bloodia's own controls and fields.
+    Window
+    Page { page: PageId }
+    /// An extension's popup or side panel.
+    View { view: ViewId }
+}
+
+/// What the next key is for, from the moment that is decided. The keyboard itself may follow later, and until then nothing else
+/// may have the key.
+pub fn Browser.key_owner(b: Browser, window: WindowId) -> KeyOwner {
+    let .Some(s) = b.screen(window) else { return .Window }
+    if b.typed_popup(window) is .Some(view) { return .View { view } }
+    if b.typed_panel(window) is .Some(view) { return .View { view } }
+    if b.keyboard_page(window) is .Some(page) { .Page { page } } else { .Window }
+}
+
+/// Whether what a key belongs to now goes when this page closes: the page itself, a popup or side panel opened for it, its
+/// search field, its question, or the address line that is still over it. What hangs in the window stays.
+pub fn Browser.key_owner_goes(b: Browser, window: WindowId, page: PageId) -> bool {
+    let .Some(s) = b.screen(window) else { return false }
+    if b.screens[s].next != .Some(page) { return false }
+    if b.typed_panel(window) is .Some(view) { return b.ext.views.any({ v => v.id == view && v.page == page }) }
+    b.screens[s].chrome.popup.is_some() || !b.screens[s].chrome.has_panel()
+}
+
 /// Where a page key belongs once a press or a page switch is complete.
 pub fn Browser.keyboard_page(b: Browser, window: WindowId) -> Option<PageId> {
     let .Some(s) = b.screen(window) else { return .None }

@@ -35,11 +35,15 @@ pub struct OtherProfile {
     /// What it has files for that Bloodia can read.
     pub kinds: Vec<ImportKind>
     pub has_extensions: bool = false
+    /// It has a file for saved passwords, which nobody has opened. They come only when the person says yes to them.
+    pub has_passwords: bool = false
 }
 
 /// Where things come from: a profile, or a file.
 @derive(Eq, Show)
 pub struct ImportSource {
+    /// The `id` of the `OtherBrowser`. A file has none.
+    pub id: str = ""
     /// The name the person knows it by. What is brought goes in as "From" this.
     pub name: str
     pub family: OtherFamily
@@ -56,6 +60,13 @@ pub enum ImportWork {
     Read { from: ImportSource, kind: ImportKind }
     /// List its extensions. Answer with `Extensions`.
     Extensions { from: ImportSource }
+    /// Say whether the system keeps a key for the engine. Answer with `Keyring`.
+    CheckKeyring
+    /// Count its saved passwords, without a key. Asked for only after the person's yes. Answer with `Logins`.
+    CountLogins { from: ImportSource }
+    /// Read its saved passwords, have the system give the key to them, which can take as long as the person does, and hold both
+    /// for `HandLogin`. Answer with `Unlocked`, or with `NotUnlocked` and hold nothing.
+    Unlock { from: ImportSource }
 }
 
 /// What came of it. `skipped` is what was there and could not be read, or was too much.
@@ -67,6 +78,11 @@ pub enum ImportNews {
     History { pages: Vec<OtherPage>, total: u64 }
     Tabs { tabs: Vec<OtherTab>, skipped: u64 }
     Extensions { all: Vec<OtherExtension> }
+    Keyring { there: bool }
+    Logins { total: u64 }
+    /// `count` can be handed over. The others stay.
+    Unlocked { count: u64, unreadable: u64, elsewhere: u64 }
+    NotUnlocked { why: PasswordTrouble }
     Failed { why: ImportTrouble }
 }
 
@@ -84,4 +100,23 @@ pub enum ImportTrouble {
     NoCopy
     /// Bloodia could not write in its own folder, so nothing was brought in.
     Unwritable
+}
+
+/// Why no passwords come over, or no more of them.
+@derive(Copy, Eq, Show)
+pub enum PasswordTrouble {
+    /// The person said no to the system.
+    Refused
+    /// The keyring that has the other browser's key is locked, and stays so.
+    Locked
+    /// The system has no key of that browser.
+    NoKey
+    /// A main password locks them in the other browser, and it has to be given first.
+    MainPassword
+    /// Bloodia's own keyring is locked, so the engine can't save any.
+    OwnLocked
+    /// The engine does not save them, or does not answer.
+    NotSaved
+    /// The file with them could not be read.
+    File { why: ImportTrouble }
 }

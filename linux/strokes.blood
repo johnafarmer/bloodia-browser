@@ -2,19 +2,26 @@
 namespace linux
 
 /// Letters and editing keys share one line, so they arrive in the order they were pressed.
-@derive(Copy)
 enum Stroke {
     Text { code: u32 }
     /// `code` and `mods` are Blood's: a letter without Shift, or a key of `EDITING`.
     Key { code: u32, mods: u32 }
+    /// A shortcut of Bloodia's that was pressed behind others that wait.
+    Shortcut { chord: app.Chord }
 }
 
-/// Holds the press if it types or edits. Bloodia's own shortcuts never wait.
-fn hold_wayland(mut w: Win, key: u32, mods: u32, name: str) -> bool needs { ui.NativeWindowHost } {
-    if w.waiting.is_none() { return false }
-    let .Some(stroke) = stroke_of(ui.NativeWindowHost.wayland_scalar(w.window.host_handle(), key), mods, name) else { return false }
-    w.hold(stroke)
-    w.wayland.typed = .Some(stroke)
+/// Holds the press if it types or edits. A shortcut of Bloodia's waits only behind other keys, which are not for what it opens.
+fn hold_wayland(mut w: Win, key: u32, mods: u32, name: str, owner: app.KeyOwner, goes: bool) -> bool needs { ui.NativeWindowHost } {
+    let .Some(c) = w.waiting else { return false }
+    let empty = c.letters.is_empty()
+    if stroke_of(ui.NativeWindowHost.wayland_scalar(w.window.host_handle(), key), mods, name) is .Some(stroke) {
+        w.wayland.typed = .Some((stroke.clone(), owner))
+        w.hold(move stroke, owner, goes)
+        return true
+    }
+    let chord = chord_of(name, mods)
+    if empty || app.shortcut_for(.Linux, chord).is_none() { return false }
+    w.hold(.Shortcut { chord }, owner, goes)
     true
 }
 
@@ -54,6 +61,9 @@ priv fn key_code(name: str) -> u32 {
     0
 }
 
+/// Whether the key, by XKB's name, does something to a button that has the scene's keyboard.
+fn can_press(name: str) -> bool { name == "space" || name == "Enter" || key_code(name) != 0 }
+
 /// The web's name for a key and its Windows key code. A letter's code is its capital.
 priv fn web_key(code: u32, shift: bool) -> (str, u32) {
     for k in EDITING { if k.code == code { return (k.web.clone(), k.windows) } }
@@ -80,42 +90,92 @@ priv fn presses(stroke: Stroke, again: bool) -> (str, str) {
             let down = if code == ENTER { "\"keyDown\",\"text\":\"\\r\"" } else { "\"rawKeyDown\"" }
             ("{\"type\":$down,$key$repeat}", "{\"type\":\"keyUp\",$key}")
         }
+        .Shortcut { .. } => ("", "")
     }
 }
 
-fn stroke_to_page(handle: u64, page: app.PageId, stroke: Stroke) needs { Live } {
-    let (down, up) = presses(stroke, false)
-    page_input(handle, page, down)
-    page_input(handle, page, up)
+/// Types a held press where it belongs. **Of Bloodia's own it reaches only a text field that has the cursor**: whoever typed it had
+/// not seen what came up since, so it must not answer a question or press a button. The engine takes none for an extension's popup
+/// or side panel, which only real keys reach. What can go nowhere is lost.
+fn deliver(handle: u64, window: app.WindowId, to: app.KeyOwner, stroke: Stroke) needs { Live } {
+    match to {
+        .Window => {
+            if types_in_field(handle, window) { stroke_to_window(handle, window, stroke) }
+        }
+        .Page { page } => {
+            let (down, up) = presses(stroke, false)
+            type_in(handle, page, down)
+            type_in(handle, page, up)
+        }
+        .View { .. } => {}
+    }
 }
 
-fn stroke_to_window(host: u64, stroke: Stroke) needs { ui.WindowHost } {
-    let _ = match stroke {
-        .Text { code } => ui.WindowHost.post_event(host, ui.engine.EV_TEXT.to_u64(), 0, 0, code.to_i64())
-        .Key { code, mods } => ui.WindowHost.post_event(host, ui.engine.EV_KEY.to_u64(), mods.to_u64(), code.to_i64(), 0)
+/// Whether the cursor is in an address line or a search field of Bloodia's.
+fn types_in_field(handle: u64, window: app.WindowId) -> bool needs { ui.WindowHost } {
+    std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return false }
+        // What the window has come to since it last drew.
+        a.browser.prepare(window, mut a.windows[w].scene, ui.WindowHost.now_ns())
+        if a.browser.key_owner(window) != .Window { return false }
+        if a.windows[w].scene.needs_routes_step() {
+            // A field that has just come up gets the cursor with a frame. The window still has to draw it.
+            let art = a.windows[w].art
+            let _ = a.windows[w].scene.step_host_with(a.browser, mut a.windows[w].window, { b, mut v => app.draw(b, window, art, mut v) })
+            a.windows[w].scene.invalidate()
+        }
+        let at = a.windows[w].scene.focused()
+        at == skin.command_field() || at == skin.address_field() || at == skin.find_field() || at == skin.setting_field()
     }
+}
+
+/// Gives the press to what has the cursor in the window, at once, as `Win.inputs` would.
+fn stroke_to_window(handle: u64, window: app.WindowId, stroke: Stroke) needs { Live } {
+    let (kind, mods, a, b) = match stroke {
+        .Text { code } => (ui.engine.EV_TEXT, 0u32, 0i32, code.to_i32())
+        .Key { code, mods } => (ui.engine.EV_KEY, mods, code.to_i32(), 0i32)
+        .Shortcut { .. } => return
+    }
+    let event = ui.engine.HostEvent { kind, mods, a, b, t_ns: ui.WindowHost.now_ns() }
+    let a = std.hot.box_take<App>(handle)
+    if a.window_index(window) is .Some(w) { a.windows[w].press(mut a.browser, event) }
+    std.hot.box_put<App>(handle, move a)
+    flush(handle)
+}
+
+priv fn Win.press(mut w: Win, mut b: app.Browser, event: ui.engine.HostEvent) needs { ui.WindowHost } {
+    let window = w.id
+    let art = w.art
+    b.feel(window, event)
+    let _ = w.window.route_event_with(event, mut w.scene, mut b, { b, mut v => app.draw(b, window, art, mut v) },
+        { mut b, move msg, move cmds => app.on_message(mut b, window, move msg, move cmds) })
 }
 
 /// Chromium binds a native Wayland event to its original page. Send the held press only to the new page. Nobody waits for
 /// the answer, but once its time is up the engine drops the keys behind it too, and a busy page can be slow to paste.
-priv fn page_input(handle: u64, page: app.PageId, params: str) needs { Live } {
+priv fn type_in(handle: u64, page: app.PageId, params: str) needs { Live } {
     let args = "{\"key\":\"${page_key(page)}\",\"op\":\"devToolsCall\",\"method\":\"Input.dispatchKeyEvent\",\"params\":$params,\"timeoutSeconds\":10}"
     request(handle, "tab.op", args, parent_of(handle, page), .Nothing)
 }
 
-/// Chromium never repeats a press that Bloodia claimed. The window's own repeats of it go to the page that has the keyboard.
+/// Chromium never repeats a press that Bloodia claimed. The window's own repeats of it go to the page it was for, as long as
+/// the keyboard is there.
 fn repeat_typed(handle: u64, window: app.WindowId, times: u64) needs { Live } {
-    let to = std.hot.with_box_mut<App, Option<(app.PageId, Stroke)>>(handle) { mut a =>
+    let to = std.hot.with_box_mut<App, Option<(Stroke, app.KeyOwner)>>(handle) { mut a =>
         let .Some(w) = a.window_index(window) else { return .None }
-        let .Some(stroke) = a.windows[w].wayland.typed else { return .None }
-        if a.browser.keyboard_page(window).is_none() { return .None }
+        let .Some((stroke, owner)) = a.windows[w].wayland.typed.clone() else { return .None }
+        if owner == .Window || a.browser.key_owner(window) != owner { a.windows[w].wayland.typed = .None; return .None }
         if a.windows[w].waiting.is_some() {
-            for _ in 0..times { a.windows[w].hold(stroke) }
+            let goes = a.owner_goes(w)
+            for _ in 0..times { a.windows[w].hold(stroke.clone(), owner, goes) }
             return .None
         }
-        if a.front(window) is .Some(page) { .Some((page, stroke)) } else { .None }
+        if a.takes_typing(w, owner) { .Some((stroke, owner)) } else { .None }
     }
-    if to is .Some(t) { for _ in 0..times { page_input(handle, t.0, presses(t.1, true).0) } }
+    let .Some((stroke, owner)) = to else { return }
+    let .Page { page } = owner else { return }
+    let down = presses(stroke, true).0
+    for _ in 0..times { type_in(handle, page, down) }
 }
 
 test "a waiting key is told apart by what it does: typing, editing or a shortcut of Bloodia" {

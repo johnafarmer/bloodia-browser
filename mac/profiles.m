@@ -1,3 +1,5 @@
+// For `memset_s`.
+#define __STDC_WANT_LIB_EXT1__ 1
 #include "bridge.h"
 
 static NSMutableDictionary<NSString *, ArdiaCoreProfile *> *profiles;
@@ -64,6 +66,19 @@ void bloodia_stored_icon(uint64_t number, const uint8_t *profile, size_t profile
 
 static void served(void *context, const char *json) {
     tell((Notice){.kind = NoticeServed, .value = (uint64_t)context}, [NSData dataWithBytes:json length:strlen(json)]);
+}
+
+// The profile may have to open first, so the password waits in a copy of its own until the engine has read it.
+void bloodia_hand_login(uint64_t number, const uint8_t *profile, size_t length, const uint8_t *args, size_t size) {
+    Service service = (Service)engineSymbol("ac_passwords_replace");
+    char *own = malloc(size);
+    if (own) memcpy(own, args, size);
+    withProfile(text(profile, length), ^(ArdiaCoreProfile *found) {
+        if (found && service && own) service(found.path.UTF8String, own, served, (void *)number);
+        else tell((Notice){.kind = NoticeServed, .value = number}, nil);
+        if (own) memset_s(own, size, 0, size);
+        free(own);
+    });
 }
 
 void bloodia_service(uint64_t number, const uint8_t *name, size_t nameLength, const uint8_t *profile, size_t profileLength,

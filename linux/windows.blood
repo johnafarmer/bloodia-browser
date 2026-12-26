@@ -126,7 +126,8 @@ fn read_inputs(handle: u64, window: app.WindowId) -> bool needs { Live } {
     }
     let seen: Vec<app.Event> = []
     let repeats: u64 = 0
-    let more = a.windows[w].announced && a.windows[w].inputs(mut a.browser, a.display == 0, mut seen, mut repeats)
+    let goes = a.owner_goes(w)
+    let more = a.windows[w].announced && a.windows[w].inputs(mut a.browser, a.display == 0, goes, mut seen, mut repeats)
     let moving = more && a.browser.keyboard_pending(window, a.windows[w].shown)
     std.hot.box_put<App>(handle, move a)
     if moving { begin_switch(handle, window) }
@@ -143,7 +144,8 @@ fn pointer_left(window: app.WindowId, e: ui.engine.HostEvent) -> Option<app.Even
     .Some(.Message { window, msg: .Did { act: .AtEdge { on: false } } })
 }
 
-fn Win.inputs(mut w: Win, mut b: app.Browser, x11: bool, mut seen: Vec<app.Event>, mut repeats: u64) -> bool needs { ui.WindowHost, ui.NativeWindowHost } {
+/// `goes` is what `App.owner_goes` says of what has the keyboard.
+fn Win.inputs(mut w: Win, mut b: app.Browser, x11: bool, goes: bool, mut seen: Vec<app.Event>, mut repeats: u64) -> bool needs { ui.WindowHost, ui.NativeWindowHost } {
     let window = w.id
     let art = w.art
     let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
@@ -163,7 +165,7 @@ fn Win.inputs(mut w: Win, mut b: app.Browser, x11: bool, mut seen: Vec<app.Event
         if e.kind == ui.engine.EV_RESIZE { seen.push(.WindowResized { window, width: e.a.to_f32() / 16.0, height: e.b.to_f32() / 16.0 }) }
         if x11 {
             w.x11.input(host, window, e, b, mut seen)
-            if e.kind == ui.engine.EV_TEXT && w.waiting.is_some() && b.keyboard_page(window).is_some() { w.hold(.Text { code: e.b.to_u32() }) }
+            if e.kind == ui.engine.EV_TEXT && w.waiting.is_some() && (goes || b.key_owner(window) != .Window) { w.hold(.Text { code: e.b.to_u32() }, b.key_owner(window), goes) }
         } else if e.kind == ui.engine.EV_FOCUS { seen.push(.WindowFocused { window }) }
         else if e.mods & ui.engine.MOD_REPEAT != 0 && (e.kind == ui.engine.EV_TEXT || e.kind == ui.engine.EV_KEY) { repeats += 1 }
         if e.kind == ui.engine.EV_QUIT { seen.push(.WindowClosed { window }) }

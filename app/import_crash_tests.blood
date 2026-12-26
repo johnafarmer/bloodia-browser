@@ -78,7 +78,7 @@ test "a clearing that comes and fails while a page is read leaves nothing that t
         // The note is gone, and the platform reads.
         let asked = b.on(.Tick)
         let first = b.on(.ClearingKept { n: note_in(asked).0, ok: true })
-        assert first == [EngineOp.Import { work: .Read { from: ImportSource { name: "Chrome", family: .Chromium, path: "/c" }, kind: .History } }]
+        assert first == [EngineOp.Import { work: .Read { from: ImportSource { id: "chrome", name: "Chrome", family: .Chromium, path: "/c" }, kind: .History } }]
         assert b.clear(window, .Hour, [.History])
         // All of the clearing is over before the answer to what is read comes.
         let clearing = b.take_ops()

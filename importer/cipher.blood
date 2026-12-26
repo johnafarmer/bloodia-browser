@@ -1,0 +1,41 @@
+/// Opens what another browser has locked. What comes out is a `Secret`: it can't be compared or put in a file as it is, it
+/// shows none of itself in a text, and code that forgets to wipe it does not compile.
+namespace importer
+
+/// What the system has to open locked things with.
+pub extern service Locks {
+    fn decrypt(triple: u32, key: [u8], iv: [u8], sealed: [u8], mut plain: [u8]) -> i32 = "bloodia_decrypt"
+    fn key(out: i32, service: std.ffi.CStr, account: std.ffi.CStr, application: std.ffi.CStr, mut key: [u8]) -> i32 = "bloodia_browser_key"
+    fn wait_open(mut mine: i32, mut theirs: i32) -> i32 = "bloodia_wait_open"
+    fn wait_close(end: i32) = "bloodia_wait_close"
+    fn wait_over(theirs: i32) -> i32 = "bloodia_wait_over"
+    fn keeps_keys(out: i32) -> i32 = "bloodia_keeps_keys"
+}
+
+/// Both in CBC mode. The length of the key says which AES it is.
+@derive(Copy, Eq, Show)
+pub enum Cipher { Aes, TripleDes }
+
+@derive(Copy, Eq, Show)
+pub enum LockError {
+    /// Another key, or damaged.
+    Wrong
+    /// The system has nothing to open it with.
+    NoCipher
+}
+
+pub fn Cipher.open(c: Cipher, key: [u8], iv: [u8], sealed: [u8]) -> std.crypto.Secret<std.bytes.Bytes> needs { Locks } fails { LockError } {
+    if sealed.is_empty() { fail .Wrong }
+    let made: i32 = 0
+    let triple: u32 = if c == .TripleDes { 1 } else { 0 }
+    let plain = std.crypto.Secret.init_with(std.bytes.Bytes.zeroed(sealed.len)) { mut b =>
+        made = Locks.decrypt(triple, key, iv, sealed, mut b.slice_mut(0, sealed.len))
+        b.truncate(std.num.max(made, 0).to_u64())
+    }
+    if made < 0 {
+        plain.wipe()
+        if made == -2 { fail .NoCipher }
+        fail .Wrong
+    }
+    plain
+}

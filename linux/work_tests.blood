@@ -56,3 +56,55 @@ test "an import finds a browser, brings what can be read, and leaves the other b
         close_app(handle)
     } }
 }
+
+/// A profile of Chrome whose passwords were never locked with a key of the system. A test asks no keyring for any.
+extern service Maker {
+    fn open(path: std.ffi.CStr, mut db: u64) -> i32 = "sqlite3_open"
+    fn exec(db: u64, sql: std.ffi.CStr, each: u64, given: u64, error: u64) -> i32 = "sqlite3_exec"
+    fn close(db: u64) -> i32 = "sqlite3_close"
+}
+
+fn password_stage(handle: u64) -> app.PasswordRun { std.hot.with_box<App, app.PasswordRun>(handle) { a => a.browser.importing().passwords } }
+
+test "passwords go to the engine one by one after the person's yes, and nothing of them stays" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, Desktop, Env, Maker } {
+        let dir = std.r#test.TempDir.with_prefix("bloodia")?
+        defer dir.close_quiet()
+        let home = std.sys.Fs.resolve(dir.path())?
+        provide { std.mem.Arena } {
+            assert Env.setenv(std.ffi.CStr.from_str("HOME")?, std.ffi.CStr.from_str(home)?, 1) == 0
+            assert Env.setenv(std.ffi.CStr.from_str("XDG_CONFIG_HOME")?, std.ffi.CStr.from_str("$home/conf")?, 1) == 0
+        }
+        // Never the keyring of whoever runs this.
+        use_bus("unix:path=$home/none")?
+        let profile = "$home/conf/google-chrome/Default"
+        std.sys.Fs.make_dir_all(profile)?
+        let db: u64 = 0
+        // "a word", as Chromium locks it without a keyring, and one that does not open.
+        let sql = "CREATE TABLE logins(signon_realm,username_value,password_value,blacklisted_by_user INTEGER,date_created INTEGER);INSERT INTO logins VALUES('https://a.test/','moth',X'763130f6c1909c23a68722d3fa9c0cea25526e',0,2);INSERT INTO logins VALUES('https://b.test/','moth',X'763130f6c1',0,1);"
+        provide { std.mem.Arena } { assert Maker.open(std.ffi.CStr.from_str("$profile/Login Data")?, mut db) == 0 && Maker.exec(db, std.ffi.CStr.from_str(sql)?, 0, 0, 0) == 0 && Maker.close(db) == 0 }
+
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        std.hot.with_box_mut<App, ()>(handle) { mut a => a.root = .Some("$home/root") }
+        std.sys.Fs.make_dir_all("$home/root/state")?
+        import_act(handle, .Find)
+        assert await_import(handle, .Found)
+        import_act(handle, .Choose { id: "chrome", folder: profile.clone() })
+        assert await_import(handle, .Ready)
+        assert password_stage(handle).stage == .Offered && password_stage(handle).protected == .Some(false)
+        import_act(handle, .Passwords { yes: true })
+        engine.fake.Fake.answer_with(c"ac_passwords_replace", c"{\"ok\":true}")
+        engine.fake.Fake.clear()
+        import_act(handle, .Start)
+        let until = steady_ms() + 10000
+        while password_stage(handle).stage != .Done && steady_ms() < until { engine.fake.Fake.make_readable(); let _ = engine.fake.Fake.turn() }
+        let p = password_stage(handle)
+        assert p.stage == .Done && p.here_already == 1 && p.unreadable == 1 && p.total == 2
+        // The engine had the one that opened, once, and what a look takes.
+        let calls = [l.clone() for l in (engine.fake.Fake.log().to_str()?).split("\n") if l.starts_with("ac_passwords_replace")]
+        let right = calls.len() == 1 && calls[0].contains("\"origin\":\"https://a.test\",\"username\":\"moth\",\"passwordHex\":\"6120776f7264\",\"expectedHex\":\"6120776f7264\"")
+        assert right
+        assert std.hot.with_box<App, u64>(handle, { a => a.passwords }) == 0 && std.sys.Fs.list("$home/root/import")?.is_empty()
+        close_app(handle)
+    } }
+}

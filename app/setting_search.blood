@@ -75,7 +75,7 @@ fn Browser.edit_setting_search(mut b: Browser, s: u64, change: ui.FieldChange) {
 priv fn Browser.keep_found(mut b: Browser, s: u64) {
     let profile = b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE
     let fits = b.settings.find(b.screens[s].chrome.search.field.value, profile)
-    if b.ext.shown { b.find_extensions(skin.words_of(b.screens[s].chrome.search.field.value), profile, mut fits) }
+    b.find_extensions(skin.words_of(b.screens[s].chrome.search.field.value), profile, mut fits)
     let moves = fits != b.screens[s].chrome.search.found
     if moves { b.screens[s].chrome.search.found = move fits }
     if b.screens[s].chrome.search.on.is_empty() { return }
@@ -177,11 +177,11 @@ fn Browser.found_view(b: Browser, s: u64, profile: ProfileId, mut groups: Vec<sk
         if !x.found.any({ f => f.section == sign.is }) { continue }
         let first = groups.len()
         let (box, last, alone) = (0u64, 0u64, true)
-        let rows = if sign.is == .Extensions && b.ext.shown { b.found_rows(s, profile) } else { [] }
+        let rows = if sign.is == .Extensions { b.found_rows(s, profile) } else { [] }
         extensions += rows.len()
         if !rows.is_empty() { groups.push(skin.SettingGroup { title: "", body: .Extensions { key: "found", profile: profile.n, of: rows, blank: .None, store: false } }) }
         for what in b.settings.list {
-            if (sign.is == .Extensions && b.ext.shown) || what.about.section != sign.is || !b.settings.shows(what, profile) { continue }
+            if sign.is == .Extensions || what.about.section != sign.is || !b.settings.shows(what, profile) { continue }
             let choice = what.kind is .Choice { .. }
             if choice || alone || !what.about.title.is_empty() { box += 1 }
             alone = choice

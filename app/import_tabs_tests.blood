@@ -27,6 +27,14 @@ test "they come asleep in a group of their own, and the window stays as it is" {
     assert opened(m.switch_to(id_of(m, "https://e.test/"), 9)) == 1
 }
 
+test "a tab without a title takes the one the history has for its page" {
+    let (m, w) = abc()
+    let _ = m.profiles[0].history.bring([OtherPage { address: "https://d.test/", title: "Known", last: 5, count: 1 }].to_vec(), 9)
+    let from = [OtherTab { address: "https://d.test", title: "" }, OtherTab { address: "https://e.test/", title: "" }, OtherTab { address: "https://f.test/", title: "Its own" }].to_vec()
+    let _ = m.bring_tabs(w, DEFAULT_PROFILE, from, "Chrome")
+    assert [m.tab(id_of(m, "https://$n.test/")) is .Some(t) && t.title == title for (n, title) in [("d", "Known"), ("e", ""), ("f", "Its own")]] == [true, true, true]
+}
+
 test "a second run fills the group up where it is, and changes nothing when there is nothing new" {
     let (m, w) = abc()
     let from = others(["d", "e"])

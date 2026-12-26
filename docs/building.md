@@ -67,8 +67,8 @@ every profile until it is turned off in the settings, under Extensions. A profil
 not without end. It keeps its filter lists up to date by itself, from their makers' servers.
 
 When a page wants the camera, the location and the like, the engine asks in a white box of its own over the page. Bloodia
-cannot draw it: the engine does not tell an app on Linux of the question. Extensions are refused for now, by
-`app/extension_question.blood`.
+cannot draw it: the engine does not tell an app on Linux of the question. Before an extension is added, or may do more, Bloodia
+asks by itself on every system, and `app/extension_question.blood` has the rules.
 
 The first run downloads the compiler and the engine (about 300 MB). On Ubuntu 24.04 the engine stops with a message about its
 sandbox, because the permission that `tools/install` adds is for the installed program only. In a throwaway machine,
@@ -83,7 +83,10 @@ blood lint app store importer engine engine.fake linux skin skin.gallery skin.pi
 blood test app/ store/ importer/ engine/ linux/ skin/
 mkdir -p build
 clang-19 importer/profile_tests.c -o build/profile-tests && build/profile-tests
-clang-19 importer/sqlite_tests.c importer/profile.c -lsqlite3 -o build/sqlite-tests && build/sqlite-tests
+clang-19 importer/sqlite_tests.c importer/profile.c importer/image.c importer/table.c -lsqlite3 -o build/sqlite-tests && build/sqlite-tests
+clang-19 importer/leftover_tests.c importer/profile.c importer/image.c importer/table.c -lsqlite3 -o build/leftover-tests && build/leftover-tests
+clang-19 importer/table_tests.c importer/profile.c importer/image.c importer/table.c -lsqlite3 -o build/table-tests && build/table-tests
+clang-19 importer/image_tests.c -lsqlite3 -o build/image-tests && build/image-tests
 clang-19 importer/plist_tests.c -o build/plist-tests && build/plist-tests
 ```
 
@@ -139,7 +142,10 @@ blood lint app store importer mac skin skin.pictures
 blood test app/ store/ importer/ mac/ skin/
 mkdir -p build
 clang importer/profile_tests.c -o build/profile-tests && build/profile-tests
-clang importer/sqlite_tests.c importer/profile.c -lsqlite3 -o build/sqlite-tests && build/sqlite-tests
+clang importer/sqlite_tests.c importer/profile.c importer/image.c importer/table.c -lsqlite3 -o build/sqlite-tests && build/sqlite-tests
+clang importer/leftover_tests.c importer/profile.c importer/image.c importer/table.c -lsqlite3 -o build/leftover-tests && build/leftover-tests
+clang importer/table_tests.c importer/profile.c importer/image.c importer/table.c -lsqlite3 -o build/table-tests && build/table-tests
+clang importer/image_tests.c -lsqlite3 -o build/image-tests && build/image-tests
 clang importer/plist_tests.c -o build/plist-tests && build/plist-tests
 clang -fobjc-arc -std=c17 -framework AppKit -framework Security mac/storage_tests.m -o build/storage-tests
 build/storage-tests

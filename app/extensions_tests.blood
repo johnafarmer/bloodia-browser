@@ -99,7 +99,8 @@ test "each change becomes the engine's own call, and only one that fits" {
         (.Site { site: "https://b.test/*", on: true }, "configure 0 {options:{grantSite:https://b.test/*}}")
         (.Site { site: "https://a.test/*", on: false }, "configure 0 {options:{revokeSite:https://a.test/*}}")
         (.Site { site: "https://b.test/*", on: false }, "")
-        (.Pin { on: true }, "configure 0 {options:{pinned:true}}")
+        // Its button is in sight then.
+        (.Pin { on: true }, "configure 0 {options:{pinned:true}}, read-buttons ${browsing(1).page_at(0).n} 1")
         (.Pin { on: false }, "")
         (.Place { at: 2 }, "")
         (.InPrivate { on: true }, "configure 0 {options:{incognito:true}}")

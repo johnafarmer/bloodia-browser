@@ -1,0 +1,179 @@
+namespace importer
+
+// Made up with Python and OpenSSL, as Firefox locks them: "password-check" and a key.
+const SALT: str = "made-up salt of 20 b"
+const LONG_SALT: str = "made-up salt of the longer kind, forty-eight byt"
+const CHECK: [str; 5] = [
+    "308181306d06092a864886f70d01050d3060304106092a864886f70d01050c30"
+    "340420000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c"
+    "1d1e1f020103020120300a06082a864886f70d0209301b060960864801650304"
+    "012a040e32333435363738393a3b3c3d3e3f0410e08cc10fe0a77b63e0607fb9"
+    "1c062f33"
+]
+/// With the main password "main one", newly set.
+const CHECK_MAIN: [str; 5] = [
+    "308181306d06092a864886f70d01050d3060304106092a864886f70d01050c30"
+    "340420000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c"
+    "1d1e1f020103020120300a06082a864886f70d0209301b060960864801650304"
+    "012a040e32333435363738393a3b3c3d3e3f0410e46b96f7d055985e1de4e883"
+    "1d239e32"
+]
+/// From before Firefox 75.
+const CHECK_OLD: [str; 2] = [
+    "30383024060b2a864886f70d010c05010330150410000102030405060708090a"
+    "0b0c0d0e0f0201010410eea28c4b0582fc912251ffe912154233"
+]
+/// The bytes from 100 to 131.
+const KEY: [str; 6] = [
+    "3081a1306d06092a864886f70d01050d3060304106092a864886f70d01050c30"
+    "340420000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c"
+    "1d1e1f020103020120300a06082a864886f70d0209301b060960864801650304"
+    "012a040e32333435363738393a3b3c3d3e3f0430fedcb8244fb8decf3d0a5f10"
+    "21508915bff7331c03e7e0d816b72c6897192fcf148c9c8d422951e4dafdd6bb"
+    "674f05ef"
+]
+
+/// Asks for two billion rounds.
+const ENDLESS: [str; 4] = [
+    "3068305406092a864886f70d01050d3047302806092a864886f70d01050c301b"
+    "040473616c7402047fffffff020120300a06082a864886f70d0209301b060960"
+    "864801650304012a040e00000000000000000000000000000410000000000000"
+    "00000000000000000000"
+]
+
+fn hex_of(parts: [str]) -> str { std.text.join(parts.to_vec(), "") }
+
+fn is_check(sealed: [str], salt: str, password: str) -> bool needs { Locks } fails { std.Malformed } {
+    let data = bytes_of(hex_of(sealed))?
+    let effort = Effort { out: -1 }
+    let plain = open_with_password(data, salt, password, mut effort) catch { LockError.Wrong | LockError.NoCipher => return false }
+    let same = std.crypto.ct_eq(plain.expose_bytes(), "password-check")
+    plain.wipe()
+    same
+}
+
+test "the main password opens each way Firefox has locked, and no other does" {
+    provide { std.Unsafe } { provide { Locks } {
+        assert is_check(CHECK, SALT, "")? && is_check(CHECK_MAIN, LONG_SALT, "main one")? && is_check(CHECK_OLD, SALT, "")?
+        assert !is_check(CHECK, SALT, "x")? && !is_check(CHECK_MAIN, LONG_SALT, "")? && !is_check(CHECK_MAIN, SALT, "main one")? && !is_check(CHECK_OLD, SALT, "x")?
+    } }
+}
+
+test "whatever is cut off or changed in a key ends in an answer" {
+    provide { std.Unsafe } { provide { Locks } {
+        for hex in [hex_of(CHECK), hex_of(CHECK_OLD)] {
+            let good = bytes_of(hex)?
+            for n in 0..good.len() {
+                for bad in [good[0..n].to_vec(), changed(good, n)] {
+                    let effort = Effort { out: -1 }
+                    let plain = try open_with_password(bad, SALT, "", mut effort)
+                    match move plain { .Ok(p) => p.wipe(), .Err(_) => {} }
+                }
+                assert (try drop_opened(good[0..n])) is .Err(.Wrong)
+            }
+        }
+        assert !is_check(ENDLESS, SALT, "")?
+    } }
+}
+
+priv fn changed(good: Vec<u8>, at: u64) -> Vec<u8> { let out = good.clone(); out[at] = out[at] ^ 0x15; out }
+
+priv fn drop_opened(data: [u8]) needs { Locks } fails { LockError } { let effort = Effort { out: -1 }; let p = open_with_password(data, SALT, "", mut effort)?; p.wipe() }
+
+fn blob_of(text: str) -> str { std.enc.hex_str(std.bytes.of_str(text)) }
+
+const KEY4: str = "CREATE TABLE metaData(id PRIMARY KEY,item1,item2);CREATE TABLE nssPrivate(id,a3,a11,a102);"
+const KEY_NAME: str = "f8000000000000000000000000000001"
+
+test "the keys come from key4.db, each by its name" {
+    provide { std.Unsafe } { provide { Locks, Source, SQLite, Maker, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$h/root")?
+        let row = "INSERT INTO metaData VALUES('password',X'${blob_of(SALT)}',X'${hex_of(CHECK)}');"
+        // Another key, one that is damaged, and the two that count.
+        let keys = "INSERT INTO nssPrivate VALUES(1,NULL,X'${hex_of(KEY)}',X'0101');INSERT INTO nssPrivate VALUES(2,NULL,X'30',X'$KEY_NAME');INSERT INTO nssPrivate VALUES(3,NULL,X'${hex_of(KEY)}',X'$KEY_NAME');"
+        let named = "INSERT INTO nssPrivate VALUES(4,X'${blob_of("as-logins-key")}',X'${hex_of(KEY)}',NULL);"
+        make("$h/both/key4.db", "$KEY4$row$keys$named")?
+        make("$h/one/key4.db", "$KEY4$row$named")?
+        make("$h/main/key4.db", "${KEY4}INSERT INTO metaData VALUES('password',X'${blob_of(LONG_SALT)}',X'${hex_of(CHECK_MAIN)}');$keys")?
+        make("$h/bare/key4.db", KEY4)?
+        std.sys.Fs.make_dir_all("$h/none")?
+        for (name, password, json, db) in [("both", "", true, true), ("one", "", false, true), ("main", "main one", false, false)] {
+            let k = firefox_keys("$h/root", "$h/$name", password, -1)?
+            let same = (right_key(k.json) == json, right_key(k.db) == db)
+            k.wipe()
+            assert same.0 && same.1
+        }
+        assert (try keys_quietly("$h/root", "$h/main")) is .Err(.MainPassword) && (try keys_quietly("$h/root", "$h/none")) is .Err(.NoKey)
+        assert (try keys_quietly("$h/root", "$h/bare")) is .Err(.File { why: .Damaged }) && std.sys.Fs.list("$h/root")?.is_empty()
+    } }
+}
+
+priv fn right_key(key: std.crypto.Secret<std.bytes.Bytes>) -> bool {
+    let bytes = key.expose_bytes()
+    if bytes.len != 32 { return false }
+    for i in 0..32 { if bytes[i].to_u64() != 100 + i { return false } }
+    true
+}
+
+fn keys_quietly(scratch: str, profile: str) needs { Locks, SQLite, Source } fails { app.PasswordTrouble } { let k = firefox_keys(scratch, profile, "", -1)?; k.wipe() }
+
+/// A key that asks for 1900000 rounds and then does not open.
+const SLOW: [str; 6] = [
+    "3081a3306f06092a864886f70d01050d3062304306092a864886f70d01050c30"
+    "360420000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c"
+    "1d1e1f02031cfde0020120300a06082a864886f70d0209301b06096086480165"
+    "0304012a040e0000000000000000000000000000043000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000"
+]
+
+/// A right check record, and behind it `count` slow keys under both names.
+fn make_slow(path: str, count: u64) needs { Maker, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let sql = "${KEY4}INSERT INTO metaData VALUES('password',X'${blob_of(SALT)}',X'${hex_of(CHECK)}');"
+    let slow = hex_of(SLOW)
+    for i in 0..count { sql.push("INSERT INTO nssPrivate VALUES($i,${if i % 2 == 0 { "NULL" } else { "X'${blob_of("as-logins-key")}'" }},X'$slow',X'$KEY_NAME');") }
+    make(path, sql)?
+}
+
+test "a key file full of slow keys ends soon, and at once when nobody waits any more" {
+    provide { std.Unsafe } { provide { Locks, Source, SQLite, Maker, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$h/root")?
+        make_slow("$h/slow/key4.db", 1000)?
+        // All of them together would take many minutes. This is over after the first.
+        let k = firefox_keys("$h/root", "$h/slow", "", -1)?
+        let none = k.json.expose_bytes().is_empty() && k.db.expose_bytes().is_empty()
+        k.wipe()
+        assert none
+        let (mine, theirs) = open_wait() ?? (-1, -1)
+        let waited_for = Effort { out: theirs }
+        let (slow_key, quick) = (bytes_of(hex_of(SLOW))?, bytes_of(hex_of(CHECK))?)
+        let slow = is_wrong(try open_with_password(slow_key, SALT, "", mut waited_for))
+        Locks.wait_close(mine)
+        let left = waited_for.rounds
+        let later = is_wrong(try open_with_password(quick, SALT, "", mut waited_for))
+        let all = match move (try firefox_keys("$h/root", "$h/slow", "", theirs)) { .Ok(k) => { k.wipe(); false }, .Err(why) => why == .Refused }
+        Locks.wait_close(theirs)
+        // The first had its rounds. After the call-off not even three more are made, though there is room for them.
+        assert slow && left == 100000 && later && waited_for.rounds == left && all
+    } }
+}
+
+priv fn is_wrong(move opened: Result<std.crypto.Secret<std.bytes.Bytes>, LockError>) -> bool {
+    match move opened { .Ok(p) => { p.wipe(); false }, .Err(why) => why == .Wrong }
+}
+
+test "cheap keys that do not open are tried only so often" {
+    provide { std.Unsafe } { provide { Locks } {
+        let effort = Effort { out: -1 }
+        let bad = bytes_of(hex_of(CHECK))?
+        let tried: u64 = 0
+        for _ in 0..1000 { if is_wrong(try open_with_password(bad, "another salt", "", mut effort)) { tried += 1 } }
+        assert tried == 1000 && effort.tries == 0 && effort.rounds == MAX_ROUNDS - 3 * MAX_TRIES
+    } }
+}

@@ -43,6 +43,7 @@ enum Asked {
     Sites { profile: app.ProfileId, call: app.SiteCall }
     Clear { profile: app.ProfileId, call: app.ClearCall }
     Extension { turn: u64, step: Step }
+    Login { run: u64, n: u64, only_look: bool }
     Watch
 }
 
@@ -185,6 +186,8 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         }
         .AskFile { window, kind } => ask_file(handle, window, kind)
         .Import { work } => read_for_import(handle, work)
+        .HandLogin { profile, run, n, only_look } => hand_login(handle, profile, run, n, only_look)
+        .EndPasswords => end_passwords(handle)
         .UsePicture { file, whole } => use_picture(handle, file, whole)
         .DropPicture => drop_picture(handle)
         .KeepSettings { body } => keep_settings(handle, body)
@@ -356,6 +359,7 @@ fn answered(move r: Request, text: str) needs { Live } {
         .Sites { profile, call } => handle_events(handle, [app.Event.SitesReplied { profile, call, reply: text.clone() }])
         .Clear { profile, call } => handle_events(handle, [app.Event.ClearReplied { profile, call, reply: text.clone() }])
         .Extension { turn, step } => extension_answered(handle, turn, step, text)
+        .Login { run, n, only_look } => handle_events(handle, [app.Event.LoginHanded { run, n, only_look, answer: .Replied { reply: text.clone() } }])
         .Watch => page_notice(handle, text)
     }
 }

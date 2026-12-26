@@ -11,7 +11,7 @@ fn start_work(handle: u64, move task: Task) needs { Live } {
 }
 
 /// On the work's own thread.
-fn work_on(work: u64) needs { importer.Source, importer.SQLite, std.sys.Env, std.sys.Fs } {
+fn work_on(work: u64) needs { importer.Locks, importer.Source, importer.SQLite, std.sys.Env, std.sys.Fs } {
     std.hot.with_box_mut<Task, ()>(work) { mut t =>
         if move std.mem.take(mut t.picture) is .Some(p) { p.run(); t.picture = .Some(move p) }
         if move std.mem.take(mut t.import) is .Some(i) { i.run(); t.import = .Some(move i) }
@@ -23,20 +23,46 @@ fn work_done(handle: u64) needs { Live } {
     let Task { picture, import } = move task
     if move picture is .Some(p) { picture_done(handle, move p) }
     if move import is .Some(i) {
-        let importer.Work { news, .. } = move i
+        let importer.Work { news, held, .. } = move i
+        if held != 0 { std.hot.with_box_mut<App, ()>(handle) { mut a => a.passwords = held } }
         tell(handle, .Imported { news: move news })
     }
 }
 
-/// Waits for the work under way, if there is any, and returns it.
+/// Waits for the work under way, if there is any, and returns it. A question it has asked is called off.
 fn end_work(handle: u64) -> Option<Task> needs { Mac } {
     let work = std.hot.with_box_mut<App, u64>(handle) { mut a => std.mem.replace(mut a.work, 0) }
     if work == 0 { return .None }
+    Mac.close_wait(std.hot.with_box_mut<App, i32>(handle, { mut a => std.mem.replace(mut a.mine, -1) }))
     Mac.finish_work()
-    .Some(std.hot.box_into_inner<Task>(work))
+    let task = std.hot.box_into_inner<Task>(work)
+    if task.import is .Some(i) { Mac.close_wait(i.out) }
+    .Some(move task)
 }
 
 fn read_for_import(handle: u64, what: app.ImportWork) needs { Live } {
     let root = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() }
-    start_work(handle, Task { import: .Some(importer.Work { what: what.clone(), root }) })
+    let (mine, theirs): (i32, i32) = (-1, -1)
+    let _ = Mac.open_wait(mut mine, mut theirs)
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.mine = mine }
+    start_work(handle, Task { import: .Some(importer.Work { what: what.clone(), root, out: theirs }) })
+}
+
+/// Hands one password to the engine. It is open only in here.
+fn hand_login(handle: u64, name: str, run: u64, n: u64, only_look: bool) needs { Live } {
+    let held = std.hot.with_box<App, u64>(handle) { a => a.passwords }
+    // They were given up meanwhile.
+    if held == 0 { return }
+    let call = importer.open_login(held, n, only_look) catch {
+        importer.LockError.Wrong | importer.LockError.NoCipher => return tell(handle, .LoginHanded { run, n, only_look, answer: .Unreadable })
+    }
+    Mac.hand_login(number_for(handle, .Login { run, n, only_look }), std.bytes.of_str(name).view_of(), call.expose_bytes())
+    call.wipe()
+}
+
+/// Wipes the passwords that are held, and calls off the question to the person if the work still waits for the answer.
+fn end_passwords(handle: u64) needs { Mac } {
+    let (held, mine) = std.hot.with_box_mut<App, (u64, i32)>(handle) { mut a => (std.mem.replace(mut a.passwords, 0), std.mem.replace(mut a.mine, -1)) }
+    Mac.close_wait(mine)
+    importer.drop_logins(held)
 }

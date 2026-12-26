@@ -20,7 +20,13 @@ fn answer(mut b: Browser, move ops: Vec<EngineOp>, refuses: str) -> str {
             .SaveWithoutTrace { profile, what } => b.on(.SavedWithoutTrace { profile, what, ok: true })
             .CallClear { profile, call } => {
                 let ok = !(call is .Kind { kind, .. } && kind.word() == refuses)
-                b.on(.ClearReplied { profile, call: call.clone(), reply: "{\"ok\":$ok}" })
+                // It has no passwords, and says so in its own words.
+                let reply = match call {
+                    .ListPasswords => if refuses == "passwords" { "{\"error\":\"closed\"}" } else { "{\"passwords\":[]}" }
+                    .ReadsPasswords => "{\"error\":\"$LOGIN_CHANGED\"}"
+                    _ => "{\"ok\":$ok}"
+                }
+                b.on(.ClearReplied { profile, call: call.clone(), reply })
             }
             _ => []
         }
@@ -182,7 +188,7 @@ test "when the note can not be written every kind has failed, and nothing was to
     let ops = b.on(.ClearingKept { n, ok: false })
     // Half a note could still be there.
     assert brief(ops) == "forget-clearing"
-    assert states(b) == "history failed, siteData failed, cache failed, downloads failed, bookmarks failed"
+    assert states(b) == "history failed, siteData failed, cache failed, downloads failed, bookmarks failed, passwords failed"
     assert b.model.profiles[0].history.pages == before && b.model.profiles[0].bookmarks.count() == 1
     assert b.clear_again()
     assert answer(mut b, b.take_ops(), "") == "" && b.model.profiles[0].history.pages.is_empty()

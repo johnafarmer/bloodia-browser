@@ -1,0 +1,520 @@
+/// Whatever order keys, closings and changes of tab come in, each key goes where it would have gone had the person waited after
+/// every one of them.
+namespace linux
+
+priv const TABS: u64 = 7
+
+@derive(Copy, Eq, Show)
+priv enum Act {
+    /// The key at this place in `KEYS`.
+    Key { at: u64 }
+    /// The person opens the extension's popup and presses in it.
+    Popup
+    /// The same with its side panel. Where the page has one already, that closes.
+    Panel
+    /// A press in the page.
+    Press
+    /// The window gets too narrow for a panel, or wide enough again.
+    Size
+    /// Two of the pages ask for the camera. Nobody means to answer.
+    Asks
+}
+
+/// XKB's name, Blood's modifiers and the key's number. Behind the shortcuts and Escape come keys that type or edit.
+priv const KEYS: [(str, u32, u32); 20] = [
+    ("w", 1, 17), ("l", 1, 38), ("t", 1, 20), ("1", 1, 2), ("2", 1, 3), ("3", 1, 4), ("Escape", 0, 1)
+    ("a", 1, 30), ("b", 1, 48), ("c", 1, 46), ("e", 1, 18), ("v", 1, 47), ("x", 1, 45), ("z", 1, 44), ("BackSpace", 0, 14), ("Left", 0, 105), ("Right", 0, 106), ("Home", 0, 102), ("Return", 0, 28), ("Tab", 0, 15)
+]
+priv const FIRST_LETTER: u64 = 7
+
+/// The web's name for the key, by which the engine is told of a held one.
+priv fn web_name(at: u64) -> str {
+    match KEYS[at].0 { "BackSpace" => "Backspace", "Left" => "ArrowLeft", "Right" => "ArrowRight", "Return" => "Enter", name => name.clone() }
+}
+
+/// Tabs with a page each, the last one selected, and an extension with a popup and a side panel.
+priv fn tabs_open() -> u64 needs { Live, engine.fake.Fake } fails { engine.Refused } {
+    let address = engine.fake.Fake.reset(2, 104, engine.SURFACE_WAYLAND, c"{\"tab\":1}")
+    engine.fake.Fake.share_display(71)
+    engine.fake.Fake.answer_with(c"nativeView", c"{\"handle\":\"73\"}")
+    engine.fake.Fake.answer_with(c"executeChromeCommand", c"true")
+    engine.fake.Fake.answer_with(c"openExtensionView", c"{\"tab\":-1}")
+    engine.fake.Fake.answer_with(c"evaluate", c"{\"result\":\"919\"}")
+    engine.fake.Fake.answer_with(c"sidePanelUrl", c"\"chrome-extension://aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb/panel.html\"")
+    let handle = desk(address, "https://1.test/")?
+    resize(handle, WIDE)
+    for n in 2..TABS + 1 {
+        tell(handle, .Do { command: .NewTab })
+        tell(handle, .Go { address: "https://$n.test/" })
+    }
+    std.hot.with_box_mut<App, ()>(handle) { mut a =>
+        a.reading = a.windows[0].id
+        for p in mut a.pages { p.view = 100 + p.id.n; p.ready_at = .Some(0) }
+    }
+    view_told(handle, .Listed { profile: app.DEFAULT_PROFILE, number: 1, items: [app.Extension { id: TIMER, name: "It", on: true, has_button: true }] })
+    view_told(handle, .Parts { profile: app.DEFAULT_PROFILE, parts: [app.ExtensionParts { id: TIMER, has_button: true, has_panel: false }] })
+    // The keyboard was given to pages before they had these surfaces.
+    handle_events(handle, [app.Event.WindowFocused { window: first_window(handle) }])
+    settle(handle)
+    handle
+}
+
+/// The tabs whose pages have a question.
+priv const ASKING: [u64; 2] = [1, 5]
+
+priv fn asks(handle: u64, tab: u64) needs { Live } {
+    let page = row(handle, tab).page ?? app.PageId { n: 0 }
+    handle_events(handle, [app.Event.Asked { ask: app.Ask { id: "ask-$tab", page, origin: "https://1.test/", want: .Permission { things: ["camera"] } } }])
+}
+
+/// Everything in sight has been there long enough to be answered.
+priv fn rest(handle: u64) needs { Live } {
+    let now = now_ms()
+    std.hot.with_box_mut<App, ()>(handle) { mut a =>
+        a.browser.set_clock(now + 1000)
+        let ops = a.browser.on(.Tick)
+        a.ops.append_move(move ops)
+        a.browser.set_clock(now)
+    }
+    flush(handle)
+}
+
+/// The question on the page in sight can be answered. `None` when there is none in sight.
+priv fn question_ready(handle: u64) -> Option<bool> { std.hot.with_box<App, Option<bool>>(handle) { a => if a.browser.view(a.windows[0].id).strip is .Some(s) { .Some(s.ready) } else { .None } } }
+
+priv fn owner_of(handle: u64) -> app.KeyOwner { std.hot.with_box<App, app.KeyOwner>(handle) { a => a.browser.key_owner(a.windows[0].id) } }
+
+priv const WIDE: f32 = 1200.0
+priv const NARROW: f32 = 700.0
+
+priv fn resize(handle: u64, width: f32) needs { Live } { handle_events(handle, [app.Event.WindowResized { window: first_window(handle), width, height: 700.0 }]) }
+
+/// Presses the extension's button, which opens `kind`, and presses in what came.
+priv fn open_and_press(handle: u64, kind: app.ViewKind) needs { Live, engine.fake.Fake } {
+    let .Page { page } = owner_of(handle) else { return }
+    engine.fake.Fake.hold(c"openExtensionView")
+    let had = std.hot.with_box<App, u64>(handle) { a => a.views.len() }
+    view_told(handle, .Buttons { page, buttons: [app.ExtensionButton { id: TIMER, popup: "chrome-extension://$TIMER/p.html" }] })
+    view_told(handle, .Pressed { page, extension: TIMER, opens: .Some(kind) })
+    let view = std.hot.with_box_mut<App, Option<app.ViewId>>(handle) { mut a =>
+        if a.views.len() <= had { return .None }
+        let at = a.views.len() - 1
+        a.views[at].native = 900 + a.views[at].view.n
+        // These windows have no surface to give a panel a place in. A popup asks for none once it has a name.
+        a.views[at].kind = .Popup
+        a.views[at].up = true
+        .Some(a.views[at].view)
+    }
+    if view is .Some(v) { view_told(handle, .ViewPressed { view: v }) }
+    settle(handle)
+}
+
+/// A press in the page on the screen.
+priv fn press_page(handle: u64) needs { Live } {
+    let surface = std.hot.with_box<App, u64>(handle) { a =>
+        if a.windows[0].shown.is_empty() { return 0 }
+        a.pages[a.page_index(a.windows[0].shown[0]) ?? 0].view
+    }
+    if surface != 0 { child_pressed(handle, surface) }
+}
+
+/// The engine's work is done, the pages that were asked to close are gone, and everything has caught up.
+priv fn settle(handle: u64) needs { Live, engine.fake.Fake } {
+    set_inside(handle, false)
+    dispatch_wayland(handle)
+    let gone: Vec<str> = []
+    for _ in 0..4 {
+        let _ = engine.fake.Fake.turn()
+        turn(handle)
+        for line in (engine.fake.Fake.log().to_str() ?? "").lines() {
+            if !line.contains("\"executeChromeCommand\"") { continue }
+            let key = line.split("\"key\":\"")[1].split("\"")[0].clone()
+            if gone.contains(key) { continue }
+            gone.push(key.clone())
+            engine_event(handle, "tab", "{\"key\":\"$key\",\"name\":\"windowClose\",\"data\":{}}")
+            // A slow computer: what comes up next can be answered before the held keys are played.
+            rest(handle)
+        }
+        dispatch_wayland(handle)
+    }
+    assert_settled(handle)
+}
+
+priv fn assert_settled(handle: u64) {
+    let (waits, line) = std.hot.with_box<App, (bool, u64)>(handle) { a => (a.windows[0].waiting.is_some(), a.ops.len()) }
+    assert !waits && line == 0
+}
+
+/// Which surface the engine sends keys to that nobody claims.
+priv fn native_owner(handle: u64) -> str {
+    std.hot.with_box<App, str>(handle) { a =>
+        if a.windows[0].wayland.keyboard != .Page { return "window" }
+        let surface = a.windows[0].wayland.view
+        for p in a.pages { if p.view == surface { return page_key(p.id) } }
+        for v in a.views { if v.native == surface { return view_key(v.view) } }
+        "nobody"
+    }
+}
+
+/// Plays the acts, reading as many together as `batches` says, and returns where each key that types went: to a page or a
+/// popup by its key, and "" for the window. `windows` has the acts before which the window had the keyboard.
+priv fn play(acts: [Act], batches: [u64], windows: [bool]) -> (Vec<(str, str)>, Vec<bool>) needs { Live, engine.fake.Fake } fails { engine.Refused } {
+    let handle = tabs_open()?
+    let went: Vec<(str, str)> = []
+    let had: Vec<bool> = []
+    let left: u64 = 0
+    let batch: u64 = 0
+    let closing = false
+    let wide = true
+    let bound = native_owner(handle)
+    let tabs = [key_at(handle, at) for at in 0..TABS]
+    for i in 0..acts.len() {
+        // Escape in a field is the scene's, which needs a real window. It gets that key by itself.
+        let alone = acts[i] is .Key { at: 6 } && i < windows.len() && windows[i]
+        // A page that is asked to close still has its row, so another Ctrl+W is for the same one, and numbers count it.
+        // A press or a new size is about the page that is still there.
+        let about = match acts[i] { .Key { at } => at == 0 || (at >= 3 && at < 6), .Press | .Size => true, _ => false }
+        if about && !windows.is_empty() && closing { alone = true }
+        if acts[i] == (.Key { at: 0 }) { closing = true }
+        if left == 0 || alone || acts[i] == .Popup || acts[i] == .Panel {
+            take_typed(handle, mut went)
+            settle(handle)
+            closing = acts[i] == (.Key { at: 0 })
+            take_typed(handle, mut went)
+            engine.fake.Fake.clear()
+            left = batches[batch % batches.len()]
+            batch += 1
+            bound = native_owner(handle)
+        }
+        had.push(owner_of(handle) == .Window)
+        if acts[i] == .Popup || acts[i] == .Panel {
+            open_and_press(handle, if acts[i] == .Popup { .Popup } else { .Panel })
+            engine.fake.Fake.clear()
+            left = 0
+            continue
+        }
+        left -= 1
+        set_inside(handle, true)
+        if acts[i] == .Asks { for at in ASKING { asks(handle, at) }; continue }
+        if acts[i] == .Press { press_page(handle); continue }
+        if acts[i] == .Size { wide = !wide; resize(handle, if wide { WIDE } else { NARROW }); continue }
+        let .Key { at } = acts[i] else { continue }
+        let (name, mods, key) = KEYS[at]
+        let before = (engine.fake.Fake.log().to_str() ?? "").len()
+        let route = wayland_key(handle, i.to_u32(), key, mods, name)
+        let claimed = (engine.fake.Fake.log().to_str() ?? "")[before..].contains("keyboard.claim {\"time\":$i,")
+        // What a real window's scene does with it.
+        if route != 0 && route != 2 && at < FIRST_LETTER { handle_events(handle, [app.Event.KeyPressed { window: first_window(handle), chord: chord_of(name, mods) }]) }
+        if at < FIRST_LETTER - 1 { continue }
+        // Without a page that has the keyboard, 0 only keeps the key from the window.
+        if route == 0 && !claimed && bound != "window" { went.push((bound.clone(), web_name(at))) }
+    }
+    take_typed(handle, mut went)
+    settle(handle)
+    take_typed(handle, mut went)
+    if acts.len() > 0 && acts[0] == .Asks { assert_unanswered(handle, tabs) }
+    close_app(handle)
+    // A page goes by the number of its tab.
+    for w in mut went { if tabs.find_index({ k => k == w.0 }) is .Some(at) { w.0 = "tab-${at + 1}" } }
+    (went, had)
+}
+
+/// Goes to each page that asked and is still there, and finds its question.
+priv fn assert_unanswered(handle: u64, tabs: Vec<str>) needs { Live, engine.fake.Fake } {
+    resize(handle, WIDE)
+    for at in ASKING {
+        for i in 0..rows(handle) {
+            if key_at(handle, i) != tabs[at] { continue }
+            tell(handle, .Did { act: .CloseCommand })
+            tell(handle, .SelectTab { tab: row(handle, i).id })
+            assert question_ready(handle).is_some()
+        }
+    }
+}
+
+/// The held keys that were typed into pages since the log was read last.
+priv fn take_typed(handle: u64, mut went: Vec<(str, str)>) needs { engine.fake.Fake } {
+    let _ = handle
+    for line in (engine.fake.Fake.log().to_str() ?? "").lines() {
+        if !line.contains("Input.dispatchKeyEvent") || line.contains("\"keyUp\"") { continue }
+        went.push((line.split("\"key\":\"")[1].split("\"")[0].clone(), line.split("\"params\":")[1].split("\"key\":\"")[1].split("\"")[0].clone()))
+    }
+    engine.fake.Fake.clear()
+}
+
+priv fn at_of(name: str) -> u64 { KEYS.find_index({ k => k.0 == name }) ?? 99 }
+
+/// "popup w l a": `popup`, `panel`, `press`, `size`, or a key by its name in `KEYS`.
+priv fn acts_of(text: str) -> Vec<Act> {
+    [match w { "popup" => Act.Popup, "panel" => .Panel, "press" => .Press, "size" => .Size, "asks" => .Asks, _ => .Key { at: at_of(w) } } for w in text.split(" ")]
+}
+
+priv fn word_of(act: Act) -> str { match act { .Popup => "popup", .Panel => "panel", .Press => "press", .Size => "size", .Asks => "asks", .Key { at } => KEYS[at].0.clone() } }
+
+priv fn in_pages(went: Vec<(str, str)>) -> str { told([w.clone() for w in went if w.0.starts_with("tab-")]) }
+
+/// Whether `few` is `all` with some left out.
+priv fn is_part(few: Vec<(str, str)>, all: Vec<(str, str)>) -> bool {
+    let next: u64 = 0
+    for one in all { if next < few.len() && few[next] == one { next += 1 } }
+    next == few.len()
+}
+
+priv fn told(went: Vec<(str, str)>) -> str { std.text.join(["${w.0}:${w.1}" for w in went], " ") }
+
+test "after a popup, a page and the bar in one batch, no letter reaches the popup or the page that closes" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        // The popup had the keyboard before.
+        assert told(play(acts_of("popup a"), [9], [])?.0) == "view-1:a"
+        assert told(play(acts_of("popup w l a c"), [9], [])?.0) == ""
+        // Behind a page that closes they are for the next one, up to the shortcut.
+        assert told(play(acts_of("popup w a c l x"), [9], [])?.0) == "tab-6:a tab-6:c"
+        assert told(play(acts_of("popup w 1 a"), [9], [])?.0) == "tab-1:a"
+        assert told(play(acts_of("popup w w a"), [9], [])?.0) == "tab-6:a"
+        // The page that closes has not even come up.
+        assert told(play(acts_of("3 Right 1 w BackSpace x"), [9], [])?.0) == "tab-3:ArrowRight tab-3:Backspace tab-3:x"
+        assert told(play(acts_of("popup Escape a"), [9], [])?.0) == "tab-7:a"
+        assert told(play(acts_of("popup 1 a 2 c"), [9], [])?.0) == "tab-1:a tab-2:c"
+    } }
+}
+
+test "keys read together with the way to a panel are lost, and never typed in the page" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        for (acts, together, apart) in [("panel size size c", "view-1:c", "view-1:c"), ("1 panel 2 a 1 c", "tab-2:a", "tab-2:a view-1:c"), ("1 panel 2 w a", "", "view-1:a")] {
+            assert "$acts: ${told(play(acts_of(acts), [9], [])?.0)}" == "$acts: $together"
+            assert "$acts: ${told(play(acts_of(acts), [1], [])?.0)}" == "$acts: $apart"
+        }
+    } }
+}
+
+test "a side panel gets no letter once its tab closes or goes, or the person or the size of the window takes them elsewhere" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        for (acts, went) in [
+            ("panel a", "view-1:a"), ("panel w a c", "tab-6:a tab-6:c"), ("panel 1 a", "tab-1:a"), ("panel press a", "tab-7:a"), ("panel size a", "tab-7:a")
+            ("panel w l a", ""), ("1 panel 2 a", "tab-2:a")
+        ] {
+            assert "$acts: ${told(play(acts_of(acts), [1], [])?.0)}" == "$acts: ${told(play(acts_of(acts), [9], [])?.0)}"
+            assert "$acts: ${told(play(acts_of(acts), [9], [])?.0)}" == "$acts: $went"
+        }
+    } }
+}
+
+test "a search in the page goes with it, and a page that stays gives the keys back to what had them" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        for (finds, stays) in [(true, false), (true, true), (false, true)] {
+            let handle = tabs_open()?
+            let window = first_window(handle)
+            let six = key_at(handle, 5)
+            // Only a page with an address can be searched.
+            emit_tab(key_at(handle, 6), "navigation", "{\"committedUrl\":\"https://7.test/\",\"isLoading\":false}")
+            if finds { tell(handle, .Do { command: .FindInPage }) } else { open_and_press(handle, .Panel) }
+            settle(handle)
+            engine.fake.Fake.clear()
+            let had = owner_of(handle)
+            assert (had == .Window) == finds
+            set_inside(handle, true)
+            let route = wayland_key(handle, 1, 17, 1, "w")
+            if route != 0 { tell(handle, .Do { command: .CloseTab }) }
+            // 2 has the window repeat it, which a field that is about to go must not get.
+            assert wayland_key(handle, 2, 30, 1, "a") == (if finds { 0 } else { 2 })
+            let typed: Vec<(str, str)> = []
+            if stays {
+                set_inside(handle, false)
+                turn(handle)
+                dispatch_wayland(handle)
+                let page = std.hot.with_box<App, Option<app.PageId>>(handle) { a => if a.windows[0].waiting is .Some(c) { c.closing } else { .None } }
+                close_prompt(handle, page ?? app.PageId { n: 0 })
+                take_typed(handle, mut typed)
+                assert typed.is_empty() && owner_of(handle) == had
+                dispatch_wayland(handle)
+                engine.fake.Fake.clear()
+                assert wayland_key(handle, 3, 48, 1, "b") == (if finds { 1 } else { 0 })
+                assert !engine.fake.Fake.log().to_str()?.contains("keyboard.claim")
+            } else {
+                settle(handle)
+                take_typed(handle, mut typed)
+                assert told(typed) == "$six:a"
+            }
+            assert std.hot.with_box<App, bool>(handle) { a => a.windows[0].waiting.is_none() } && window == first_window(handle)
+            close_app(handle)
+        }
+    } }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Shows { Question, Offer, Extension, Bar }
+
+/// Tab, Right, Space and Enter: what moves among buttons and presses them.
+priv fn pressing() -> Vec<Stroke> { [.Key { code: 9, mods: 0 }, .Key { code: 0xF703, mods: 0 }, .Text { code: 32 }, .Key { code: 13, mods: 0 }] }
+
+/// The last tab closes with these keys behind it. The next one shows something of Bloodia's, which can be answered long before
+/// they are played.
+priv fn closes_with(letters: Vec<Stroke>, shows: Shows) -> u64 needs { Live, engine.fake.Fake } fails { engine.Refused } {
+    let handle = tabs_open()?
+    let window = first_window(handle)
+    let (next, last) = (row(handle, TABS - 2).page ?? app.PageId { n: 0 }, row(handle, TABS - 1).page ?? app.PageId { n: 0 })
+    if shows == .Question { asks(handle, TABS - 2) }
+    tell(handle, .Do { command: .CloseTab })
+    let until = steady_ms() + PAGE_WAIT_MS
+    with_window(handle, window, { mut w => w.waiting = .Some(KeyWait { closing: .Some(last), had: .Page { page: last }, until, letters: letters.clone() }) })
+    engine_event(handle, "tab", "{\"key\":\"${page_key(last)}\",\"name\":\"windowClose\",\"data\":{}}")
+    if shows == .Offer { handle_events(handle, [app.Event.PasswordOffered { offer: app.Offer { page: next, n: 7, origin: "https://6.test", user: "moth" } }]) }
+    if shows == .Extension {
+        let asks = "{\"requestId\":\"q1\",\"id\":\"bbbbbbbbbbbbbbbbaaaaaaaaaaaaaaaa\",\"name\":\"It\",\"version\":\"1\",\"type\":\"install\",\"icon\":\"\",\"permissions\":[]}"
+        if app.extension_asked("", .Some(next), asks) is .Some(event) { handle_events(handle, [event]) }
+    }
+    rest(handle)
+    handle
+}
+
+/// Whether what the next tab shows is there and can be answered.
+priv fn stands(handle: u64, shows: Shows) -> bool {
+    std.hot.with_box<App, bool>(handle) { a =>
+        let v = a.browser.view(a.windows[0].id)
+        match shows {
+            .Question => v.strip is .Some(s) && s.ready
+            .Offer => v.offer is .Some(o) && o.ready
+            .Extension => v.question is .Some(q) && q.stage is .Asks { ready: true }
+            .Bar => v.command.is_some()
+        }
+    }
+}
+
+test "held keys never answer a question, an offer or a question about an extension that the next tab shows" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        for shows in [Shows.Question, .Offer, .Extension] {
+            let handle = closes_with(pressing(), shows)?
+            let window = first_window(handle)
+            assert (shows, stands(handle, shows)) == (shows, true)
+            turn(handle)
+            settle(handle)
+            assert (shows, stands(handle, shows)) == (shows, true)
+            // The same keys do answer the page's question when a person presses them there.
+            if shows == .Question {
+                for stroke in pressing() { stroke_to_window(handle, window, stroke) }
+                assert !stands(handle, shows)
+            }
+            close_app(handle)
+        }
+    } }
+}
+
+test "nothing held, in any order, does anything to what the next tab shows" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let seed: u64 = 2463534242
+        for round in 0u64..12 {
+            let keys: Vec<u32> = []
+            for _ in 0..6 {
+                seed = seed ^ (seed << 13)
+                seed = seed ^ (seed >> 7)
+                seed = seed ^ (seed << 17)
+                // Tab, Enter, Escape, Left, Right, Down, Up and a letter.
+                keys.push([9u32, 13, 27, 0xF702, 0xF703, 0xF701, 0xF700, 97][seed % 8])
+            }
+            let shows = [Shows.Question, .Offer, .Extension][round % 3]
+            let handle = closes_with([if k == 97 { Stroke.Text { code: k } } else { Stroke.Key { code: k, mods: 0 } } for k in keys], shows)?
+            turn(handle)
+            settle(handle)
+            assert (keys.clone(), shows, stands(handle, shows)) == (keys, shows, true)
+            close_app(handle)
+        }
+    } }
+}
+
+test "held keys are typed in the field that a held shortcut opened" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        for key in ["l", "t"] {
+            let handle = closes_with([.Key { code: 13, mods: 0 }, .Shortcut { chord: app.Chord { key: key.clone(), ctrl: true } }, .Text { code: 98 }, .Text { code: 99 }], .Bar)?
+            turn(handle)
+            let typed = std.hot.with_box<App, str>(handle) { a =>
+                let v = a.browser.view(a.windows[0].id)
+                if v.command is .Some(c) { return c.field.value.clone() }
+                if v.body is .NewTab(p) { p.typed.clone() } else { "no field" }
+            }
+            assert "$key: $typed" == "$key: bc"
+            close_app(handle)
+        }
+    } }
+}
+
+test "a press elsewhere drops the keys that waited for a page" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        for first in ["w", "1"] {
+            let handle = tabs_open()?
+            engine.fake.Fake.clear()
+            set_inside(handle, true)
+            let _ = wayland_key(handle, 1, KEYS[at_of(first)].2, 1, first)
+            assert wayland_key(handle, 2, 30, 1, "a") == 2
+            // The bar has a field of its own, and what was typed for a page is none of its business.
+            tell(handle, .Do { command: .OpenCommandBar })
+            assert std.hot.with_box<App, bool>(handle) { a => if a.windows[0].waiting is .Some(c) { c.letters.is_empty() } else { true } }
+            settle(handle)
+            let typed: Vec<(str, str)> = []
+            take_typed(handle, mut typed)
+            assert typed.is_empty()
+            close_app(handle)
+        }
+    } }
+}
+
+test "keys for a page that is slow to open wait for it, and go nowhere if another is picked meanwhile" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        for picks in [false, true] {
+            let handle = tabs_open()?
+            let window = first_window(handle)
+            tell(handle, .Do { command: .NewTab })
+            engine.fake.Fake.hold(c"tab.create")
+            tell(handle, .Go { address: "https://slow.test/" })
+            let slow = key_at(handle, TABS)
+            engine.fake.Fake.clear()
+            assert wayland_key(handle, 1, 30, 1, "a") == 2
+            let typed: Vec<(str, str)> = []
+            for _ in 0..3 {
+                with_window(handle, window, { mut w => if std.mem.take(mut w.waiting) is .Some(c) { c.until = 0; w.waiting = .Some(move c) } })
+                finish_wait(handle, window, false)
+            }
+            assert std.hot.with_box<App, bool>(handle) { a => a.windows[0].waiting is .Some(c) && c.letters.len() == 1 }
+            if picks { tell(handle, .Do { command: .SelectTab { index: 0 } }) }
+            let _ = engine.fake.Fake.release()
+            std.hot.with_box_mut<App, ()>(handle) { mut a => for p in mut a.pages { p.ready_at = .Some(0) } }
+            finish_wait(handle, window, false)
+            take_typed(handle, mut typed)
+            assert told(typed) == (if picks { "" } else { "$slow:a" })
+            close_app(handle)
+        }
+    } }
+}
+
+test "keys in any order go where they would have gone one by one" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let seed: u64 = 88172645463325252
+        for round in 0u64..10 {
+            let acts: Vec<Act> = [.Asks]
+            let batches: Vec<u64> = []
+            let closed: u64 = 0
+            for _ in 0u64..12 {
+                seed = seed ^ (seed << 13)
+                seed = seed ^ (seed >> 7)
+                seed = seed ^ (seed << 17)
+                let pick = seed % 40
+                // Half of them type.
+                // Half of those are keys that would press something.
+                let at = if pick < 20 { pick % FIRST_LETTER } else if pick < 30 { [16u64, 19, 18][pick % 3] } else { FIRST_LETTER + pick % (KEYS.len() - FIRST_LETTER) }
+                if at == 0 { closed += 1 }
+                let other: Option<Act> = match (seed >> 40) % 12 { 0 => .Some(.Panel), 1 => .Some(.Press), 2 => .Some(.Size), _ => .None }
+                if at == 0 && other.is_some() { closed -= 1 }
+                acts.push(if acts.len() == 1 { if round % 2 == 0 { .Popup } else { .Panel } } else if other is .Some(act) { act } else if pick == 19 { .Popup } else if at == 0 && closed > TABS - 2 { .Key { at: 1 } } else { .Key { at } })
+                batches.push(2 + (seed >> 32) % 6)
+            }
+            let (slow, windows) = play(acts, [1], [])?
+            let (fast, _) = play(acts, batches, windows)?
+            let names = std.text.join([word_of(a) for a in acts], " ")
+            let sizes = std.text.join(["$n" for n in batches], " ")
+            // A press or a new size drops what still waits for what it takes the keyboard from.
+            if is_part(fast, slow) && (acts.contains(.Press) || acts.contains(.Size)) { continue }
+            // Nothing held can be typed in an extension's page. Pages get all of theirs.
+            if is_part(fast, slow) && in_pages(fast) == in_pages(slow) { continue }
+            assert "$round: $names, by $sizes: ${told(fast)}" == "$round: $names, by $sizes: ${told(slow)}"
+        }
+    } }
+}

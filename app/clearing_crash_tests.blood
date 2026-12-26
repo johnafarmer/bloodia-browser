@@ -5,12 +5,16 @@ struct World {
     note: str = ""
     pages: Vec<Visited>
     bookmarks: SavedBookmarks
+    /// The sites the engine has a password for.
+    logins: Vec<str> = ["https://a.test", "https://b.test", "https://c.test"]
     /// What the engine has let go of for good.
     gone: Vec<ClearKind> = []
     /// The engine took the downloads out, and has not written it down.
     unwritten: bool = false
     /// The engine takes its time, so that files are written before it answers.
     slow: bool = false
+    /// The engine could not read its passwords when it listed them last.
+    locked: bool = false
 }
 
 fn world(slow: bool) -> World {
@@ -23,6 +27,7 @@ fn World.is_gone(w: World, kind: ClearKind) -> bool {
     match kind {
         .History => w.gone.contains(.History) && !w.pages.any { v => v.last >= NOON - 3600000 && v.last <= NOON + 1000 }
         .Bookmarks => w.bookmarks.bar.is_empty()
+        .Passwords => w.logins.is_empty()
         _ => w.gone.contains(kind)
     }
 }
@@ -52,6 +57,14 @@ fn World.answers(mut w: World, b: Browser, op: EngineOp, no: bool) -> Option<Eve
                 .Kind { kind, .. } => if !no { if kind == .Downloads { w.unwritten = true } else { w.gone.push(kind) } }
                 .Settle => if !no && w.unwritten { w.gone.push(.Downloads) }
                 .Pages { .. } => {}
+                // A no here is a locked keyring: the list is empty, and nothing can be read.
+                .ListPasswords => {
+                    let named = if no { "" } else { std.text.join(["{\"origin\":\"$site\",\"username\":\"\"}" for site in w.logins], ",") }
+                    reply = "{\"passwords\":[$named]}"
+                    w.locked = no
+                }
+                .RemovePassword { origin, .. } => if !no { w.logins.retain { site => site != origin } }
+                .ReadsPasswords => reply = if no || w.locked { "{\"error\":\"unreadable\"}" } else { "{\"error\":\"$LOGIN_CHANGED\"}" }
             }
             .Some(.ClearReplied { profile, call: call.clone(), reply })
         }
@@ -83,7 +96,7 @@ fn World.says_only_what_is_so(w: World, b: Browser) {
 
 priv const NEVER: u64 = 1000
 /// More than all kinds together have.
-priv const MOST_ANSWERS: u64 = 16
+priv const MOST_ANSWERS: u64 = 24
 
 test "whichever answer is a no and wherever the run ends, nothing is called cleared that is not gone" {
     let picks: Vec<Vec<ClearKind>> = [[k] for k in CLEAR_KINDS]

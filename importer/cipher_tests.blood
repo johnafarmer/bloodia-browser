@@ -1,0 +1,58 @@
+namespace importer
+
+priv fn bytes_of(hex: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(hex)? }
+
+/// Whether it opens to just this. A failed test shows no more than that.
+priv fn opens(c: Cipher, key: str, iv: str, sealed: str, want: str) -> bool needs { Locks } fails { std.Malformed } {
+    let (key, iv, sealed, want) = (bytes_of(key)?, bytes_of(iv)?, bytes_of(sealed)?, bytes_of(want)?)
+    let plain = c.open(key, iv, sealed) catch { LockError.Wrong | LockError.NoCipher => return false }
+    let same = std.crypto.ct_eq(plain.expose_bytes(), want)
+    plain.wipe()
+    same
+}
+
+priv fn refuses(c: Cipher, key: [u8], iv: [u8], sealed: [u8]) -> bool needs { Locks } {
+    let plain = c.open(key, iv, sealed) catch { LockError.Wrong => return true, LockError.NoCipher => return false }
+    plain.wipe()
+    false
+}
+
+const AES128: str = "2b7e151628aed2a6abf7158809cf4f3c"
+const AES256: str = "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4"
+const TRIPLE: str = "0123456789abcdef23456789abcdef01456789abcdef0123"
+const IV: str = "000102030405060708090a0b0c0d0e0f"
+const IV8: str = "f69f2445df4f9b17"
+/// The first blocks are the examples in NIST SP 800-38A and SP 800-67. The last ones are padding, made with OpenSSL.
+const PLAIN: str = "6bc1bee22e409f96e93d7e117393172a"
+
+test "AES and 3DES open the published examples, and an empty text" {
+    provide { std.Unsafe } { provide { Locks } {
+        assert opens(.Aes, AES128, IV, "7649abac8119b246cee98e9b12e9197d8964e0b149c10b7b682e6e39aaeb731c", PLAIN)?
+        assert opens(.Aes, AES256, IV, "f58c4c04d6e5f1ba779eabfb5f7bfbd6485a5c81519cf378fa36d42b8547edc0", PLAIN)?
+        assert opens(.TripleDes, TRIPLE, IV8, "2079c3d53aa763e193b79e2569ab5262d793150c441a5a92", PLAIN)?
+        assert opens(.Aes, AES128, IV, "c84af0b613435d5d9182801a9bd9320b", "")? && opens(.TripleDes, TRIPLE, IV8, "def5d246124856a1", "")?
+    } }
+}
+
+test "a wrong key, wrong padding and wrong lengths are refused" {
+    provide { std.Unsafe } { provide { Locks } {
+        let (key, iv, good) = (bytes_of(AES128)?, bytes_of(IV)?, bytes_of("7649abac8119b246cee98e9b12e9197d8964e0b149c10b7b682e6e39aaeb731c")?)
+        assert refuses(.Aes, bytes_of("00000000000000000000000000000000")?, iv, good)
+        // A last byte of 0, and one that is more than a block.
+        assert refuses(.Aes, key, iv, bytes_of("5ffa18ddb3bcd4025ceb7e1d31df9a4c")?) && refuses(.TripleDes, bytes_of(TRIPLE)?, bytes_of(IV8)?, bytes_of("2079c3d53aa763e1b4f77f1581384907")?)
+        assert refuses(.Aes, key, iv, good[0..16])
+        for n in [0u64, 1, 15, 17, 31] { assert refuses(.Aes, key, iv, good[0..n]) }
+        for n in [0u64, 1, 15] { assert refuses(.Aes, key[0..n], iv, good) && refuses(.Aes, key, iv[0..n], good) }
+        assert refuses(.TripleDes, key, iv[0..8], good) && refuses(.Aes, bytes_of(TRIPLE)?, iv, good)
+        assert refuses(.Aes, key, iv, std.bytes.Bytes.zeroed(1048592))
+    } }
+}
+
+test "what was opened shows nothing of itself" {
+    provide { std.Unsafe } { provide { Locks } {
+        let plain = Cipher.Aes.open(bytes_of(AES128)?, bytes_of(IV)?, bytes_of("7649abac8119b246cee98e9b12e9197d8964e0b149c10b7b682e6e39aaeb731c")?)?
+        let shown = "$plain"
+        plain.wipe()
+        assert !shown.is_empty() && !shown.contains("6b") && !shown.contains("107") && !shown.contains("193")
+    } }
+}

@@ -21,7 +21,7 @@ test "a question that can not be read is told without its content, so that it ge
     }
 }
 
-test "every question gets a no as long as nobody can be shown one" {
+test "a question that no page asks, or that can not be read, gets a no" {
     let b = app.Browser.new(app.Model.new())
     let whole = "{\"requestId\":\"install1\",\"id\":\"$IT\",\"name\":\"It\",\"type\":\"install\",\"permissions\":[]}"
     for text in ["install1\nDefault\n$whole", "install1\n?\n", "install1"] {

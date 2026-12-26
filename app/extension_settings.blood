@@ -14,6 +14,8 @@ struct ExtensionSettings {
     /// For the page of one: the sites, and its name for when it is gone.
     edit: ReachEdit = ReachEdit {}
     name: str = ""
+    /// When it began to ask about removing.
+    asked: u64 = 0
 }
 
 /// The choice of the profile, as the page names it. Nothing of it is saved.
@@ -29,7 +31,7 @@ fn Browser.extensions_profile(b: Browser, s: u64) -> ProfileId {
 /// Whether window `s` shows extensions on its settings page, or may find some, and of which profile.
 fn Browser.lists_extensions(b: Browser, s: u64) -> Option<ProfileId> {
     let c: view Chrome = b.screens[s].chrome
-    if !b.ext.shown || (c.section != .Extensions && !c.search.finds()) || b.on_settings(s).is_none() { return .None }
+    if (c.section != .Extensions && !c.search.finds()) || b.on_settings(s).is_none() { return .None }
     .Some(b.extensions_profile(s))
 }
 

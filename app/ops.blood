@@ -119,6 +119,12 @@ pub enum EngineOp {
     /// Does this on the thread for long work, which `UsePicture` uses too, never at the same time. Answer with `Imported`, exactly
     /// once.
     Import { work: ImportWork }
+    /// Opens the `n`th of the passwords that `ImportWork.Unlock` has the platform hold, hands it to the engine for `profile`
+    /// with `ac_passwords_replace`, and wipes it before anything else happens. `importer.open_login` makes the call. Answer
+    /// once with `LoginHanded`. Nothing of the password, the site or the name may end up in an event, a log or an error.
+    HandLogin { profile: ProfileId, run: u64, n: u64, only_look: bool }
+    /// Wipes these passwords and their key, if the platform holds any, and calls off the system's question when it still stands.
+    EndPasswords
     /// About extensions; see `ExtensionOp`.
     Extension { op: ExtensionOp }
     /// Loads the extension in this profile, or puts it out. It lies in the app's `Resources/Extensions`. Opens the profile when
@@ -221,13 +227,15 @@ pub enum Event {
     /// The answer to `AskZone`.
     ZoneTold { zone: Zone }
     /// The platform refused what a page asked for. The person is told. `page` is `None` when the platform does not know it.
-    Refused { page: Option<PageId>, wish: Wish }
+    Refused { page: Option<PageId> }
     /// The answer to `AskFile`. `None` when the person called it off, the window closed or it failed.
     FilePicked { window: WindowId, kind: FileKind, path: Option<str> }
     /// The system has no picker to show, or it broke. The person is told. `FilePicked` follows.
     PickerFailed { window: WindowId }
     /// The answer to `Import`.
     Imported { news: ImportNews }
+    /// The answer to `HandLogin`.
+    LoginHanded { run: u64, n: u64, only_look: bool, answer: LoginAnswer }
     /// The answers to `UsePicture`.
     PictureReady
     PictureFailed

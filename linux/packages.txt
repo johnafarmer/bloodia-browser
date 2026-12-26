@@ -3,6 +3,7 @@ curl
 libfontconfig-dev
 libfreetype-dev
 libharfbuzz-dev
+libnss3
 libsqlite3-dev
 libwayland-dev
 libxcb-randr0-dev

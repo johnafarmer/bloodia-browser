@@ -12,6 +12,11 @@ pub enum ClearCall {
     /// Writes down now what was taken out. The engine waits some seconds with the list of downloads, and a crash would bring it
     /// back. It does not wait when pages are removed, even none.
     Settle
+    /// The sites and names it has a password for. `clearing_passwords.blood` uses these three.
+    ListPasswords
+    RemovePassword { origin: str, user: str }
+    /// Whether it can read its passwords at all. It changes nothing.
+    ReadsPasswords
 }
 
 /// What `Store.save_without_trace` writes down: the session and the history, for pages that were removed or a time that was
@@ -35,6 +40,10 @@ pub fn ClearCall.service(c: ClearCall) -> (str, str) {
     match c {
         .Pages { addresses } => ("ac_history_delete_urls", "{\"urls\":${std.json.encode<Vec<str>>(addresses)}}")
         .Settle => ("ac_history_delete_urls", "{\"urls\":[]}")
+        .ListPasswords => ("ac_passwords_list", "{}")
+        .RemovePassword { origin, user } => ("ac_passwords_remove", "{\"origin\":${std.json.encode<str>(origin)},\"username\":${std.json.encode<str>(user)}}")
+        // To take the place of a password that is not there.
+        .ReadsPasswords => ("ac_passwords_replace", "{\"origin\":\"https://none.invalid\",\"username\":\"\",\"password\":\"new\",\"expected\":\"old\"}")
         .Kind { kind, since } => ("ac_browsing_data_clear", "{\"types\":[\"${kind.word()}\"],\"sinceMs\":$since}")
     }
 }
@@ -90,6 +99,7 @@ fn Browser.clear_replied(mut b: Browser, profile: ProfileId, call: ClearCall, re
         .Kind { kind: .Downloads, .. } if gone => b.out.push(.CallClear { profile, call: .Settle })
         .Kind { kind, .. } => b.clearing_heard(profile, kind, gone)
         .Settle => b.clearing_heard(profile, .Downloads, gone)
+        .ListPasswords | .RemovePassword { .. } | .ReadsPasswords => b.passwords_replied(profile, call, reply)
     }
 }
 

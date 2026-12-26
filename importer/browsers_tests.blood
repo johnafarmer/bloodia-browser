@@ -195,3 +195,31 @@ test "what macOS answers for a closed folder counts as refused" {
     // EPERM, "Operation not permitted". A folder closed by its mode gives EACCES.
     assert std.sys.io_of(1, "").kind == .Denied && std.sys.io_of(13, "").kind == .Denied
 }
+
+test "saved passwords are found by the names of their files, without opening one" {
+    provide { std.Unsafe } { provide { Source, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        let (chrome, firefox) = ("$h/.config/google-chrome", "$h/.mozilla/firefox")
+        put("$firefox/profiles.ini", "[Profile0]\nPath=a\n[Profile1]\nPath=b\n[Profile2]\nPath=c\n")?
+        // Damaged or empty, they count all the same, and a profile can have nothing else.
+        let files = ["$chrome/Default/Login Data", "$chrome/Profile 1/Login Data", "$chrome/Profile 1/Login Data For Account", "$firefox/a/logins.db", "$firefox/b/logins.json"]
+        for path in files { put(path, "no database")? }
+        put("$chrome/Profile 2/Login Data For Account", "")?
+        put("$chrome/Profile 2/Preferences", "{}")?
+        put("$firefox/a/key4.db", "")?
+        put("$firefox/c/key4.db", "")?
+        put("$firefox/c/places.sqlite", "x")?
+        // Nobody may open them, so what a look says can't come from what is in them.
+        for path in files {
+            let shut = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close_quiet(move shut)
+            std.sys.set_file_mode(shut, 0)?
+        }
+        let found = find_browsers(on(.Linux, h))
+        let kinds = [[p.kinds.clone() for p in f.profiles] for f in found]
+        assert kinds == [[[Kind.Passwords], [.Passwords], [.Passwords, .Extensions]], [[.Passwords], [.Passwords], [.Bookmarks, .History]]]
+        for path in files { assert std.sys.Fs.stat(path)?.len == 11 }
+    } }
+}

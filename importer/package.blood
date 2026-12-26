@@ -4,8 +4,9 @@ Package {
     caps: [.Env, .Fs]
     deps: [Dep { name: "app", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["bloodia_*"]
-        common: Link { c_sources: ["profile.c", "sqlite.c", "sessions.c", "safari.c"], libs: ["sqlite3"] }
-        macos: Link { frameworks: ["CoreFoundation"] }
+        symbols: ["bloodia_*", "sqlite3_open", "sqlite3_exec", "sqlite3_close", "pread"]
+        common: Link { c_sources: ["profile.c", "sqlite.c", "sessions.c", "safari.c", "cipher.c", "image.c", "keys.c", "table.c"], libs: ["sqlite3"] }
+        linux: Link { c_sources: ["keyring.c"] }
+        macos: Link { c_sources: ["keychain.c"], frameworks: ["CoreFoundation", "Security"] }
     }
 }

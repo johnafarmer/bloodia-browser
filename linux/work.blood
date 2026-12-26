@@ -3,13 +3,19 @@ namespace linux
 
 /// The work under way: its box and the engine's watch on its end.
 @derive(Copy)
-struct Work { work: u64, watch: u64 }
+struct Work {
+    work: u64
+    watch: u64
+    /// The end of the question it may ask the person that calls it off when it is closed, or -1. The work has the other one.
+    mine: i32
+}
 
 /// One of the two.
-struct Task { picture: Option<store.PictureWork> = .None, import: Option<importer.Work> = .None }
+struct Task { picture: Option<store.PictureWork> = .None, import: Option<importer.Work> = .None, mine: i32 = -1 }
 
 /// False when it can't begin.
 fn start_work(handle: u64, move task: Task) -> bool needs { Live } {
+    let mine = task.mine
     let work = std.hot.box_new_shared<Task>(move task)
     let fd = Desktop.start_work(Callbacks.work(), work)
     if fd < 0 {
@@ -17,12 +23,12 @@ fn start_work(handle: u64, move task: Task) -> bool needs { Live } {
         return false
     }
     let watch = table_of(handle).watch_readable(fd, Callbacks.worked(), handle)
-    std.hot.with_box_mut<App, ()>(handle) { mut a => a.work = .Some(Work { work, watch }) }
+    std.hot.with_box_mut<App, ()>(handle) { mut a => a.work = .Some(Work { work, watch, mine }) }
     true
 }
 
 /// On the work's own thread.
-fn work_on(work: u64) needs { importer.Source, importer.SQLite, std.sys.Env, std.sys.Fs } {
+fn work_on(work: u64) needs { importer.Locks, importer.Source, importer.SQLite, std.sys.Env, std.sys.Fs } {
     std.hot.with_box_mut<Task, ()>(work) { mut t =>
         if move std.mem.take(mut t.picture) is .Some(p) { p.run(); t.picture = .Some(move p) }
         if move std.mem.take(mut t.import) is .Some(i) { i.run(); t.import = .Some(move i) }
@@ -31,25 +37,72 @@ fn work_on(work: u64) needs { importer.Source, importer.SQLite, std.sys.Env, std
 
 fn work_done(handle: u64) needs { Live } {
     let .Some(task) = end_work(handle) else { return }
-    let Task { picture, import } = move task
+    let Task { picture, import, .. } = move task
     if move picture is .Some(p) { picture_done(handle, move p) }
     if move import is .Some(i) {
-        let importer.Work { news, .. } = move i
+        let importer.Work { news, held, .. } = move i
+        if held != 0 { std.hot.with_box_mut<App, ()>(handle) { mut a => a.passwords = held } }
         handle_events(handle, [app.Event.Imported { news: move news }])
     }
 }
 
-/// Waits for the work under way, if there is any, and returns it.
+/// Waits for the work under way, if there is any, and returns it. A question it has asked is called off.
 fn end_work(handle: u64) -> Option<Task> needs { Live } {
     let .Some(w) = std.hot.with_box_mut<App, Option<Work>>(handle) { mut a => std.mem.take(mut a.work) } else { return .None }
     table_of(handle).unwatch(w.watch)
+    Desktop.close_wait(w.mine)
     Desktop.finish_work()
-    .Some(std.hot.box_into_inner<Task>(w.work))
+    let task = std.hot.box_into_inner<Task>(w.work)
+    if task.import is .Some(i) { Desktop.close_wait(i.out) }
+    .Some(move task)
 }
 
 fn read_for_import(handle: u64, what: app.ImportWork) needs { Live } {
     let root = std.hot.with_box<App, Option<str>>(handle) { a => a.root.clone() }
-    if !start_work(handle, Task { import: .Some(importer.Work { what: what.clone(), root }) }) {
+    let ends: (i32, i32) = (-1, -1)
+    let _ = Desktop.open_wait(mut ends.0, mut ends.1)
+    if !start_work(handle, Task { import: .Some(importer.Work { what: what.clone(), root, out: ends.1 }), mine: ends.0 }) {
+        Desktop.close_wait(ends.0)
+        Desktop.close_wait(ends.1)
         handle_events(handle, [app.Event.Imported { news: .Failed { why: .NoCopy } }])
     }
+}
+
+/// A password that is due to be handed to the engine.
+struct Handing { handle: u64, profile: app.ProfileId, run: u64, n: u64, only_look: bool }
+
+/// Hands it over in a task of its own, so that the windows get their turn between two of them.
+fn hand_login(handle: u64, profile: app.ProfileId, run: u64, n: u64, only_look: bool) needs { Live } {
+    open_profile(handle, profile)
+    let due = std.hot.box_new<Handing>(Handing { handle, profile, run, n, only_look })
+    if !table_of(handle).post_task(0, Callbacks.login(), due) { std.hot.box_drop<Handing>(due) }
+}
+
+/// The password is open only in here.
+fn login_due(due: u64) needs { Live, importer.Locks } {
+    let Handing { handle, profile, run, n, only_look } = std.hot.box_into_inner<Handing>(due)
+    let held = std.hot.with_box<App, u64>(handle) { a => a.passwords }
+    // They were given up meanwhile.
+    if held == 0 { return }
+    let call = importer.open_login(held, n, only_look) catch {
+        importer.LockError.Wrong | importer.LockError.NoCipher => return handle_events(handle, [app.Event.LoginHanded { run, n, only_look, answer: .Unreadable }])
+    }
+    let context = std.hot.box_new<Request>(Request { handle, asked: .Login { run, n, only_look } })
+    let sent = try { table_of(handle).engine_call_secret("ac_passwords_replace", profile.engine_name(), call.expose_bytes(), Callbacks.reply(), context)? }
+    call.wipe()
+    if sent.is_err() { std.hot.box_drop<Request>(context) }
+}
+
+/// Wipes the passwords that are held, and calls off the question to the person if the work still waits for the answer.
+fn end_passwords(handle: u64) needs { Live } {
+    let (held, mine) = std.hot.with_box_mut<App, (u64, i32)>(handle) { mut a =>
+        let mine: i32 = -1
+        if a.work is .Some(w) {
+            mine = w.mine
+            a.work = .Some(Work { work: w.work, watch: w.watch, mine: -1 })
+        }
+        (std.mem.replace(mut a.passwords, 0), mine)
+    }
+    Desktop.close_wait(mine)
+    importer.drop_logins(held)
 }

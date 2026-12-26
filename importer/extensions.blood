@@ -16,7 +16,7 @@ pub struct ReadExtensions {
 }
 
 /// What the browser's settings say of one extension. The two files can each say a part.
-priv struct Entry { id: str, location: i64 = 0, from_store: bool = false, stopped_as_old: bool = false, path: str = "", manifest: Option<Manifest> = .None }
+priv struct Entry { id: str, location: i64 = 0, from_store: bool = false, by_default: bool = false, stopped_as_old: bool = false, path: str = "", manifest: Option<Manifest> = .None }
 
 priv struct Manifest { name: str, version: i64, locale: str, is_extension: bool }
 
@@ -41,7 +41,7 @@ pub fn chromium_extensions(profile: str) -> ReadExtensions needs { Source } fail
     let all: Vec<app.OtherExtension> = []
     let left = MAX_MANIFESTS
     for e in entries {
-        if e.location == PART_OF_BROWSER || e.location == FETCHED_BY_BROWSER { continue }
+        if e.location == PART_OF_BROWSER || e.location == FETCHED_BY_BROWSER || e.by_default { continue }
         let folder = "Extensions/${e.path}"
         let manifest = e.manifest.clone()
         // The browser's settings hold a copy only of some. A full path is a folder of the person's own, which is not looked into.
@@ -75,6 +75,7 @@ priv fn add(mut all: Vec<Entry>, e: Entry) {
         if !e.path.is_empty() { had.path = e.path.clone() }
         if e.manifest.is_some() { had.manifest = e.manifest.clone() }
         had.from_store = had.from_store || e.from_store
+        had.by_default = had.by_default || e.by_default
         had.stopped_as_old = had.stopped_as_old || e.stopped_as_old
         return
     }
@@ -94,6 +95,8 @@ priv fn read_entries(bytes: [u8]) -> Vec<Entry> fails { ReadError } {
             let manifest: Option<Manifest> = if part(f.value, "manifest") is .Some(m) { read_manifest(m) } else { .None }
             out.push(Entry {
                 id, location: number(f.value, "location"), from_store: truth(f.value, "from_webstore")
+                // Chrome adds some from its store to every new profile.
+                by_default: truth(f.value, "was_installed_by_default")
                 stopped_as_old: has_reason(f.value, OLD_MANIFEST), path: string_in(f.value, "path"), manifest
             })
         }

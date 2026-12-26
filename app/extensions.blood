@@ -4,9 +4,6 @@
 /// Nothing here adds an extension. That takes a yes in `extension_question.blood`.
 namespace app
 
-/// Whether a person sees anything of extensions. It turns on once their buttons, popups, questions and settings work on every system.
-pub const SHOWS_EXTENSIONS: bool = false
-
 /// All that a `Browser` knows of extensions.
 pub struct ExtensionState {
     /// The profiles whose extensions the engine was asked for.
@@ -16,8 +13,6 @@ pub struct ExtensionState {
     /// The popups and side panels that are open.
     priv views: Vec<ExtensionView> = []
     priv last_view: u64 = 0
-    /// Whether extensions are drawn and a person is asked about them. Off, nothing of them shows and every question gets a no.
-    pub shown: bool = SHOWS_EXTENSIONS
     /// How large each popup was when it last closed.
     priv sizes: Vec<(str, (u32, u32))> = []
     /// Whether a popup can be typed in as soon as it opens: true on macOS. On Linux the engine takes keys for it only after a

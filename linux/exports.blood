@@ -78,7 +78,11 @@ fn on_save(handle: u64) {
 
 /// This and the next are the only calls that are not on the engine's UI thread. Each runs on one of its own.
 @c_fn("bloodia_on_work")
-fn on_work(work: u64) { provide { std.Unsafe } { provide { importer.Source, importer.SQLite, std.sys.SystemEnv, std.sys.SystemFs } { work_on(work) } } }
+fn on_work(work: u64) { provide { std.Unsafe } { provide { importer.Locks, importer.Source, importer.SQLite, std.sys.SystemEnv, std.sys.SystemFs } { work_on(work) } } }
+
+/// One of the passwords that are coming over is due.
+@c_fn("bloodia_on_login")
+fn on_login(due: u64) { provide { std.Unsafe } { provide { engine.Calls, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, importer.Locks, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Desktop } { login_due(due) } } }
 
 @c_fn("bloodia_on_write")
 fn on_write(write: u64) -> i32 { provide { std.sys.SystemStdio, std.sys.SystemFs } { write_down(write) } }

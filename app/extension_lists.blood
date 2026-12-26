@@ -162,7 +162,7 @@ priv fn Extension.after(e: Extension, change: ExtensionChange) -> Extension {
     next
 }
 
-fn Browser.say_unchanged(mut b: Browser) { if b.ext.shown && b.focus is .Some(window) { b.say(window, "Could not change this extension") } }
+fn Browser.say_unchanged(mut b: Browser) { if b.focus is .Some(window) { b.say(window, "Could not change this extension") } }
 
 /// When `ask_late_extensions` next has something to do.
 fn Browser.extensions_due(b: Browser) -> Option<u64> {

@@ -122,6 +122,7 @@ fn Browser.keep_extension_page(mut b: Browser, s: u64) {
 }
 
 fn Browser.ask_removal(mut b: Browser, s: u64, on: bool) {
+    if on { b.screens[s].chrome.extension_settings.asked = b.clock }
     if std.mem.take(mut b.screens[s].chrome.extension_page) is .Some(p) { b.screens[s].chrome.extension_page = .Some(ExtensionPage { id: p.id.clone(), removing: on }) }
 }
 
@@ -182,7 +183,11 @@ fn Browser.extension_page_groups(b: Browser, s: u64) -> Vec<skin.SettingGroup> {
         may.push(skin.AskedRow { sign: skin.icons.SHIELD, words: "Stop pages from loading ads and trackers" })
         for m in e.may { may.push(may_row(m)) }
     } else { may = e.may_do() }
-    groups.push(skin.SettingGroup { title: "What it may do", body: .May { of: may, below: if ours { "It needs every site to do its work. To pause it on one site, press its button and then the power sign." } else { "" } } })
+    // The engine lists what is granted. Of one that is off a new version can want more, and only the question before it comes on has
+    // that.
+    let below = if ours { "It needs every site to do its work. To pause it on one site, press its button and then the power sign." }
+        else if b.wants_more(profile, e.id) { "The new version wants more than this. Decide shows all of it." } else { "" }
+    groups.push(skin.SettingGroup { title: if on || ours { "What it may do" } else { "What it was allowed" }, body: .May { of: may, below } })
     if !ours && e.may_change && e.sites != .Nowhere { groups.push(skin.SettingGroup { title: "Sites it may read and change", body: .Reach { of: b.reach_view(profile, e, b.screens[s].chrome.extension_settings.edit) } }) }
 
     let shows: Vec<skin.OptionRow> = []
@@ -306,10 +311,11 @@ fn Browser.pick_extension_option(mut b: Browser, window: WindowId, id: str, valu
     true
 }
 
-/// Only a yes to the question on the page removes it.
+/// Only a yes to the question on the page removes it. The question's "Remove" can stand where the button that brought it stood, so
+/// the second half of a double click is no yes.
 priv fn Browser.answer_removal(mut b: Browser, s: u64, profile: ProfileId, e: Extension, yes: bool) {
     let asks = b.screens[s].chrome.extension_page is .Some(p) && p.removing
-    if !asks { return }
+    if !asks || (yes && b.clock < b.screens[s].chrome.extension_settings.asked + READ_MS) { return }
     if yes && e.can_remove() {
         b.use_extension(b.screens[s].id, profile, .Change { id: e.id.clone(), change: .Remove })
         b.screens[s].chrome.extension_page = .None

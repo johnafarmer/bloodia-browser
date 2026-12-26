@@ -42,7 +42,7 @@ fn Browser.asked(mut b: Browser, ask: Ask) {
     match ask.want {
         .Permission { things } => if wish_of(things).is_none() { b.settle_ask(id, .Dismiss, false) }
         .OpenApp { .. } => {
-            b.notify(.Some(ask.page), .Other)
+            b.notify(.Some(ask.page))
             b.settle_ask(id, .Dismiss, false)
         }
     }

@@ -1,0 +1,197 @@
+/// Firefox's keys, from `key4.db`. They lie in the profile, locked with the main password, which is empty for most people.
+/// Follows Ardia 0.2.53, and Firefox 162 for a main password that was newly set.
+namespace importer
+
+/// The keys to `logins.json` and to `logins.db`. A profile has one of them, or both. The other is empty.
+linear struct FirefoxKeys { json: std.crypto.Secret<std.bytes.Bytes>, db: std.crypto.Secret<std.bytes.Bytes> }
+
+fn FirefoxKeys.wipe(move k: FirefoxKeys) {
+    let FirefoxKeys { json, db } = move k
+    json.wipe()
+    db.wipe()
+}
+
+const SEQUENCE: u8 = 0x30
+const OCTETS: u8 = 4
+priv const INTEGER: u8 = 2
+const NAME: u8 = 6
+
+/// Names of ways to lock, as DER has them.
+priv const PBES2: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d]
+priv const PBKDF2: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0c]
+priv const HMAC_SHA256: [u8; 8] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x09]
+const AES256_CBC: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a]
+const TRIPLE_CBC: [u8; 8] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x03, 0x07]
+/// SHA-1 and 3DES by PKCS #12, from before Firefox 75.
+priv const OLD: [u8; 11] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x05, 0x01, 0x03]
+
+/// Firefox makes ten thousand for each piece. A file could ask for so many that it never ends, so this is for all of it together.
+const MAX_ROUNDS: u64 = 2000000
+/// A profile has one key of each name.
+const MAX_TRIES: u64 = 16
+
+/// What may still go into opening one `key4.db`, and the second end of the question (see `keys.c`), or -1. The longest that
+/// anybody waits after calling it off is for one piece.
+struct Effort { rounds: u64 = MAX_ROUNDS, tries: u64 = MAX_TRIES, out: i32 }
+
+/// Takes this much off. False when that is too much, or nobody waits any more.
+priv fn Effort.allows(mut e: Effort, rounds: u64) -> bool needs { Locks } {
+    if e.tries == 0 || rounds > e.rounds || e.is_over() { return false }
+    e.tries -= 1
+    e.rounds -= rounds
+    true
+}
+
+priv fn Effort.is_over(e: Effort) -> bool needs { Locks } { Locks.wait_over(e.out) == 1 }
+
+/// The part of DER that begins at `at` and is of this kind. `at` goes on behind it.
+fn der(data: [u8], mut at: u64, kind: u8) -> [u8] from { data } fails { LockError } {
+    if at + 2 > data.len || data[at] != kind { fail .Wrong }
+    let size = data[at + 1].to_u64()
+    let start = at + 2
+    if size >= 128 {
+        let more = size - 128
+        if more == 0 || more > 3 || start + more > data.len { fail .Wrong }
+        size = 0
+        for i in start..start + more { size = (size << 8) | data[i].to_u64() }
+        start += more
+    }
+    if size > data.len - start { fail .Wrong }
+    at = start + size
+    data[start..start + size]
+}
+
+/// A small whole number.
+priv fn small_number(bytes: [u8]) -> u64 {
+    let n: u64 = 0
+    if bytes.len > 4 { return MAX_ROUNDS + 1 }
+    for b in bytes { n = (n << 8) | b.to_u64() }
+    n
+}
+
+/// Opens one piece of `key4.db`. `salt` is that of the file.
+fn open_with_password(data: [u8], salt: [u8], password: [u8], mut effort: Effort) -> std.crypto.Secret<std.bytes.Bytes> needs { Locks } fails { LockError } {
+    let (at, inside, deep): (u64, u64, u64) = (0, 0, 0)
+    let whole = der(data, mut at, SEQUENCE)?
+    let way = der(whole, mut inside, SEQUENCE)?
+    let locked = der(whole, mut inside, OCTETS)?
+    let name = der(way, mut deep, NAME)?
+    let how = der(way, mut deep, SEQUENCE)?
+    if std.bytes.eq(name, PBES2) { return open_new(how, locked, salt, password, mut effort)? }
+    if std.bytes.eq(name, OLD) { return open_old(how, locked, salt, password, mut effort)? }
+    fail .Wrong
+}
+
+/// The file's salt and the password, hashed. Firefox takes SHA-384 with the longer salt of a password that was newly set.
+priv fn password_hash(salt: [u8], password: [u8]) -> std.crypto.Secret<std.bytes.Bytes> {
+    let both = std.crypto.Secret.init_with(std.bytes.Bytes.with_capacity(salt.len + password.len)) { mut b => b.push_bytes(salt); b.push_bytes(password) }
+    let hash = if salt.len == 48 {
+        std.crypto.Secret.init_with(std.bytes.Bytes.zeroed(48)) { mut b => std.crypto.sha384_into(both.expose_bytes(), mut b.slice_mut(0, 48)) }
+    } else {
+        std.crypto.Secret.init_with(std.bytes.Bytes.zeroed(20)) { mut b => std.crypto.sha1_into(both.expose_bytes(), mut b.slice_mut(0, 20)) }
+    }
+    both.wipe()
+    hash
+}
+
+/// PBKDF2 with SHA-256, then AES-256.
+priv fn open_new(how: [u8], locked: [u8], salt: [u8], password: [u8], mut effort: Effort) -> std.crypto.Secret<std.bytes.Bytes> needs { Locks } fails { LockError } {
+    let (at, inside, deep, last): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let making = der(how, mut at, SEQUENCE)?
+    let cipher = der(how, mut at, SEQUENCE)?
+    if !std.bytes.eq(der(making, mut inside, NAME)?, PBKDF2) { fail .Wrong }
+    let numbers = der(making, mut inside, SEQUENCE)?
+    let own_salt = der(numbers, mut deep, OCTETS)?
+    let rounds = small_number(der(numbers, mut deep, INTEGER)?)
+    if small_number(der(numbers, mut deep, INTEGER)?) != 32 || rounds == 0 { fail .Wrong }
+    let hash_at: u64 = 0
+    if !std.bytes.eq(der(der(numbers, mut deep, SEQUENCE)?, mut hash_at, NAME)?, HMAC_SHA256) { fail .Wrong }
+    if !std.bytes.eq(der(cipher, mut last, NAME)?, AES256_CBC) { fail .Wrong }
+    // Firefox takes these fourteen bytes with the two before them that say what they are.
+    let start = last
+    let tail = der(cipher, mut last, OCTETS)?
+    let iv = if tail.len == 14 { cipher[start..last] } else { tail }
+    if !effort.allows(rounds) { fail .Wrong }
+    let hash = password_hash(salt, password)
+    let key = std.crypto.Secret.init_with(std.bytes.Bytes.zeroed(32)) { mut b =>
+        std.crypto.pbkdf2_hmac_sha256_into(hash.expose_bytes(), own_salt, rounds.to_u32(), mut b.slice_mut(0, 32)) ?? ()
+    }
+    hash.wipe()
+    let plain = try Cipher.Aes.open(key.expose_bytes(), iv, locked)
+    key.wipe()
+    (move plain)?
+}
+
+/// What NSS did before: a chain of SHA-1 gives forty bytes, of which 3DES takes the first 24 and the last 8.
+priv fn open_old(how: [u8], locked: [u8], salt: [u8], password: [u8], mut effort: Effort) -> std.crypto.Secret<std.bytes.Bytes> needs { Locks } fails { LockError } {
+    let at: u64 = 0
+    let own_salt = der(how, mut at, OCTETS)?
+    if own_salt.len > 1024 || !effort.allows(1) { fail .Wrong }
+    let hash = password_hash(salt, password)
+    let chain = password_hash(hash.expose_bytes(), own_salt)
+    hash.wipe()
+    let padded = std.bytes.Bytes.new()
+    padded.push_bytes(own_salt)
+    while padded.len() < 20 { padded.push_byte(0) }
+    let first = padded.clone()
+    first.push_bytes(own_salt)
+    let link = std.crypto.Secret.init_with(std.bytes.Bytes.zeroed(20 + own_salt.len)) { mut b =>
+        std.crypto.hmac_sha1_into(chain.expose_bytes(), padded, mut b.slice_mut(0, 20))
+        b.truncate(20)
+        b.push_bytes(own_salt)
+    }
+    let key = std.crypto.Secret.init_with(std.bytes.Bytes.zeroed(40)) { mut b =>
+        std.crypto.hmac_sha1_into(chain.expose_bytes(), first, mut b.slice_mut(0, 20))
+        std.crypto.hmac_sha1_into(chain.expose_bytes(), link.expose_bytes(), mut b.slice_mut(20, 40))
+    }
+    chain.wipe()
+    link.wipe()
+    let plain = try Cipher.TripleDes.open(key.expose_bytes()[0..24], key.expose_bytes()[32..40], locked)
+    key.wipe()
+    (move plain)?
+}
+
+/// The keys of the profile, whose path is resolved. `password` is the main password, or empty. The check record settles whether
+/// that is right, and only then are the keys tried.
+fn firefox_keys(scratch: str, profile: str, password: [u8], out: i32) -> FirefoxKeys needs { Locks, SQLite, Source } fails { app.PasswordTrouble } {
+    let (salt, check) = once_more() { try check_row(scratch, profile) } catch { ReadError.Missing => fail .NoKey, e => fail .File { why: e.trouble() } }
+    let effort = Effort { out }
+    let opened = open_with_password(check, salt, password, mut effort) catch { LockError.Wrong => fail if effort.is_over() { app.PasswordTrouble.Refused } else { app.PasswordTrouble.MainPassword }, LockError.NoCipher => fail .NoKey }
+    let right = std.bytes.starts_with(opened.expose_bytes(), "password-check")
+    opened.wipe()
+    if !right { fail .MainPassword }
+    let rows = once_more() { try key_rows(scratch, profile) } catch { e => fail .File { why: e.trouble() } }
+    // The name all profiles give the one, and the one for passwords as such.
+    let json = key_from(rows, salt, password, mut effort) { row => row.name.len() == 16 && row.name[0] == 0xf8 && row.name[15] == 1 && !std.bytes.eq(row.label, "as-logins-key") }
+    let db = key_from(rows, salt, password, mut effort) { row => std.bytes.eq(row.label, "as-logins-key") }
+    let keys = FirefoxKeys { json: move json, db: move db }
+    if effort.is_over() { keys.wipe(); fail .Refused }
+    keys
+}
+
+struct KeyRow { locked: Vec<u8>, name: Vec<u8>, label: Vec<u8> }
+
+/// The first that opens, or nothing.
+priv fn key_from(rows: Vec<KeyRow>, salt: [u8], password: [u8], mut effort: Effort, is_it: |KeyRow| -> bool) -> std.crypto.Secret<std.bytes.Bytes> needs { Locks } {
+    for row in rows {
+        if !is_it(row) { continue }
+        let opened = try open_with_password(row.locked, salt, password, mut effort)
+        match move opened { .Ok(key) => return key, .Err(_) => {} }
+    }
+    std.crypto.Secret.new(std.bytes.Bytes.new())
+}
+
+priv fn check_row(scratch: str, profile: str) -> (Vec<u8>, Vec<u8>) needs { SQLite } fails { ReadError } {
+    let rows = Rows.open(scratch, profile, .FirefoxCheck)?
+    defer rows.close()
+    if !rows.next()? { fail .Damaged }
+    (rows.blob(0)?, rows.blob(1)?)
+}
+
+priv fn key_rows(scratch: str, profile: str) -> Vec<KeyRow> needs { SQLite } fails { ReadError } {
+    let rows = Rows.open(scratch, profile, .FirefoxKeys)?
+    defer rows.close()
+    let out: Vec<KeyRow> = []
+    while rows.next()? { out.push(KeyRow { locked: rows.blob(0)?, name: rows.blob(1)?, label: rows.blob(2)? }) }
+    out
+}

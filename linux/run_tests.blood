@@ -256,8 +256,6 @@ test "an extension and an offer from nowhere are each refused" {
         engine.fake.Fake.emit(c"tab.opened", c"{\"adopt\":\"offer:3\",\"url\":\"https://2.test/\",\"foreground\":true,\"opener\":\"\"}")
         assert !engine.fake.Fake.log().to_str()?.contains("tab.discard")
         let _ = engine.fake.Fake.turn()
-        // The notice that tells the person covers a part of the page.
-        assert covers(handle).len() == 1
         let lines = [l.clone() for l in engine.fake.Fake.log().to_str()?.lines() if !l.starts_with("tab.show")]
         assert lines == [
             "engine.op {\"op\":\"resolveExtensionInstall\",\"requestId\":\"install1\",\"accepted\":false} 0"

@@ -7,7 +7,6 @@ const PLUM: str = "gggggggggggggggghhhhhhhhhhhhhhhh"
 /// Four extensions with buttons, pinned in the order red, blue, gold, plum.
 fn lined() -> Browser {
     let b = browsing(2)
-    b.ext.shown = true
     b.has_four([RED.clone(), BLUE.clone(), GOLD.clone(), PLUM.clone()])
     let _ = b.lets_gather()
     let _ = b.lets_gather()
@@ -39,17 +38,8 @@ priv fn Browser.line(b: Browser) -> str {
 
 priv fn Browser.uses(mut b: Browser, move act: skin.Act) -> str { b.send(.Did { act: move act }) }
 
-test "nothing of extensions shows or is asked for while they are unseen" {
-    let b = lined()
-    assert b.line() == "ace"
-    b.ext.shown = false
-    assert b.line() == "nothing" && b.missing_faces(b.window(0)).is_empty()
-    assert !b.send(.SelectTab { tab: b.tab_at(0) }).contains("read-buttons")
-}
-
 test "as many pinned ones as have room stand in the line, and only these are asked about" {
     let b = browsing(2)
-    b.ext.shown = true
     b.has_four([GOLD.clone(), RED.clone(), PLUM.clone(), BLUE.clone()])
     assert b.line() == "eag"
     assert b.lets_gather() == "read-buttons ${b.page_at(1).n} 3"
@@ -150,7 +140,6 @@ test "settings and Remove lead to the extension's page, where Remove is still a 
 
 test "uBlock Origin has no Remove, and the menu goes with its extension" {
     let b = browsing(1)
-    b.ext.shown = true
     b.has_extensions(DEFAULT_PROFILE, [Extension { pinned: .Some(0), ..plain_extension(BUILT_IN_ID) }])
     let _ = b.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: BUILT_IN_ID, has_button: true, has_panel: false }] } })
     let _ = b.uses(.AskExtensionMenu { id: BUILT_IN_ID })

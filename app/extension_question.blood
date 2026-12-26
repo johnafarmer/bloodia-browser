@@ -60,10 +60,6 @@ pub fn Browser.extension_question(b: Browser, window: WindowId) -> Option<Extens
 
 /// The engine asks. `question` is `None` when it can not be shown as it is.
 fn Browser.extension_asked(mut b: Browser, request: str, page: Option<PageId>, question: Option<ExtensionQuestion>) {
-    if !b.ext.shown {
-        b.answer_extension(request, false)
-        return b.notify(.None, .Extension)
-    }
     if b.ext.pending is .Some(p) {
         // The same one again is not the one that was drawn.
         if p.question.request == request { return b.refuse_question() }

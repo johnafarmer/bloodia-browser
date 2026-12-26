@@ -1,0 +1,70 @@
+namespace importer
+
+/// "a word", locked as each system does it with the made-up key "made-up key".
+const ON_MAC: str = "763130da5b4d3f39e8ea693bc367423d053bc8"
+const ON_LINUX: str = "763131e39ea542b4c2c55c676c5d568aee7121"
+/// With Chromium's fixed key, and with an empty one.
+const FIXED: str = "763130f6c1909c23a68722d3fa9c0cea25526e"
+const EMPTY10: str = "763130b8844e92e5eda660df369812dd20d2a5"
+const EMPTY11: str = "763131b8844e92e5eda660df369812dd20d2a5"
+
+/// Whether it opens to "a word". A failed test shows no more than that.
+priv fn opens_word(secret: str, system: System, sealed: [u8]) -> bool needs { Locks } {
+    let plain = open_chromium(secret, system, sealed) catch { LockError.Wrong | LockError.NoCipher => return false }
+    let same = std.crypto.ct_eq(plain.expose_bytes(), "a word")
+    plain.wipe()
+    same
+}
+
+test "a password opens with the key of its system, and only with that" {
+    provide { std.Unsafe } { provide { Locks } {
+        let (mac, linux) = (bytes_of(ON_MAC)?, bytes_of(ON_LINUX)?)
+        assert opens_word("made-up key", .Mac, mac) && opens_word("made-up key", .Linux, linux)
+        assert !opens_word("another key", .Mac, mac) && !opens_word("another key", .Linux, linux) && !opens_word("made-up key", .Linux, mac)
+        assert needs_key(mac, .Mac) && needs_key(linux, .Linux) && !needs_key(mac, .Linux) && !needs_key(linux, .Mac)
+    } }
+}
+
+test "Linux opens without a key what was never locked with one" {
+    provide { std.Unsafe } { provide { Locks } {
+        for hex in [FIXED, EMPTY10, EMPTY11] { assert opens_word("", .Linux, bytes_of(hex)?) && opens_word("made-up key", .Linux, bytes_of(hex)?) }
+        assert !opens_word("", .Linux, bytes_of(ON_LINUX)?) && !opens_word("", .Mac, bytes_of(FIXED)?)
+        // From before passwords were locked at all.
+        assert opens_word("", .Linux, "a word") && opens_word("made-up key", .Mac, "a word")
+    } }
+}
+
+test "what is damaged or no text is refused" {
+    provide { std.Unsafe } { provide { Locks } {
+        let good = bytes_of(ON_LINUX)?
+        for n in 0..good.len() { if n != 0 && n < 3 { continue }; assert !opens_word("made-up key", .Linux, good[0..n]) }
+        for bad in ["7631316849eae2ea90575d8fe58e33f3f5e195", "763132e39ea542b4c2c55c676c5d568aee7121", "fffe"] { assert !opens_word("made-up key", .Linux, bytes_of(bad)?) }
+    } }
+}
+
+test "each browser of the family has a key of its own, a test version that of its maker, and Edge that of Chromium on Linux" {
+    for b in browsers() { assert key_place(b.id).is_some() == (b.family == .Chromium || b.family == .Arc) }
+    assert key_place("chromeBeta") is .Some(beta) && beta.service == "Chrome Safe Storage" && beta.account == "Chrome" && beta.application == "chrome"
+    assert key_place("edge") is .Some(edge) && edge.service == "Microsoft Edge Safe Storage" && edge.application == "chromium"
+    assert key_place("chromium") is .Some(own) && own.service == "Chromium Safe Storage" && own.application == "chromium"
+}
+
+test "a browser without a key is told from a no, and a question that is called off ends" {
+    provide { std.Unsafe } { provide { Locks } {
+        let (mine, theirs) = open_wait() ?? (-1, -1)
+        assert mine >= 0
+        assert (try ask_quietly("firefox", theirs)) is .Err(.Missing)
+        Locks.wait_close(mine)
+        // Nobody is asked any more, whatever the browser and whether or not this computer has a keyring.
+        assert (try ask_quietly("none of these", theirs)) is .Err(.Missing) && (try ask_quietly("dia", theirs)) is .Err(.CalledOff)
+        Locks.wait_close(theirs)
+    } }
+}
+
+priv fn ask_quietly(id: str, out: i32) needs { Locks } fails { KeyError } { let key = ask_key(id, out)?; key.wipe() }
+
+/// The two ends of a question to the person. Whoever closes the first calls it off.
+fn open_wait() -> Option<(i32, i32)> needs { Locks } {
+    let (mine, theirs): (i32, i32) = (-1, -1)
+    if Locks.wait_open(mut mine, mut theirs) == 1 { .Some((mine, theirs)) } else { .None }
+}

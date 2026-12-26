@@ -96,16 +96,16 @@ test "each profile waits for its own, and a page that another one opened does no
 }
 
 /// The engine lists what it loaded for uBlock Origin, and one more.
-priv fn Browser.lists_ublock(mut b: Browser, name: str) {
+priv fn Browser.lists_ublock(mut b: Browser, name: str) -> str {
     b.has_extensions(DEFAULT_PROFILE, [Extension { name: name.clone(), icon: [1], ..plain_extension(BUILT_IN_ID) }, plain_extension(RED)])
-    let _ = b.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: BUILT_IN_ID, has_button: name == "uBlock Origin", has_panel: false }] } })
+    brief(b.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: BUILT_IN_ID, has_button: name == "uBlock Origin", has_panel: false }] } }))
 }
 
 test "a person has one uBlock Origin, on or off, whatever the engine loaded for it" {
     let (b, _) = guarded()
     let _ = b.on(.Extended { profile: DEFAULT_PROFILE })
     b.open_all()
-    b.lists_ublock("uBlock Origin")
+    let _ = b.lists_ublock("uBlock Origin")
     let ublock = b.extension(DEFAULT_PROFILE, BUILT_IN_ID) ?? plain_extension(RED)
     assert ublock.on && ublock.has_button && !ublock.can_remove() && ublock.icon == [1]
     // Off at once, and still off when the engine lists the empty one as on.
@@ -114,14 +114,14 @@ test "a person has one uBlock Origin, on or off, whatever the engine loaded for 
         let off = b.extension(DEFAULT_PROFILE, BUILT_IN_ID) ?? plain_extension(RED)
         assert off.name == "uBlock Origin" && !off.on && !off.has_button
         assert b.extensions(DEFAULT_PROFILE).len() == 2 && !b.wants_more(DEFAULT_PROFILE, BUILT_IN_ID)
-        b.lists_ublock("uBlock Origin (off)")
+        let _ = b.lists_ublock("uBlock Origin (off)")
     }
     assert b.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && e.icon.is_empty()
     // On again, but not before the real one is there.
     b.change(UBLOCK_ON.plain(), "on", DEFAULT_PROFILE)
-    b.lists_ublock("uBlock Origin (off)")
+    let _ = b.lists_ublock("uBlock Origin (off)")
     assert b.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && !e.on
-    b.lists_ublock("uBlock Origin")
+    let _ = b.lists_ublock("uBlock Origin")
     assert b.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && e.on && e.has_button
 }
 
@@ -144,7 +144,7 @@ priv fn Browser.lists_unpinned(mut b: Browser) -> str {
 test "uBlock Origin that is off stays off in the list while another one is changed" {
     let (b, _) = guarded(OFF)
     b.open_all()
-    b.lists_ublock("uBlock Origin (off)")
+    let _ = b.lists_ublock("uBlock Origin (off)")
     let _ = b.changes(RED, .Turn { on: false })
     assert b.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && !e.on && b.extension(DEFAULT_PROFILE, RED) is .Some(r) && !r.on
 }
@@ -153,12 +153,8 @@ test "uBlock Origin gets its button each time it comes on, until the person take
     let (b, _) = guarded()
     let _ = b.on(.Extended { profile: DEFAULT_PROFILE })
     b.open_all()
-    // Not while nothing of extensions is to be seen.
-    b.lists_ublock("uBlock Origin")
-    assert b.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && e.pinned.is_none()
-    b.ext.shown = true
     let pins = "configure 0 {options:{pinned:true}}"
-    assert b.lists_unpinned().contains(pins)
+    assert b.lists_ublock("uBlock Origin").contains(pins)
     // An engine that does not do it is not asked for ever.
     assert !b.lists_unpinned().contains(pins)
     // Off and on again, the engine has forgotten it.
@@ -175,8 +171,7 @@ test "uBlock Origin gets its button each time it comes on, until the person take
     let (next, _) = guarded(b.settings.to_saved())
     let _ = next.on(.Extended { profile: DEFAULT_PROFILE })
     next.open_all()
-    next.ext.shown = true
-    next.lists_ublock("uBlock Origin")
+    let _ = next.lists_ublock("uBlock Origin")
     assert next.extension(DEFAULT_PROFILE, BUILT_IN_ID) is .Some(e) && e.has_button && e.pinned.is_none()
     assert next.changes(BUILT_IN_ID, .Pin { on: true }).contains("pinned:true") && !next.settings.to_saved().contains(TAKEN_OUT)
 }

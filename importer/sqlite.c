@@ -1,4 +1,4 @@
-#include "profile.h"
+#include "table.h"
 #include <limits.h>
 #include <sqlite3.h>
 #include <stdio.h>
@@ -20,7 +20,8 @@
     " AND b.type=0 AND b.deleted=0 AND b.date_closed IS NULL" \
     " AND b.parent NOT IN (SELECT private_tab_group_id FROM main.windows NOT INDEXED WHERE private_tab_group_id IS NOT NULL)"
 
-static const struct { const char *file, *table, *count, *sql; } queries[] = {
+// `blobs` has a bit for each column of bytes. All others are numbers or text.
+static const struct { const char *file, *table, *count, *sql; unsigned blobs; } queries[] = {
     {"History", "urls", "SELECT count(*)" CHROME,
         "SELECT url,title,visit_count,last_visit_time" CHROME WEB
         " AND typeof(last_visit_time)='integer' ORDER BY last_visit_time DESC LIMIT 10000"},
@@ -55,14 +56,27 @@ static const struct { const char *file, *table, *count, *sql; } queries[] = {
         " AND typeof(b.order_index)='integer' AND typeof(b.id)='integer'"
         " AND typeof(b.url)='text' AND octet_length(b.url)<=65536"
         " AND (b.title IS NULL OR (typeof(b.title)='text' AND octet_length(b.title)<=65536))"
-        " ORDER BY w.id,b.order_index,b.id LIMIT 50000"}
+        " ORDER BY w.id,b.order_index,b.id LIMIT 50000"},
+    // Firefox: what tells the right main password, and the keys, all locked with it.
+    {"key4.db", "metaData", "SELECT count(*) FROM main.metaData NOT INDEXED WHERE id='password'",
+        "SELECT item1,item2 FROM main.metaData NOT INDEXED WHERE id='password' AND typeof(item1)='blob' AND typeof(item2)='blob'"
+        " AND octet_length(item1)<=1024 AND octet_length(item2)<=4096 LIMIT 1", 1 << 0 | 1 << 1},
+    {"key4.db", "nssPrivate", "SELECT count(*) FROM main.nssPrivate NOT INDEXED",
+        "SELECT a11,a102,a3 FROM main.nssPrivate NOT INDEXED WHERE typeof(a11)='blob' AND octet_length(a11)<=4096"
+        " AND (a102 IS NULL OR (typeof(a102)='blob' AND octet_length(a102)<=1024))"
+        " AND (a3 IS NULL OR (typeof(a3)='blob' AND octet_length(a3)<=1024)) LIMIT 1000", 1 << 0 | 1 << 1 | 1 << 2}
 };
 
+enum { STATEMENTS = sizeof queries / sizeof *queries };
+
 typedef struct {
+    // For a file with passwords, which SQLite never sees (see table.h). Then the rest is empty.
+    Table *table;
     Snapshot copy;
     sqlite3 *db;
     sqlite3_stmt *stmt;
     int rows, bytes, steps, ready;
+    unsigned blobs;
     time_t start;
     uint64_t total;
 } Reader;
@@ -108,6 +122,7 @@ static int prepare_reader(Reader *r, const char *path, unsigned q) {
     r->steps = 350000;
     r->rows = 250000;
     r->bytes = 64 << 20;
+    r->blobs = queries[q].blobs;
     sqlite3_progress_handler(db, 1000, expired, r);
     sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 1 << 20);
     sqlite3_limit(db, SQLITE_LIMIT_SQL_LENGTH, 65536);
@@ -136,6 +151,11 @@ static int prepare_reader(Reader *r, const char *path, unsigned q) {
 }
 
 void bloodia_rows_close(Reader *r) {
+    if (r->table) {
+        table_close(r->table);
+        free(r);
+        return;
+    }
     sqlite3_finalize(r->stmt);
     sqlite3_close(r->db);
     discard(&r->copy);
@@ -143,9 +163,15 @@ void bloodia_rows_close(Reader *r) {
 }
 
 int bloodia_rows_open(const char *root, const char *profile, unsigned q, Reader **out) {
-    if (q >= sizeof queries / sizeof *queries) return DAMAGED;
+    if (q >= STATEMENTS + TABLE_PLANS) return DAMAGED;
     Reader *r = calloc(1, sizeof *r);
     if (!r) return NO_COPY;
+    if (q >= STATEMENTS) {
+        int status = table_open(profile, q - STATEMENTS, &r->table);
+        if (status) free(r);
+        else *out = r;
+        return status;
+    }
     int status = snapshot(&r->copy, root, profile, queries[q].file);
     if (!status) {
         char path[PATH_MAX];
@@ -159,9 +185,10 @@ int bloodia_rows_open(const char *root, const char *profile, unsigned q, Reader 
     return 0;
 }
 
-uint64_t bloodia_rows_total(Reader *r) { return r->total; }
+uint64_t bloodia_rows_total(Reader *r) { return r->table ? table_total(r->table) : r->total; }
 
 int bloodia_rows_next(Reader *r) {
+    if (r->table) return table_next(r->table);
     r->ready = 0;
     if (r->rows < 0 || expired(r)) return DAMAGED;
     int rc = sqlite3_step(r->stmt);
@@ -172,8 +199,8 @@ int bloodia_rows_next(Reader *r) {
     for (int i = 0; i < sqlite3_column_count(r->stmt); ++i) {
         int type = sqlite3_column_type(r->stmt, i);
         if (type == SQLITE_INTEGER || type == SQLITE_NULL) continue;
-        if (type != SQLITE_TEXT) return 2;
-        if (!sqlite3_column_text(r->stmt, i)) return DAMAGED;
+        if (type != (r->blobs >> i & 1 ? SQLITE_BLOB : SQLITE_TEXT)) return 2;
+        if (type == SQLITE_TEXT ? !sqlite3_column_text(r->stmt, i) : sqlite3_column_bytes(r->stmt, i) && !sqlite3_column_blob(r->stmt, i)) return DAMAGED;
         int n = sqlite3_column_bytes(r->stmt, i);
         if (n > 65536 || (left -= n) < 0) return 2;
     }
@@ -189,12 +216,14 @@ static int field(Reader *r, unsigned i, int type) {
 }
 
 int bloodia_rows_int(Reader *r, unsigned i, int64_t *value) {
+    if (r->table) return table_int(r->table, i, value);
     int present = field(r, i, SQLITE_INTEGER);
     if (present > 0) *value = sqlite3_column_int64(r->stmt, i);
     return present;
 }
 
 int bloodia_rows_text(Reader *r, unsigned i, uint8_t *buf, size_t size) {
+    if (r->table) return table_bytes(r->table, i, 1, buf, size);
     int present = field(r, i, SQLITE_TEXT);
     if (present <= 0) return present;
     const unsigned char *text = sqlite3_column_text(r->stmt, i);
@@ -204,5 +233,17 @@ int bloodia_rows_text(Reader *r, unsigned i, uint8_t *buf, size_t size) {
         if (size != (size_t)n) return DAMAGED;
         memcpy(buf, text, size);
     }
+    return n;
+}
+
+// Bytes as they are.
+int bloodia_rows_blob(Reader *r, unsigned i, uint8_t *buf, size_t size) {
+    if (r->table) return table_bytes(r->table, i, 0, buf, size);
+    int present = field(r, i, SQLITE_BLOB);
+    if (present <= 0) return present;
+    const void *bytes = sqlite3_column_blob(r->stmt, i);
+    int n = sqlite3_column_bytes(r->stmt, i);
+    if ((n && !bytes) || (size && size != (size_t)n)) return DAMAGED;
+    if (size) memcpy(buf, bytes, size);
     return n;
 }

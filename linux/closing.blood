@@ -1,11 +1,21 @@
-/// Keep the next key off the departing page until the window has settled on its next page or field.
+/// Which keys wait, and for what.
+///
+/// **From the moment `app` has decided that a page, popup or panel goes, or that the keyboard goes elsewhere, the old one gets no
+/// further key.** What belongs to a page goes with it: its side panel, its search field. The steps to that may wait a while: the engine takes few of them in the middle of its own work, and a page is
+/// asked before it closes. Keys wait meanwhile, in order. They go only to what `app` named when they were pressed, or behind a
+/// page that closes to what it names next, and are dropped when it names something else before they got there. When the page stays
+/// after all, the next key goes where it would have gone before.
 namespace linux
 
 struct KeyWait {
     closing: Option<app.PageId> = .None
+    /// What had the keyboard when the page was asked to close.
+    had: app.KeyOwner = .Window
     until: u64
     /// X11 holds the original press. On Wayland a claimed key never comes back.
     letters: Vec<Stroke> = []
+    /// What they are for. `None` while that is open, because a page has to close first.
+    to: Option<app.KeyOwner> = .None
 }
 
 fn begin_switch(handle: u64, window: app.WindowId) needs { Live } {
@@ -15,12 +25,8 @@ fn begin_switch(handle: u64, window: app.WindowId) needs { Live } {
 /// A request to close a background tab never interrupts typing.
 fn begin_close(handle: u64, page: app.PageId) needs { Live } {
     let window = std.hot.with_box<App, Option<app.WindowId>>(handle) { a =>
-        for w in a.windows {
-            if !w.shown.contains(page) { continue }
-            if a.browser.keyboard_page(w.id) != .Some(page) { return .None }
-            if a.display != 0 && w.wayland.keyboard != .Page { return .None }
-            return .Some(w.id)
-        }
+        // It may not have come up yet, with the step to it still waiting.
+        for w in a.windows { if a.browser.key_owner_goes(w.id, page) { return .Some(w.id) } }
         .None
     }
     if window is .Some(id) { begin_wait(handle, id, .Some(page)) }
@@ -35,6 +41,7 @@ priv fn begin_wait(handle: u64, window: app.WindowId, closing: Option<app.PageId
         let began = a.windows[w].waiting.is_none()
         let c = std.mem.take(mut a.windows[w].waiting) ?? KeyWait { until }
         c.closing = closing
+        c.had = a.browser.key_owner(window)
         a.windows[w].waiting = .Some(move c)
         (a.windows[w].window.host_handle(), a.windows[w].x11.controls, began)
     }
@@ -43,7 +50,8 @@ priv fn begin_wait(handle: u64, window: app.WindowId, closing: Option<app.PageId
         let _ = ui.NativeWindowHost.take_keyboard(host)
         // The click and the first letter can both be here already. The child holding
         // that letter goes with the page. Put it in our own queue before asking to close.
-        if mouse { let _ = ui.NativeWindowHost.resume_keyboard(host, 1) }
+        // One that types nothing would press the button that was clicked.
+        if mouse { let _ = ui.NativeWindowHost.resume_keyboard(host, if can_press(held_chord(host).key) { 0 } else { 1 }) }
     }
     if began { let _ = table_of(handle).post_task(PAGE_WAIT_MS * 1000 + 500, Callbacks.turn(), handle) }
 }
@@ -62,11 +70,12 @@ fn close_prompt(handle: u64, page: app.PageId) needs { Live } {
 /// Called after the engine's news and before the next key.
 fn finish_wait(handle: u64, window: app.WindowId, prompt: bool) needs { Live } {
     let now = steady_ms()
+    if !prompt && wait_on(handle, window, now) { return }
     let waiting = std.hot.with_box_mut<App, Option<KeyWait>>(handle) { mut a =>
         let .Some(i) = a.window_index(window) else { return .None }
         let .Some(c) = a.windows[i].waiting else { return .None }
         if !prompt && now < c.until {
-            if a.still_shows(i, c.closing) { return .None }
+            if a.still_shows(i, c.closing) || a.hands_over(window) { return .None }
             if a.browser.keyboard_pending(window, a.windows[i].shown) { return .None }
             if a.front(window) is .Some(page) && a.page_index(page) is .Some(p) && now < (a.pages[p].ready_at ?? c.until) { return .None }
         }
@@ -78,26 +87,116 @@ fn finish_wait(handle: u64, window: app.WindowId, prompt: bool) needs { Live } {
     let stays = std.hot.with_box<App, bool>(handle) { a => if a.window_index(window) is .Some(i) { a.still_shows(i, c.closing) } else { false } }
     if is_x11(handle) {
         if key_waits(handle, window) { with_window(handle, window, { mut w => w.x11.until = .Some(c.until) }) }
-        if c.closing is .Some(page) && stays { focus_page_x11(handle, window, page) }
+        if stays { give_back_x11(handle, window) }
         if c.letters.is_empty() { return }
     }
     // Dialogs receive their own keys natively. Never type through one into its document.
-    if stays { return }
-    let to = std.hot.with_box<App, Option<app.PageId>>(handle) { a =>
-        let .Some(i) = a.window_index(window) else { return .None }
-        let page = if a.display == 0 { !a.windows[i].x11.controls } else { a.windows[i].wayland.keyboard == .Page }
-        if page { a.front(window) } else { .None }
+    let to: Option<app.KeyOwner> = if stays { .None } else {
+        std.hot.with_box<App, Option<app.KeyOwner>>(handle) { a =>
+            let .Some(i) = a.window_index(window) else { return .None }
+            let owner = a.browser.key_owner(window)
+            if (c.to ?? owner) == owner && a.takes_typing(i, owner) { .Some(owner) } else { .None }
+        }
     }
+    let behind = false
     for stroke in c.letters {
-        if to is .Some(page) { stroke_to_page(handle, page, stroke) } else { stroke_to_window(w.host, stroke) }
+        if stroke is .Shortcut { .. } { behind = true }
+        // A shortcut acts in its turn, and the keys behind it go where it leads.
+        if behind { press_again(handle, window, stroke) } else if to is .Some(owner) { deliver(handle, window, owner, stroke) }
     }
+}
+
+/// The page stays, so what had the keyboard has it again.
+priv fn give_back_x11(handle: u64, window: app.WindowId) needs { Live } {
+    match std.hot.with_box<App, app.KeyOwner>(handle, { a => a.browser.key_owner(window) }) {
+        .Window => focus_window_x11(handle, window)
+        .Page { page } => focus_page_x11(handle, window, page)
+        .View { view } => focus_view(handle, view)
+    }
+}
+
+/// Whether what a key belongs to now is about to go with a page. A field that came up after the page was asked is typed in.
+fn App.owner_goes(a: App, w: u64) -> bool {
+    let .Some(c) = a.windows[w].waiting else { return false }
+    let .Some(page) = c.closing else { return false }
+    a.browser.key_owner_goes(a.windows[w].id, page) && (c.had == .Window || a.browser.key_owner(a.windows[w].id) != .Window)
+}
+
+/// A held press that comes after a held shortcut, as if it was pressed now.
+priv fn press_again(handle: u64, window: app.WindowId, stroke: Stroke) needs { Live } {
+    drain_inputs(handle, window)
+    let (owner, _) = settle_keys(handle, window)
+    let held = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return true }
+        let .Some(c) = a.windows[w].waiting else { return false }
+        let goes = a.owner_goes(w)
+        if (owner == .Window && !goes) || (stroke is .Shortcut { .. } && c.letters.is_empty()) { return false }
+        a.windows[w].hold(stroke.clone(), owner, goes)
+        true
+    }
+    if held { return }
+    if stroke is .Shortcut { chord } { handle_events(handle, [app.Event.KeyPressed { window, chord: chord.clone() }]) } else { deliver(handle, window, owner, stroke) }
+}
+
+/// The pages that are about to be asked to close.
+fn App.pages_closing(a: App) -> Vec<app.PageId> {
+    let pages: Vec<app.PageId> = []
+    for op in a.ops { if op is .AskToClose { page } { pages.push(page) } }
+    pages
+}
+
+/// Whether the keyboard has yet to follow what `app` decided.
+fn App.hands_over(a: App, window: app.WindowId) -> bool {
+    a.ops.any { op => match op { .FocusPage { window: w, .. } | .FocusWindow { window: w } => w == window, .Extension { op: .FocusView { .. } } => true, _ => false } }
+}
+
+/// Whether it is there to be typed in.
+fn App.takes_typing(a: App, w: u64, owner: app.KeyOwner) -> bool {
+    match owner {
+        .Window => true
+        .Page { page } => a.windows[w].shown.contains(page)
+        .View { view } => a.view_index(view).is_some()
+    }
+}
+
+/// Called when `app` has decided anything: drops the held keys that are for something else than it names now, up to the first
+/// shortcut.
+fn App.keep_held(mut a: App) {
+    for i in 0..a.windows.len() {
+        let .Some(c) = a.windows[i].waiting else { continue }
+        if c.letters.is_empty() { continue }
+        let owner = a.browser.key_owner(a.windows[i].id)
+        let closes = a.owner_goes(i)
+        let to = c.to
+        if to.is_none() && !closes && !a.still_shows(i, c.closing) { to = .Some(owner) }
+        // While the page is still there only a press elsewhere changes the owner. The keys were for what comes after the page.
+        let stale = if to is .Some(o) { o != owner } else { !closes }
+        let rest = if stale { c.letters.find_index({ l => l is .Shortcut { .. } }) ?? c.letters.len() } else { 0 }
+        let letters = [c.letters[at].clone() for at in rest..c.letters.len()]
+        a.windows[i].waiting = .Some(KeyWait { closing: c.closing, had: c.had, until: c.until, letters, to: if stale { .None } else { to } })
+    }
+}
+
+/// Has held keys wait longer for a page that is still being opened. Not on X11, where every key of the desktop waits with them.
+priv fn wait_on(handle: u64, window: app.WindowId, now: u64) -> bool needs { Live } {
+    let on = std.hot.with_box_mut<App, bool>(handle) { mut a =>
+        let .Some(i) = a.window_index(window) else { return false }
+        let .Some(c) = a.windows[i].waiting else { return false }
+        if a.display == 0 || now < c.until || c.letters.is_empty() || a.still_shows(i, c.closing) || a.takes_typing(i, a.browser.key_owner(window)) { return false }
+        a.windows[i].waiting = .Some(KeyWait { closing: c.closing, had: c.had, until: now + PAGE_WAIT_MS, letters: c.letters.clone(), to: c.to })
+        true
+    }
+    if on { let _ = table_of(handle).post_task(PAGE_WAIT_MS * 1000 + 500, Callbacks.turn(), handle) }
+    on
 }
 
 /// Whether the page that is to close is still on the screen.
 priv fn App.still_shows(a: App, w: u64, closing: Option<app.PageId>) -> bool { if closing is .Some(page) { a.windows[w].shown.contains(page) } else { false } }
 
-fn Win.hold(mut w: Win, move stroke: Stroke) {
+/// `goes` is what `App.owner_goes` says of the owner.
+fn Win.hold(mut w: Win, move stroke: Stroke, owner: app.KeyOwner, goes: bool) {
     let .Some(c) = std.mem.take(mut w.waiting) else { return }
+    if c.letters.is_empty() { c.to = if goes { .None } else { .Some(owner) } }
     c.letters.push(move stroke)
     w.waiting = .Some(move c)
 }

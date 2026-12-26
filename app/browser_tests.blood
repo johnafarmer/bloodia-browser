@@ -57,7 +57,12 @@ fn EngineOp.brief(op: EngineOp) -> str {
             .Find => "find browsers"
             .Extensions { from } => "list extensions of ${from.path}"
             .Read { from, kind } => "read ${from.path} ${"$kind".replace("ImportKind.", "")}"
+            .CheckKeyring => "check the keyring"
+            .CountLogins { from } => "count passwords of ${from.path}"
+            .Unlock { from } => "unlock passwords of ${from.path}"
         }
+        .HandLogin { n, only_look, .. } => "${if only_look { "look for" } else { "hand over" }} login $n"
+        .EndPasswords => "wipe passwords"
         .UsePicture { file, whole } => if file is .Some(path) { "copy $path" } else if whole { "read the picture" } else { "read the small picture" }
         .DropPicture => "drop the picture"
         .KeepSettings { body } => "keep ${values_in(body)}"

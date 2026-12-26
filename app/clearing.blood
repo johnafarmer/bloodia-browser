@@ -8,8 +8,9 @@
 /// and nothing was touched. A note that could not be taken away has the next start clear cookies, the cache, the downloads or
 /// the engine's history once more, which does no harm.
 ///
-/// Bookmarks are never in the note, nor taken from one: those made since could not be had back. Their file is replaced whole or
-/// not at all, so after a crash there are all of them or none, and its own save says how it went.
+/// Bookmarks and passwords are never in the note, nor taken from one: those made since could not be had back. The file with the
+/// bookmarks is replaced whole or not at all, so after a crash there are all of them or none, and its own save says how it went.
+/// Passwords go one by one. A crash leaves the rest, and nothing said that they were gone.
 namespace app
 
 @derive(Copy, Eq, Show)
@@ -24,7 +25,6 @@ fn ClearRange.since(r: ClearRange, now: u64) -> u64 {
     std.num.max(now - std.num.min(now, length), 1)
 }
 
-/// Saved passwords are not among them: the engine has no call to clear them.
 @derive(Copy, Eq, Show)
 pub enum ClearKind {
     /// Where the person was. Open tabs stay.
@@ -36,13 +36,19 @@ pub enum ClearKind {
     Downloads
     /// All of them, whatever the range. Only for a person who picked it.
     Bookmarks
+    /// All saved passwords, whatever the range. Only for a person who picked it. Passkeys and the sites that Bloodia never
+    /// offers for stay.
+    Passwords
 }
 
-pub const CLEAR_KINDS: [ClearKind; 5] = [.History, .SiteData, .Cache, .Downloads, .Bookmarks]
+pub const CLEAR_KINDS: [ClearKind; 6] = [.History, .SiteData, .Cache, .Downloads, .Bookmarks, .Passwords]
+
+/// Whether the next start takes it up when this run is cut short.
+fn ClearKind.is_noted(k: ClearKind) -> bool { k != .Bookmarks && k != .Passwords }
 
 /// The engine's word for it, and the one in the note on disk.
 fn ClearKind.word(k: ClearKind) -> str {
-    match k { .History => "history", .SiteData => "siteData", .Cache => "cache", .Downloads => "downloads", .Bookmarks => "bookmarks" }
+    match k { .History => "history", .SiteData => "siteData", .Cache => "cache", .Downloads => "downloads", .Bookmarks => "bookmarks", .Passwords => "passwords" }
 }
 
 @derive(Copy, Eq, Show)
@@ -71,6 +77,9 @@ pub struct Clearing {
     /// Bloodia's own part of the history is gone from its files. What it writes from then on is newer, and a next start leaves it
     /// alone.
     own_done: bool = false
+    /// The saved passwords that still have to go, by site and name, and how many the engine named last.
+    logins: Vec<(str, str)> = []
+    named: Option<u64> = .None
 }
 
 pub fn Clearing.is_going(c: Clearing) -> bool { c.parts.any { p => p.state == .Going } }
@@ -83,7 +92,7 @@ priv const ENGINE_HISTORY: str = "engineHistory"
 
 /// What a next start would have to do, as it is noted on disk. Empty when nothing is.
 priv fn Clearing.to_saved(c: Clearing) -> str {
-    let kinds = [if p.kind == .History && c.own_done { ENGINE_HISTORY.clone() } else { p.kind.word() } for p in c.parts if p.waits > 0 && p.kind != .Bookmarks]
+    let kinds = [if p.kind == .History && c.own_done { ENGINE_HISTORY.clone() } else { p.kind.word() } for p in c.parts if p.waits > 0 && p.kind.is_noted()]
     if kinds.is_empty() { return "" }
     std.json.encode<SavedClearing>(SavedClearing { profile: c.profile.to_hex(), since: c.since, until: c.until, kinds })
 }
@@ -128,7 +137,7 @@ fn Browser.finish_clearing(mut b: Browser) {
 priv fn clearing_from(body: str) -> Option<Clearing> {
     let saved = std.json.decode<SavedClearing>(body) catch { std.json.Bad { .. } => return .None }
     let own_done = saved.kinds.contains(ENGINE_HISTORY)
-    let parts = [part_of(k, own_done) for k in CLEAR_KINDS if k != .Bookmarks && (saved.kinds.contains(k.word()) || (k == .History && own_done))]
+    let parts = [part_of(k, own_done) for k in CLEAR_KINDS if k.is_noted() && (saved.kinds.contains(k.word()) || (k == .History && own_done))]
     if parts.is_empty() { return .None }
     .Some(Clearing { profile: ProfileId.from_hex(saved.profile)?, since: saved.since, until: saved.until, parts, own_done })
 }
@@ -177,7 +186,7 @@ priv fn Browser.carry_out_clearing(mut b: Browser) {
             b.model.profiles[p].bookmarks.clear()
             b.show_history_again(profile)
             b.out.push(.SaveWithoutTrace { profile, what: .Bookmarks })
-        } else { b.out.push(.CallClear { profile, call: .Kind { kind: part.kind, since } }) }
+        } else if part.kind == .Passwords { b.out.push(.CallClear { profile, call: .ListPasswords }) } else { b.out.push(.CallClear { profile, call: .Kind { kind: part.kind, since } }) }
     }
 }
 
@@ -198,7 +207,7 @@ fn Browser.clearing_heard(mut b: Browser, profile: ProfileId, kind: ClearKind, o
     if heard is .Some(i) {
         c.parts[i].waits -= 1
         c.parts[i].failed = c.parts[i].failed || !ok
-        if kind == .Bookmarks { c.parts[i].state = if ok { .Cleared } else { .Failed } } else {
+        if !kind.is_noted() { c.parts[i].state = if ok { .Cleared } else { .Failed } } else {
             let n = b.note_clearing(c.to_saved())
             if c.parts[i].waits == 0 { c.parts[i].note = n }
         }

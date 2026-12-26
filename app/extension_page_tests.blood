@@ -15,7 +15,6 @@ fn a_moth() -> Extension {
 /// The page of `e`, with another one beside it.
 fn paged_desk(e: Extension, two: bool = false, waiting: u64 = 0) -> Desk {
     let d = linux_desk(1)
-    d.browser.ext.shown = true
     if two { let _ = d.browser.model.make_profile("Work", SEVENTH.n) }
     let _ = d.event(.WindowFocused { window: d.at })
     let _ = d.press(.Char { ch: ',' }, COMMAND)
@@ -193,6 +192,10 @@ test "removing takes a press on the page and then a yes, with the keyboard on th
     assert d.press(.Enter, NONE) == "" && d.says("Remove from this profile: What it saved goes too")
     assert d.page() is .Some(v) && v.control(d.browser.on_page(0, PAGE_REMOVE)) == .Some(d.scene.focused())
     let _ = d.press(.Enter, NONE)
+    // The second half of a double click comes too soon to be a yes.
+    assert d.browser.act_on(.PickSetting { id: d.browser.on_page(0, PAGE_REMOVE), value: "yes" }) == ""
+    assert d.says("Remove Word Moth from Personal?: What it saved goes too. Other profiles keep theirs.")
+    d.browser.set_clock(d.browser.clock + READ_MS)
     assert d.press(.Tab, NONE) == "" && d.press(.Enter, NONE) == "uninstall 0 {}"
     assert d.head() == "" && d.page() is .Some(_)
     d.holds_now([])
@@ -206,12 +209,27 @@ test "an extension that goes takes its page along, and one that the engine has n
     assert d.head() == "" && d.browser.view(d.at).notice == "Word Moth is not there any more"
     assert d.browser.act_on(.PickSetting { id: d.browser.on_page(0, PAGE_REMOVE), value: "yes" }) == ""
     let e = linux_desk(1)
-    e.browser.ext.shown = true
     e.browser.ext.shelves.clear()
     let _ = e.browser.act_on(.OpenExtension { id: MOTH_ID })
     assert e.browser.screens[0].chrome.extension_page.is_some()
     e.holds_now([a_moth()])
     assert e.head() == "Word Moth"
+}
+
+/// What stands over the sentences about what the extension may do, and below them.
+priv fn Desk.allows(d: Desk) -> (str, str) {
+    if d.page() is .Some(v) { for g in v.groups { if g.body is .May { below, .. } { return (g.title.clone(), below.clone()) } } }
+    ("", "")
+}
+
+test "the page never passes for all that a new version wants" {
+    let d = paged_desk(a_moth())
+    assert d.allows() == ("What it may do", "")
+    // One that is off for another reason can have such a version too, and nobody can tell.
+    d.holds_now([Extension { on: false, ..a_moth() }])
+    assert d.allows() == ("What it was allowed", "")
+    d.holds_now([Extension { on: false, version: "3.0", may: [], sites: .All, chosen: [], ..a_moth() }], 1)
+    assert d.allows() == ("What it was allowed", "The new version wants more than this. Decide shows all of it.") && d.says("Nothing special")
 }
 
 test "a change from elsewhere shows on the page at once" {
@@ -272,7 +290,6 @@ test "the page is still there after a look at another tab, without its question,
 test "a page that opens with a new settings tab has the keyboard on its way back, in every way there" {
     for removing in [false, true] {
         let d = linux_desk(1)
-        d.browser.ext.shown = true
         let _ = d.event(.WindowFocused { window: d.at })
         d.holds_now([a_moth()])
         d.browser.open_extension_settings(0, .Some(ExtensionPage { id: MOTH_ID, removing }))

@@ -1,0 +1,137 @@
+namespace importer
+
+/// "moth" and "a word \"\\", and "moth" and "a word" with 3DES, all with the key from 100 on. Made with OpenSSL.
+const NAME_AES: str = "MEMEEPgAAAAAAAAAAAAAAAAAAAEwHQYJYIZIAWUDBAEqBBAAAQIDBAUGBwgJCgsMDQ4PBBDl8Qw+bH2lPEipam69pyGK"
+const WORD_AES: str = "MEMEEPgAAAAAAAAAAAAAAAAAAAEwHQYJYIZIAWUDBAEqBBAAAQIDBAUGBwgJCgsMDQ4PBBAzHNJysAKmnyuWdR48JjtK"
+const NAME_TRIPLE: str = "MDIEEPgAAAAAAAAAAAAAAAAAAAEwFAYIKoZIhvcNAwcECAABAgMEBQYHBAhCQ4sNZLkFPQ=="
+const WORD_TRIPLE: str = "MDIEEPgAAAAAAAAAAAAAAAAAAAEwFAYIKoZIhvcNAwcECAABAgMEBQYHBAhIxhSgvQTMxg=="
+
+fn entry(guid: str, host: str, realm: str, name: str, word: str) -> str {
+    "{\"guid\":\"$guid\",\"hostname\":\"$host\",\"httpRealm\":$realm,\"encryptedUsername\":\"$name\",\"encryptedPassword\":\"$word\"}"
+}
+
+fn made_key() -> std.bytes.Bytes { let b = std.bytes.Bytes.new(); for i in 100..132 { b.push_byte(i.to_u8()) }; b }
+
+fn url64(bytes: [u8]) -> str {
+    let b = std.bytes.Bytes.zeroed(std.enc.base64_encoded_len(bytes.len, .UrlNoPad))
+    let _ = std.enc.base64_encode_into(bytes, .UrlNoPad, mut b.slice_mut(0, b.len()))
+    b.to_str() ?? ""
+}
+
+/// A login as `logins.db` has it. `fields` is the JSON inside.
+fn whole(fields: str) -> str {
+    let head = url64("{\"alg\":\"dir\",\"enc\":\"A256GCM\"}")
+    let out = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_seal(made_key(), "twelve bytes", head, fields, mut out) ?? ()
+    let n = out.len() - 16
+    "$head..${url64("twelve bytes")}.${url64(out.view_of()[0..n])}.${url64(out.view_of()[n..n + 16])}"
+}
+
+const LOGINS_DB: str = "CREATE TABLE loginsL(guid,origin,httpRealm,secFields,is_deleted);CREATE TABLE loginsM(guid,origin,httpRealm,secFields,is_overridden);"
+
+fn stored(table: str, guid: str, origin: str, realm: str, fields: str, flag: u64) -> str { "INSERT INTO $table VALUES('$guid','$origin',$realm,'$fields',$flag);" }
+
+fn firefox_at(path: str) -> app.ImportSource { app.ImportSource { id: "firefox", name: "Firefox", family: .Firefox, path: path.clone() } }
+
+/// The logins found, how many can't be read, and how many are for no website. The count without passwords has to agree.
+fn found_in(profile: str) -> (Vec<str>, u64, u64) needs { SQLite, Source } fails { ReadError } {
+    let r = firefox_logins(profile, false)?
+    let out = (["${l.origin} ${"${l.lock}".replace("Lock.", "")}" for l in r.logins.view_linear()], r.unreadable, r.elsewhere)
+    let n = r.total()
+    r.wipe()
+    assert count_firefox_logins(profile)? == n
+    out
+}
+
+test "logins.db counts for what it knows, also of those that are gone, and logins.json adds the rest" {
+    provide { std.Unsafe } { provide { Source, SQLite, Maker, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$h/root")?
+        let sql = LOGINS_DB.clone()
+        sql.push(stored("loginsL", "1", "https://a.test", "NULL", "x", 0))
+        sql.push(stored("loginsL", "2", "https://gone.test", "NULL", "x", 1))
+        sql.push(stored("loginsL", "3", "chrome://FirefoxAccounts", "NULL", "x", 0))
+        sql.push(stored("loginsL", "4", "https://b.test", "'Staff only'", "x", 0))
+        sql.push("INSERT INTO loginsL VALUES('5','https://c.test',NULL,NULL,0);")
+        // From sync: one that is newer here, one that was changed here, and one that is only there.
+        sql.push(stored("loginsM", "1", "https://a.test", "NULL", "x", 0))
+        sql.push(stored("loginsM", "6", "https://changed.test", "NULL", "x", 1))
+        sql.push(stored("loginsM", "7", "https://synced.test", "NULL", "x", 0))
+        make("$h/both/logins.db", sql)?
+        let json = "{\"logins\":[${entry("1", "https://a.test", "null", NAME_AES, WORD_AES)},${entry("2", "https://gone.test", "null", NAME_AES, WORD_AES)},${entry("8", "https://json.test", "null", NAME_AES, WORD_AES)},${entry("9", "https://json.test", "\"Staff\"", NAME_AES, WORD_AES)},${entry("10", "https://bad.test", "null", NAME_AES, "%%")}]}"
+        put("$h/both/logins.json", json)?
+        put("$h/json/logins.json", json)?
+        assert found_in("$h/both")? == (["https://a.test Whole", "https://synced.test Whole", "https://json.test Fields"], 2, 3)
+        assert found_in("$h/json")? == (["https://a.test Fields", "https://gone.test Fields", "https://json.test Fields"], 1, 1)
+        assert std.sys.Fs.list("$h/root")?.is_empty() && std.sys.Fs.list("$h/both")?.len() == 2
+        // One that is damaged hides nothing the other has, and is told of when there is nothing else.
+        put("$h/half/logins.db", "no database")?
+        put("$h/half/logins.json", json)?
+        put("$h/bad/logins.db", "no database")?
+        put("$h/bad/logins.json", "{\"logins\":[]}")?
+        put("$h/bad2/logins.json", "[")?
+        put("$h/none/logins.json", "{\"logins\":[]}")?
+        std.sys.Fs.make_dir_all("$h/empty")?
+        assert found_in("$h/half")?.0.len() == 3 && found_in("$h/none")? == ([], 0, 0)
+        assert (try found_in("$h/bad")) is .Err(.Damaged) && (try found_in("$h/bad2")) is .Err(.Damaged) && (try found_in("$h/empty")) is .Err(.Missing)
+    } }
+}
+
+test "each kind of login goes to the engine as it is, and what does not open goes nowhere" {
+    provide { std.Unsafe } { provide { Locks, Source, SQLite, Maker, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$h/root")?
+        let check = "INSERT INTO metaData VALUES('password',X'${blob_of(SALT)}',X'${hex_of(CHECK)}');"
+        let keys = "INSERT INTO nssPrivate VALUES(3,NULL,X'${hex_of(KEY)}',X'$KEY_NAME');INSERT INTO nssPrivate VALUES(4,X'${blob_of("as-logins-key")}',X'${hex_of(KEY)}',NULL);"
+        let good = whole("{\"u\":\"m\\\"\\u00f6\",\"p\":\"a\\\\ word\"}")
+        let sql = LOGINS_DB.clone()
+        for (n, fields) in [(1u64, good.clone()), (2, whole("{\"u\":\"m\"}")), (3, whole("[]")), (4, good.replace("..", ".x.")), (5, "${good[0..good.len() - 2]}AA"), (6, "....")] { sql.push(stored("loginsL", "$n", "https://db$n.test", "NULL", fields, 0)) }
+        let json = "{\"logins\":[${entry("a", "https://aes.test", "null", NAME_AES, WORD_AES)},${entry("b", "https://triple.test", "null", NAME_TRIPLE, WORD_TRIPLE)},${entry("c", "https://cut.test", "null", NAME_AES, "MDIE")}]}"
+        make("$h/p/logins.db", sql)?
+        make("$h/p/key4.db", "$KEY4$check$keys")?
+        put("$h/p/logins.json", json)?
+        let p = unlock_passwords(.Some("$h/root"), firefox_at("$h/p"), .Linux, -1, "")?
+        let count = p.count()
+        let first = calls(p, 0, false, "{\"origin\":\"https://db1.test\",\"username\":\"m\\\"\\u00f6\",\"password\":\"a\\\\ word\"}")
+        let looks = calls(p, 0, true, "{\"origin\":\"https://db1.test\",\"username\":\"m\\\"\\u00f6\",\"password\":\"a\\\\ word\",\"expected\":\"a\\\\ word\"}")
+        let aes = calls(p, 6, false, "{\"origin\":\"https://aes.test\",\"username\":\"moth\",\"passwordHex\":\"6120776f726420225c\"}")
+        let triple = calls(p, 7, false, "{\"origin\":\"https://triple.test\",\"username\":\"moth\",\"passwordHex\":\"6120776f7264\"}")
+        let opened: Vec<u64> = []
+        for n in 0..count { if opens_at_all(p, n) { opened.push(n) } }
+        p.wipe()
+        assert count == 9 && first && looks && aes && triple && opened == [0, 6, 7]
+    } }
+}
+
+fn opens_at_all(p: Passwords, n: u64) -> bool needs { Locks } {
+    let call = p.call(n, false) catch { LockError.Wrong | LockError.NoCipher => return false }
+    call.wipe()
+    true
+}
+
+test "a main password and a missing key have answers of their own, and no login needs no key" {
+    provide { std.Unsafe } { provide { Locks, Source, SQLite, Maker, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$h/root")?
+        let json = "{\"logins\":[${entry("a", "https://aes.test", "null", NAME_AES, WORD_AES)}]}"
+        for name in ["main", "keyless", "bare"] { put("$h/$name/logins.json", json)? }
+        put("$h/none/logins.json", "{\"logins\":[]}")?
+        make("$h/main/key4.db", "${KEY4}INSERT INTO metaData VALUES('password',X'${blob_of(LONG_SALT)}',X'${hex_of(CHECK_MAIN)}');")?
+        make("$h/keyless/key4.db", "${KEY4}INSERT INTO metaData VALUES('password',X'${blob_of(SALT)}',X'${hex_of(CHECK)}');")?
+        let answers = [(try firefox_quietly("$h/root", "$h/$name", "")).err() for name in ["main", "keyless", "bare", "none", "gone"]]
+        assert answers == [Option.Some(app.PasswordTrouble.MainPassword), .Some(.NoKey), .Some(.NoKey), .None, .Some(.File { why: .Missing })]
+        // The right main password gets past that. This profile has no key behind it.
+        assert (try firefox_quietly("$h/root", "$h/main", "main one")) is .Err(.NoKey)
+    } }
+}
+
+fn firefox_quietly(scratch: str, profile: str, main_password: str) needs { Locks, SQLite, Source } fails { app.PasswordTrouble } {
+    let p = unlock_passwords(.Some(scratch.clone()), firefox_at(profile), .Linux, -1, main_password)?
+    p.wipe()
+}

@@ -83,12 +83,11 @@ test "a site the engine will not give is told, and one it gives is not" {
     } }
 }
 
-test "every question of the engine's gets one no, whatever it says" {
+test "a question of the engine's that nobody can be shown gets one no, whatever it says" {
     provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
         let handle = extended_desk()?
-        let key = key_at(handle, 0)
         let prompt = "{\"requestId\":\"install1\",\"id\":\"$IT\",\"name\":\"It\",\"version\":\"1\",\"type\":\"install\",\"icon\":\"\",\"permissions\":[]}"
-        for event in ["\"key\":\"$key\",\"profile\":\"\",\"prompt\":$prompt", "\"prompt\":$prompt", "\"profile\":\"\",\"prompt\":{\"requestId\":\"install1\",\"permissions\":7}", "\"profile\":7,\"prompt\":$prompt", "\"key\":7,\"profile\":\"\",\"prompt\":$prompt"] {
+        for event in ["\"prompt\":$prompt", "\"profile\":\"\",\"prompt\":{\"requestId\":\"install1\",\"permissions\":7}", "\"profile\":7,\"prompt\":$prompt", "\"key\":7,\"profile\":\"\",\"prompt\":$prompt"] {
             provide { std.mem.Arena } { engine.fake.Fake.emit(c"bridge", std.ffi.CStr.from_str("{\"event\":\"extensionInstallPrompt\",$event}")?) }
             let _ = engine.fake.Fake.turn()
             assert about_extensions() == ["engine.op {\"op\":\"resolveExtensionInstall\",\"requestId\":\"install1\",\"accepted\":false} 0"]
@@ -97,10 +96,9 @@ test "every question of the engine's gets one no, whatever it says" {
     } }
 }
 
-test "a person's yes reaches the engine once people are asked, and a question it gives up is not answered" {
+test "a person's yes reaches the engine, and a question it gives up is not answered" {
     provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Test, std.sys.SystemFs, Desktop } {
         let handle = extended_desk()?
-        std.hot.with_box_mut<App, ()>(handle) { mut a => a.browser.ext.shown = true }
         let key = key_at(handle, 0)
         for (n, dismissed) in [(1u64, false), (2, true)] {
             let event = "{\"event\":\"extensionInstallPrompt\",\"key\":\"$key\",\"profile\":\"\",\"prompt\":{\"requestId\":\"install$n\",\"id\":\"$IT\",\"name\":\"It\",\"type\":\"install\",\"permissions\":[]}}"

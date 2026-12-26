@@ -259,25 +259,6 @@ test "on X11 the keyboard leaves a popup before the popup closes" {
     } }
 }
 
-test "the keyboard changes hands before what waits for a side panel's place" {
-    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
-        let handle = popup_desk(engine.SURFACE_WAYLAND)?
-        let window = first_window(handle)
-        let view = app.ViewId { n: 1 }
-        let hide = app.EngineOp.Extension { op: .HideView { view } }
-        let list = app.EngineOp.Extension { op: .List { profile: app.DEFAULT_PROFILE, number: 1 } }
-        set_inside(handle, true)
-        std.hot.with_box_mut<App, ()>(handle) { mut a => a.ops = [hide.clone(), .FocusWindow { window }, list.clone(), .FocusWindow { window }] }
-        flush(handle)
-        // Nothing passes what is not about a view's place.
-        assert std.hot.with_box<App, Vec<app.EngineOp>>(handle) { a => a.ops.clone() } == [hide, list, .FocusWindow { window }]
-        set_inside(handle, false)
-        flush(handle)
-        assert std.hot.with_box<App, bool>(handle) { a => a.ops.is_empty() }
-        close_app(handle)
-    } }
-}
-
 test "a timer that fires before the engine named a panel leaves it to be attached" {
     for surface in [engine.SURFACE_WAYLAND, engine.SURFACE_X11] {
         provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {

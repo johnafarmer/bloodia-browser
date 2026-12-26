@@ -65,6 +65,10 @@ pub enum ImportAct {
     /// The profile of Bloodia that gets it. That of the window at first.
     Into { profile: ProfileId }
     Pick { kind: ImportKind, on: bool }
+    /// The person says yes to the saved passwords, or takes that back. Nothing else picks them.
+    Passwords { yes: bool }
+    /// Goes on without the passwords, also while the system asks for the key.
+    WithoutPasswords
     Start
     /// Bring nothing more. What is in stays.
     Stop
@@ -78,6 +82,7 @@ pub struct ImportRun {
     pub from: Option<ImportSource> = .None
     pub into: ProfileId = DEFAULT_PROFILE
     pub rows: Vec<ImportRow> = []
+    pub passwords: PasswordRun = PasswordRun {}
     /// As the other browser has them. `Browser.other_extensions` says which could be added.
     extensions: Vec<OtherExtension> = []
     /// Where it was asked for. Tabs go there.
@@ -107,7 +112,13 @@ pub fn ImportRun.progress(r: ImportRun) -> (u64, u64) {
 }
 
 fn Browser.do_import(mut b: Browser, window: WindowId, act: ImportAct) {
-    if act is .Stop { b.import.stop(); return }
+    if act is .Stop {
+        let going = b.import.passwords.is_going()
+        b.import.stop()
+        if going { b.end_passwords(.Stopped) }
+        return
+    }
+    if act is .WithoutPasswords { b.skip_passwords(); return }
     if b.import.stage == .Working { return }
     match act {
         .Find => {
@@ -115,6 +126,7 @@ fn Browser.do_import(mut b: Browser, window: WindowId, act: ImportAct) {
             b.import.stage = .Finding
             b.import.from = .None
             b.import.rows = []
+            b.import.passwords = PasswordRun { run: b.import.passwords.run }
             b.import.want([ImportWork.Find])
         }
         .Choose { id, folder } => {
@@ -122,7 +134,7 @@ fn Browser.do_import(mut b: Browser, window: WindowId, act: ImportAct) {
                 if o.id != id { continue }
                 for p in o.profiles {
                     if p.folder != folder { continue }
-                    b.import.look(ImportSource { name: o.name.clone(), family: o.family, path: folder.clone() }, p.kinds, p.has_extensions)
+                    b.import.look(ImportSource { id: o.id.clone(), name: o.name.clone(), family: o.family, path: folder.clone() }, p.kinds, p.has_extensions, p.has_passwords)
                     return
                 }
             }
@@ -130,40 +142,44 @@ fn Browser.do_import(mut b: Browser, window: WindowId, act: ImportAct) {
         .ChooseFile { path } => {
             let parts = path.split("/")
             let name = parts[parts.len() - 1].clone()
-            if !name.is_empty() { b.import.look(ImportSource { name, family: .File, path: path.clone() }, [ImportKind.Bookmarks], false) }
+            if !name.is_empty() { b.import.look(ImportSource { name, family: .File, path: path.clone() }, [ImportKind.Bookmarks], false, false) }
         }
         .Into { profile } => {
             if b.model.profile(profile).is_none() || b.import.into == profile { return }
             b.import.into = profile
             // What is new there is another matter.
-            if b.import.from is .Some(from) { b.import.look(from.clone(), [r.kind for r in b.import.rows], false) }
+            if b.import.from is .Some(from) { b.import.look(from.clone(), [r.kind for r in b.import.rows], false, b.import.passwords.stage != .None) }
         }
         .Pick { kind, on } => {
             if b.import.stage != .Ready { return }
             for r in mut b.import.rows { if r.kind == kind { r.picked = on && r.would.came > 0 } }
         }
+        .Passwords { yes } => b.allow_passwords(yes)
         .Start => b.start_import(window)
         .Leave => {
             b.import.from = .None
             b.import.rows = []
+            b.import.passwords = PasswordRun { run: b.import.passwords.run }
             b.import.want([])
             b.import.stage = if b.import.browsers.is_empty() { .Idle } else { .Found }
         }
-        .Stop => {}
+        .Stop | .WithoutPasswords => {}
     }
 }
 
 /// Has the platform do these next, and forgets what it was to do.
-priv fn ImportRun.want(mut r: ImportRun, move works: Vec<ImportWork>) {
+fn ImportRun.want(mut r: ImportRun, move works: Vec<ImportWork>) {
     r.stale = r.doing.is_some()
     r.wanted = move works
 }
 
-priv fn ImportRun.look(mut r: ImportRun, from: ImportSource, kinds: Vec<ImportKind>, extensions: bool) {
+priv fn ImportRun.look(mut r: ImportRun, from: ImportSource, kinds: Vec<ImportKind>, extensions: bool, passwords: bool) {
     if r.from != .Some(from.clone()) { r.extensions = [] }
     r.rows = [ImportRow { kind } for kind in kinds]
     let works = [ImportWork.Read { from: from.clone(), kind } for kind in kinds]
     if extensions { works.push(.Extensions { from: from.clone() }) }
+    r.passwords = PasswordRun { stage: if passwords { .Offered } else { .None }, run: r.passwords.run }
+    if passwords { works.push(.CheckKeyring) }
     r.stage = if works.is_empty() { .Ready } else { .Looking }
     r.want(move works)
     r.from = .Some(from.clone())
@@ -171,11 +187,15 @@ priv fn ImportRun.look(mut r: ImportRun, from: ImportSource, kinds: Vec<ImportKi
 
 priv fn Browser.start_import(mut b: Browser, window: WindowId) {
     let .Some(from) = b.import.from.clone() else { return }
-    if b.import.stage != .Ready || !b.import.rows.any({ r => r.picked }) || b.model.profile(b.import.into).is_none() { return }
+    if b.import.stage != .Ready || (!b.import.rows.any({ r => r.picked }) && !b.import.passwords.yes) || b.model.profile(b.import.into).is_none() { return }
     let works: Vec<ImportWork> = []
     for r in mut b.import.rows {
         r.state = if r.picked { .Next } else { .Left }
         if r.picked { works.push(.Read { from: from.clone(), kind: r.kind }) }
+    }
+    if b.import.passwords.yes {
+        b.import.passwords.stage = .Next
+        works.push(.Unlock { from: from.clone() })
     }
     b.import.window = window
     b.import.stage = .Working
@@ -193,6 +213,7 @@ fn Browser.is_clearing(b: Browser) -> bool { if b.clearing is .Some(c) { c.is_go
 
 /// Asks for the next piece of work. The platform has one thread for long work, which the person's picture uses too.
 fn Browser.next_import(mut b: Browser) {
+    b.go_on_with_passwords()
     if b.import.doing.is_some() || b.is_clearing() || b.pictures.is_busy() || b.import.wanted.is_empty() { return }
     if b.import.stage == .Working && !b.import.no_note {
         if b.import.note == 0 { b.import.note = b.note_clearing("") }
@@ -200,6 +221,7 @@ fn Browser.next_import(mut b: Browser) {
     }
     let .Some(work) = b.import.wanted.try_remove(0) else { return }
     if work is .Read { kind, .. } { b.import.row_is(kind, .Reading) }
+    if work is .Unlock { .. } { b.import.passwords.stage = .Asking }
     b.import.doing = .Some(work.clone())
     b.out.push(.Import { work: move work })
 }
@@ -211,6 +233,7 @@ fn Browser.import_note_kept(mut b: Browser, n: u64, ok: bool) {
     b.import.no_note = ok
     if ok || b.import.stage != .Working { return }
     for row in mut b.import.rows { if row.state == .Next { row.state = .Failed { why: .Unwritable } } }
+    if b.import.passwords.stage == .Next { b.import.passwords.stage = .Failed { why: .File { why: .Unwritable } } }
     b.import.want([])
     b.import.stage = .Done
 }
@@ -225,7 +248,11 @@ priv fn ImportRun.row_is(mut r: ImportRun, kind: ImportKind, state: ImportState)
 
 fn Browser.import_told(mut b: Browser, news: ImportNews) {
     let .Some(work) = std.mem.take(mut b.import.doing) else { return }
-    if std.mem.replace(mut b.import.stale, false) { return }
+    if std.mem.replace(mut b.import.stale, false) {
+        // The person may have said yes to the system just when they were no longer wanted.
+        if work is .Unlock { .. } { b.out.push(.EndPasswords) }
+        return
+    }
     if work is .Read { kind, .. } && (b.is_clearing() || (b.import.stage == .Working && !b.import.no_note)) {
         // The person cleared while it was read. It is read once more when that is over, and the note gone.
         b.import.row_is(kind, .Next)
@@ -246,10 +273,16 @@ fn Browser.import_told(mut b: Browser, news: ImportNews) {
             if news is .Extensions { all } { b.import.extensions = all.clone() }
             b.import.end_stage()
         }
+        .CheckKeyring => {
+            b.import.passwords.protected = .Some(news is .Keyring { there: true })
+            b.import.end_stage()
+        }
+        .CountLogins { .. } => b.logins_counted(news)
+        .Unlock { .. } => b.logins_unlocked(news)
     }
 }
 
-priv fn ImportRun.end_stage(mut r: ImportRun) { if r.wanted.is_empty() { r.stage = if r.stage == .Looking { .Ready } else { .Done } } }
+fn ImportRun.end_stage(mut r: ImportRun) { if r.wanted.is_empty() && (r.doing.is_none() || r.stale) && !r.passwords.is_going() { r.stage = if r.stage == .Looking { .Ready } else { .Done } } }
 
 /// The other browser's extensions, and which of them could be added to the profile that things go into.
 pub fn Browser.other_extensions(b: Browser) -> Vec<OtherExtension> { b.compare_extensions(b.import.into, b.import.extensions) }

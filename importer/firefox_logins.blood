@@ -1,0 +1,213 @@
+/// Firefox's logins, from `logins.db`, from the older `logins.json`, or from both while Firefox moves from one to the other.
+/// Follows Ardia 0.2.53.
+namespace importer
+
+/// A bigger file is not read.
+priv const MAX_LOGINS_FILE: u64 = 64 * 1024 * 1024
+priv const MAX_JSON_LOGINS: u64 = 100000
+priv const MAX_FIELD: u64 = 32768
+
+/// All logins of the profile. What `logins.db` says of one counts, also that it is gone, and `logins.json` adds only those that
+/// it does not know. One of the two is enough. With `counts` nothing of a password is read, and the logins stand for a number.
+priv fn firefox_logins(profile: str, counts: bool) -> ReadLogins needs { SQLite, Source } fails { ReadError } {
+    let path = canonical(profile)?
+    let (out, known): (ReadLogins, Vec<str>) = (ReadLogins.new(), [])
+    let newer: Option<ReadError> = match move (try twice() { try database_rows(path, counts) }) {
+        .Ok(found) => {
+            let FoundLogins { read, names } = move found
+            let empty = std.mem.replace(mut out, move read)
+            empty.wipe()
+            known = move names
+            .None
+        }
+        .Err(why) => .Some(why)
+    }
+    known.sort()
+    let older = (try json_logins(path, known, counts, mut out)).err()
+    // Nothing found counts as such only when that is what the files say.
+    if out.total() == 0 {
+        let why: Option<ReadError> = if newer is .Some(first) && first != .Missing { newer } else if older != .Some(.Missing) || newer.is_some() { older } else { .None }
+        if why is .Some(trouble) { out.wipe(); fail trouble }
+    }
+    out
+}
+
+fn count_firefox_logins(profile: str) -> u64 needs { SQLite, Source } fails { ReadError } {
+    let r = firefox_logins(profile, true)?
+    let n = r.total()
+    r.wipe()
+    n
+}
+
+/// With the names of all entries, for those that were changed or are gone.
+linear struct FoundLogins { read: ReadLogins, names: Vec<str> }
+
+/// First the logins of this computer, then those from sync that it does not know.
+priv fn database_rows(profile: str, counts: bool) -> FoundLogins needs { SQLite } fails { ReadError } {
+    let (out, names): (ReadLogins, Vec<str>) = (ReadLogins.new(), [])
+    let own: Vec<str> = []
+    for query in if counts { [Query.CountFirefoxLogins, .CountFirefoxSyncedLogins] } else { [Query.FirefoxLogins, .FirefoxSyncedLogins] } {
+        let read = try { table_rows(profile, query, counts, own, mut out, mut names)? }
+        if read is .Err(why) { out.wipe(); fail why }
+        if own.is_empty() { own = names.clone(); own.sort() }
+    }
+    FoundLogins { read: move out, names: move names }
+}
+
+/// `own` is sorted.
+priv fn table_rows(profile: str, query: Query, counts: bool, own: Vec<str>, mut out: ReadLogins, mut names: Vec<str>) needs { SQLite } fails { ReadError } {
+    let rows = Rows.open("", profile, query)?
+    defer rows.close()
+    let seen: u64 = 0
+    while rows.next()? {
+        seen += 1
+        let .Ok((guid, origin, for_browser, gone)) = (try { (rows.text(0)?, rows.text(1)?, rows.integer(2)?, rows.integer(3)?) }) else { out.unreadable += 1; continue }
+        if (try own.binary_search(guid)).is_ok() { continue }
+        names.push(guid.clone())
+        if gone != 0 { continue }
+        if counts { out.add(origin, for_browser != 0, std.crypto.Secret.new(std.bytes.Bytes.new()), [], .Whole); continue }
+        match move (try rows.secret(4)) {
+            .Ok(sealed) => {
+                let size = sealed.expose_bytes().len
+                if size > 0 && size <= MAX_FIELD { out.add(origin, for_browser != 0, move sealed, [], .Whole) } else { sealed.wipe(); out.unreadable += 1 }
+            }
+            .Err(_) => out.unreadable += 1
+        }
+    }
+    out.unreadable += rows.total() - std.num.min(rows.total(), seen)
+}
+
+/// `for_browser` is a login that the browser itself asked for, not a page.
+priv fn ReadLogins.add(mut r: ReadLogins, origin: str, for_browser: bool, move sealed: std.crypto.Secret<std.bytes.Bytes>, move name: Vec<u8>, lock: Lock) {
+    let site: Option<str> = if for_browser { .None } else { site_of(origin) }
+    if site is .Some(s) { r.logins.push_linear(LockedLogin { origin: s.clone(), user: "", sealed: move sealed, name: move name, lock }) }
+    else { sealed.wipe(); r.elsewhere += 1 }
+}
+
+/// `known` is sorted. What a damaged file had before the damage counts for nothing.
+priv fn json_logins(path: str, known: Vec<str>, counts: bool, mut out: ReadLogins) needs { Source } fails { ReadError } {
+    let bytes = read_resolved(path, "logins.json", MAX_LOGINS_FILE)?
+    let file = std.crypto.Secret.new(std.bytes.Bytes.from_vec(move bytes))
+    let found = ReadLogins.new()
+    let ended = try { json_rows(file.expose_bytes(), known, counts, mut found)? }
+    file.wipe()
+    if ended is .Err(why) { found.wipe(); fail why }
+    let ReadLogins { logins, unreadable, elsewhere } = move found
+    out.unreadable += unreadable
+    out.elsewhere += elsewhere
+    Vec.drain_with(move logins) { move l => out.logins.push_linear(move l) }
+}
+
+priv fn json_rows(file: [u8], known: Vec<str>, counts: bool, mut out: ReadLogins) fails { ReadError } {
+    try {
+        let list = std.json.Cursor.new(file).field("logins")?
+        let n: u64 = 0
+        while list.next_elem()? is .Some(row) {
+            n += 1
+            if n > MAX_JSON_LOGINS { out.unreadable += 1; continue }
+            let guid = string_in(row, "guid")
+            if !guid.is_empty() && (try known.binary_search(guid)).is_ok() { continue }
+            let (host, for_browser) = (string_in(row, "hostname"), !string_in(row, "httpRealm").is_empty())
+            if counts { out.add(host, for_browser, std.crypto.Secret.new(std.bytes.Bytes.new()), [], .Fields); continue }
+            let name = std.enc.base64_decode_vec(string_in(row, "encryptedUsername"), .Standard) ?? []
+            let sealed = secret_field(row, "encryptedPassword")
+            if name.is_empty() || sealed.expose_bytes().is_empty() { sealed.wipe(); out.unreadable += 1; continue }
+            out.add(host, for_browser, move sealed, move name, .Fields)
+        }
+    } catch { std.json.Bad { .. } => fail .Damaged }
+}
+
+/// Empty when it is not there, too long or no base64.
+priv fn secret_field(row: std.json.Cursor, name: str) -> std.crypto.Secret<std.bytes.Bytes> {
+    let none: [u8] = ""
+    let text = (row.opt_str_raw(name) catch { std.json.Bad { .. } => .None }) ?? none
+    let room = if text.len > MAX_FIELD { 0 } else { text.len / 4 * 3 + 3 }
+    std.crypto.Secret.init_with(std.bytes.Bytes.zeroed(room)) { mut b =>
+        let n = if room == 0 { 0 } else { std.enc.base64_decode_into(text, .Standard, mut b.slice_mut(0, room)) ?? 0 }
+        b.truncate(n)
+    }
+}
+
+/// Opens a name or a password of `logins.json`: which key, how, and the locked text.
+fn open_field(key: [u8], data: [u8]) -> std.crypto.Secret<std.bytes.Bytes> needs { Locks } fails { LockError } {
+    let (at, inside, deep): (u64, u64, u64) = (0, 0, 0)
+    let whole = der(data, mut at, SEQUENCE)?
+    let _ = der(whole, mut inside, OCTETS)?
+    let way = der(whole, mut inside, SEQUENCE)?
+    let locked = der(whole, mut inside, OCTETS)?
+    let name = der(way, mut deep, NAME)?
+    let iv = der(way, mut deep, OCTETS)?
+    if std.bytes.eq(name, TRIPLE_CBC) && key.len >= 24 { return Cipher.TripleDes.open(key[0..24], iv, locked)? }
+    if std.bytes.eq(name, AES256_CBC) && key.len >= 32 { return Cipher.Aes.open(key[0..32], iv, locked)? }
+    fail .Wrong
+}
+
+fn firefox_name(key: [u8], data: [u8]) -> str needs { Locks } fails { LockError } {
+    let plain = open_field(key, data)?
+    let name = try std.text.from_utf8_slice(plain.expose_bytes())
+    plain.wipe()
+    name.ok() ?? fail .Wrong
+}
+
+/// Opens a login of `logins.db`: five parts with points between them, by RFC 7516, locked with AES-GCM and nothing else.
+priv fn open_whole(key: [u8], sealed: [u8]) -> std.crypto.Secret<std.bytes.Bytes> fails { LockError } {
+    let ends: Vec<u64> = []
+    for i in 0..sealed.len { if sealed[i] == 46 { ends.push(i) } }
+    if ends.len() != 4 || ends[1] != ends[0] + 1 || key.len < 32 { fail .Wrong }
+    let head = std.enc.base64_decode_vec(sealed[0..ends[0]], .UrlNoPad) catch { std.Malformed { .. } => fail .Wrong }
+    let at = std.json.Cursor.new(head)
+    if string_in(at, "alg") != "dir" || string_in(at, "enc") != "A256GCM" { fail .Wrong }
+    let iv = std.enc.base64_decode_vec(sealed[ends[1] + 1..ends[2]], .UrlNoPad) catch { std.Malformed { .. } => fail .Wrong }
+    let locked = std.enc.base64_decode_vec(sealed[ends[2] + 1..ends[3]], .UrlNoPad) catch { std.Malformed { .. } => fail .Wrong }
+    let seal = std.enc.base64_decode_vec(sealed[ends[3] + 1..sealed.len], .UrlNoPad) catch { std.Malformed { .. } => fail .Wrong }
+    if iv.len() != 12 || seal.len() != 16 { fail .Wrong }
+    let size = locked.len()
+    for b in seal { locked.push(b) }
+    let good = false
+    let plain = std.crypto.Secret.init_with(std.bytes.Bytes.with_capacity(size + 16)) { mut b =>
+        good = (try std.crypto.aes_gcm_open(key[0..32], iv, sealed[0..ends[0]], locked, mut b)).is_ok()
+    }
+    if !good { plain.wipe(); fail .Wrong }
+    plain
+}
+
+/// What is inside is JSON already, so name and password go over as they are written there and are never unpacked.
+fn whole_call(key: [u8], sealed: [u8], origin: str, only_look: bool) -> std.crypto.Secret<std.bytes.Bytes> fails { LockError } {
+    let plain = open_whole(key, sealed)?
+    let call = try write_whole(plain.expose_bytes(), origin, only_look)
+    plain.wipe()
+    (move call)?
+}
+
+priv fn write_whole(fields: [u8], origin: str, only_look: bool) -> std.crypto.Secret<std.bytes.Bytes> fails { LockError } {
+    let at = std.json.Cursor.new(fields)
+    let none: [u8] = ""
+    let (user, password) = try { (at.opt_str_raw("u")? ?? none, at.opt_str_raw("p")? ?? none) } catch { std.json.Bad { .. } => fail .Wrong }
+    if password.is_empty() { fail .Wrong }
+    write_call(origin, user, password, true, only_look)
+}
+
+/// Reads the logins and the keys to them. A profile without any login needs none.
+fn unlock_firefox(scratch: str, profile: str, system: System, out: i32, main_password: [u8]) -> Passwords needs { Locks, SQLite, Source } fails { app.PasswordTrouble } {
+    let read = firefox_logins(profile, false) catch { e => fail .File { why: e.trouble() } }
+    let found: Result<FirefoxKeys, app.PasswordTrouble> = if read.logins.is_empty_linear() { .Ok(FirefoxKeys { json: std.crypto.Secret.new(std.bytes.Bytes.new()), db: std.crypto.Secret.new(std.bytes.Bytes.new()) }) }
+        else { try keys_of(scratch, profile, main_password, out) }
+    match move found {
+        .Err(why) => { read.wipe(); fail why }
+        .Ok(keys) => {
+            let FirefoxKeys { json, db } = move keys
+            let ReadLogins { logins, unreadable, elsewhere } = move read
+            // Where one of the two keys is missing its logins count as unreadable.
+            let (has_json, has_db) = (!json.expose_bytes().is_empty(), !db.expose_bytes().is_empty())
+            let opens = [if l.lock == .Fields { has_json } else { has_db } for l in logins.view_linear()]
+            let p = Passwords { system, secret: move json, whole: move db, logins: move logins, unreadable, elsewhere }
+            if !opens.is_empty() && !opens.contains(true) { p.wipe(); fail .NoKey }
+            p
+        }
+    }
+}
+
+priv fn keys_of(scratch: str, profile: str, main_password: [u8], out: i32) -> FirefoxKeys needs { Locks, SQLite, Source } fails { app.PasswordTrouble } {
+    let path = canonical(profile) catch { e => fail .File { why: e.trouble() } }
+    firefox_keys(scratch, path, main_password, out)?
+}

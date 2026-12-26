@@ -105,7 +105,7 @@ priv const TAKEN_OUT: str = "ublock-taken-out"
 fn Browser.pin_ublock(mut b: Browser, i: u64) {
     let profile = b.ext.shelves[i].profile
     let .Some(at) = b.extending(profile) else { return }
-    if !b.ext.shown || b.extended[at].pinned { return }
+    if b.extended[at].pinned { return }
     let .Some(e) = b.extension(profile, BUILT_IN_ID) else { return }
     if !e.on || !e.has_button { return }
     // Once, or an engine that does not do it would be asked for ever.

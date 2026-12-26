@@ -38,7 +38,6 @@ priv fn Browser.listed(b: Browser, i: u64) -> Vec<u64> {
 }
 
 fn Browser.extensions_view(b: Browser, s: u64) -> Option<skin.ExtensionsView> {
-    if !b.ext.shown { return .None }
     let open = b.screens[s].chrome.extensions.clone()?
     let profile = b.profile_in(b.screens[s].id)?
     let v = skin.ExtensionsView { rows: [], scroll: open.scroll }

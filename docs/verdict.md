@@ -23,6 +23,9 @@ its own window, drawn by Blood's `ui`, with real web pages in it. Checked on Dec
 | Saved passwords | None: the engine never offers to save one | None, for the same reason | Works. No form fills in before a person picks an account |
 | Settings, and finding one by typing | Works | Works | Works |
 | uBlock Origin: on in every profile, off and on without a restart | Works | Works | Works |
+| Extensions from the Chrome Web Store: the question before one is added, its button, its popup, its side panel, its page in the settings | Works | Works | Works |
+| The keyboard in an extension's popup | After a press in it | After a press in it | At once |
+| An extension's own shortcuts | None: the engine does not pass them on | None, for the same reason | Work |
 | Every shortcut in the table | 60 of 62 checks. Xfwm4 takes Ctrl+Alt+arrows for itself | 62 of 62 checks | Works |
 
 `tools/run` builds and starts Bloodia on each.
@@ -46,6 +49,23 @@ its own window, drawn by Blood's `ui`, with real web pages in it. Checked on Dec
   again once it is.
 - **Every system:** if uBlock Origin cannot be loaded, Bloodia works without it and says so in its log at most. The switch in the
   settings still shows it as on.
+- **Every system:** the store says "Add to Ardia" and "Remove from Ardia", and its "Remove?" box is a white one of the engine's. On
+  Linux the engine also says in a white box of its own that an extension was added. Those words and boxes are the engine's.
+- **Every system:** after "Only when you click it" was chosen for an extension, the first click on its button brings a white box of the
+  engine's: "Reload this page to apply your updated settings". On macOS it is partly off the screen when the window stands at the
+  left edge. "Reload" and "Cancel" stay in sight.
+- **Every system:** where Google shows its cookie page before the store, "Reject all" does nothing while uBlock Origin is on. Opening
+  the store again gets through.
+- **Linux:** a side panel that an extension opens from its own code is the engine's: it stands inside the page, with a white header
+  and no word to Bloodia. A press on the extension's button opens Bloodia's.
+- **Linux:** an extension cannot open its popup by itself, only a press on its button does.
+- **macOS:** a right click in an extension's popup or side panel opens no menu. The engine does not ask for one there.
+- **macOS:** a popup taller than the window has room for is cut off, and the rest cannot be scrolled to. The engine lays it out for a
+  size of its own and does not hear of the room.
+- **macOS:** a `mailto:` link opens the mail app without a question, on any page and in an extension's popup or side panel. So does
+  a script, without a press. The engine opens it by itself and does not tell Bloodia.
+- **macOS:** a link for any other app, in an extension's popup or side panel, brings a white question of the engine's, with "Cancel"
+  picked. Nothing opens without a yes. Bloodia is not told and shows no notice.
 - **macOS:** when macOS asks for the login before it shows saved passwords, its box says "Ardia". The words are the engine's.
 - **macOS:** at the first start macOS asks about notifications for "Bloodia" and "Chromium".
 
@@ -120,7 +140,7 @@ These affect Bloodia's own controls, not the web page. Sizes are estimates from 
 
 ## What Bloodia refuses for now
 
-Extension installs. On macOS also links that open another app.
+On macOS, links on a page that open another app, except `mailto:`.
 
 ## Not tested
 

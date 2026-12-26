@@ -14,7 +14,7 @@ fn Browser.pinned_extensions(b: Browser, profile: ProfileId) -> Vec<str> {
 /// Those whose buttons the window shows. Bloodia's own pages have none: there is no page an extension could work on.
 fn Browser.buttons_in_line(b: Browser, s: u64) -> Vec<str> {
     let window = b.screens[s].id
-    if !b.ext.shown || b.ext.shelves.is_empty() || b.screens[s].is_filled() || b.shown_page(window).is_none() { return [] }
+    if b.ext.shelves.is_empty() || b.screens[s].is_filled() || b.shown_page(window).is_none() { return [] }
     if !b.screens[s].chrome.side_shown && !b.screens[s].chrome.peek { return [] }
     let ids = b.pinned_extensions(b.profile_in(window) ?? return [])
     ids.truncate(skin.extension_room(SIDEBAR))
@@ -56,9 +56,8 @@ fn Browser.button_face(b: Browser, s: u64, id: str) -> FaceAt {
     FaceAt.button(0, on)
 }
 
-/// What the sidebar shows of extensions. `None` while nothing of them is to be seen.
+/// What the sidebar shows of extensions. `None` without a profile.
 fn Browser.extensions_bar(b: Browser, s: u64) -> Option<skin.ExtensionsBar> {
-    if !b.ext.shown { return .None }
     let c: view Chrome = b.screens[s].chrome
     let window = b.screens[s].id
     let profile = b.profile_in(window)?

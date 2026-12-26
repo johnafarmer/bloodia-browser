@@ -96,7 +96,7 @@ fn Browser.follow_pages(mut b: Browser) {
 
 /// The extensions whose buttons are in sight for this page. Nothing is asked about any other.
 priv fn Browser.wanted_buttons(b: Browser, page: PageId) -> Vec<str> {
-    if !b.ext.shown || b.ext.shelves.is_empty() { return [] }
+    if b.ext.shelves.is_empty() { return [] }
     if b.screens.find_index({ s => s.shown == .Some(page) }) is .Some(s) {
         if b.screens[s].chrome.extensions.is_some() { b.with_buttons(b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE) } else { b.buttons_in_line(s) }
     } else { [] }

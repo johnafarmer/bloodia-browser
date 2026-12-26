@@ -38,7 +38,8 @@ typedef struct { _Alignas(16) char bytes[128]; } Iter; // DBusMessageIter is 72 
     X(int, message_iter_get_arg_type, (Iter *)) \
     X(void, message_iter_recurse, (Iter *, Iter *)) \
     X(uint32_t, message_iter_next, (Iter *)) \
-    X(void, message_iter_get_basic, (Iter *, void *))
+    X(void, message_iter_get_basic, (Iter *, void *)) \
+    X(void, message_iter_get_fixed_array, (Iter *, void *, int *))
 
 #define FIELD(result, name, args) result (*name) args;
 static struct { CALLS(FIELD) } bus;

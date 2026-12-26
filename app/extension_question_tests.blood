@@ -7,10 +7,9 @@ fn prompt(request: str, kind: str = "install", more: str = "") -> str {
     "{\"requestId\":\"$request\",\"id\":\"$IT\",\"name\":\"It\",\"version\":\"1\",\"type\":\"$kind\",\"icon\":\"\",\"permissions\":[\"Read what you copy\"]$more}"
 }
 
-/// Two tabs, with people asked about extensions.
+/// Two tabs.
 fn questioned() -> Browser {
     let b = browsing(2)
-    b.ext.shown = true
     b.set_clock(10000)
     b
 }
@@ -28,13 +27,6 @@ fn Browser.answers(mut b: Browser, request: str, yes: bool, profile: ProfileId =
 
 /// The person has had time to read it.
 fn Browser.reads(mut b: Browser) { b.set_clock(b.clock + READ_MS) }
-
-test "while nobody is asked, every question gets a no and the person is told" {
-    let b = browsing(2)
-    assert !b.ext.shown
-    for kind in ["install", "permissions", "re-enable", "other"] { assert b.asks(prompt("q1", kind), .Some(b.page_at(1))).starts_with("no q1") }
-    assert b.extension_question(b.window(0)).is_none() && b.screens[0].chrome.notice == "Bloodia can't add extensions yet"
-}
 
 test "a yes is what the person pressed, after they could read it, and only once" {
     let b = questioned()

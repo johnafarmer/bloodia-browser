@@ -2,8 +2,10 @@ namespace importer
 
 /// Statements are constants in sqlite.c. To add one, append its file, table and
 /// SELECT there and a matching case here. Never pass SQL from the profile.
+/// The files with passwords, from ChromiumLogins on, are not read by SQLite but by
+/// table.c, which leaves no copies.
 @derive(Copy)
-pub enum Query { ChromiumHistory, FirefoxHistory, FirefoxBookmarks, SafariHistory, SafariTabs }
+pub enum Query { ChromiumHistory, FirefoxHistory, FirefoxBookmarks, SafariHistory, SafariTabs, FirefoxCheck, FirefoxKeys, ChromiumLogins, ChromiumAccountLogins, CountChromiumLogins, CountChromiumAccountLogins, FirefoxLogins, FirefoxSyncedLogins, CountFirefoxLogins, CountFirefoxSyncedLogins }
 
 pub extern service SQLite {
     fn open(root: std.ffi.CStr, profile: std.ffi.CStr, which: u32, mut handle: u64) -> i32 = "bloodia_rows_open"
@@ -11,6 +13,7 @@ pub extern service SQLite {
     fn next(handle: u64) -> i32 = "bloodia_rows_next"
     fn integer(handle: u64, column: u32, mut value: i64) -> i32 = "bloodia_rows_int"
     fn text(handle: u64, column: u32, mut bytes: [u8]) -> i32 = "bloodia_rows_text"
+    fn blob(handle: u64, column: u32, mut bytes: [u8]) -> i32 = "bloodia_rows_blob"
     fn close(handle: u64) = "bloodia_rows_close"
 }
 
@@ -26,6 +29,10 @@ pub linear struct Rows { priv handle: u64 }
 pub fn Rows.open(scratch: str, profile: str, query: Query) -> Rows needs { SQLite } fails { ReadError } {
     let which: u32 = match query {
         .ChromiumHistory => 0, .FirefoxHistory => 1, .FirefoxBookmarks => 2, .SafariHistory => 3, .SafariTabs => 4
+        .FirefoxCheck => 5, .FirefoxKeys => 6
+        .ChromiumLogins => 7, .ChromiumAccountLogins => 8
+        .CountChromiumLogins => 9, .CountChromiumAccountLogins => 10
+        .FirefoxLogins => 11, .FirefoxSyncedLogins => 12, .CountFirefoxLogins => 13, .CountFirefoxSyncedLogins => 14
     }
     let handle: u64 = 0
     provide { std.mem.Arena } {
@@ -60,4 +67,27 @@ pub fn Rows.text(r: Rows, column: u32) -> str needs { SQLite } fails { ReadError
     data.resize(n.to_u64(), 0)
     if SQLite.text(r.handle, column, mut data.slice_mut(0, n.to_u64())) != n { fail .Damaged }
     std.bytes.Bytes.into_str(move data) catch { std.Malformed { .. } => fail .Damaged }
+}
+
+/// Bytes that may be a password as it is, so they are nowhere but in the `Secret`.
+pub fn Rows.secret(r: Rows, column: u32) -> std.crypto.Secret<std.bytes.Bytes> needs { SQLite } fails { ReadError } {
+    let none = std.bytes.Bytes.new()
+    let n = SQLite.blob(r.handle, column, mut none.slice_mut(0, 0))
+    checked(n)?
+    let got: i32 = 0
+    let data = std.crypto.Secret.init_with(std.bytes.Bytes.zeroed(n.to_u64())) { mut b =>
+        if n > 0 { got = SQLite.blob(r.handle, column, mut b.slice_mut(0, n.to_u64())) }
+    }
+    if got != n { data.wipe(); fail .Damaged }
+    data
+}
+
+/// Bytes that are of no use without a key.
+pub fn Rows.blob(r: Rows, column: u32) -> Vec<u8> needs { SQLite } fails { ReadError } {
+    let data = std.bytes.Bytes.new()
+    let n = SQLite.blob(r.handle, column, mut data.slice_mut(0, 0))
+    checked(n)?
+    data.resize(n.to_u64(), 0)
+    if n > 0 && SQLite.blob(r.handle, column, mut data.slice_mut(0, n.to_u64())) != n { fail .Damaged }
+    std.bytes.Bytes.into_vec(move data)
 }

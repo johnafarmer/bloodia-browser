@@ -25,8 +25,8 @@ test "a page that no page opened names its window and its profile" {
 test "a notice nobody knows is left alone" { assert event_of(Notice { kind: 99 }, "x") is .None }
 
 test "a refusal names the page when it is known" {
-    assert event_of(Notice { kind: 18, page: 7 }, "") is .Some(.Refused { page: .Some(_), wish: .Other })
-    assert event_of(Notice { kind: 18 }, "") is .Some(.Refused { page: .None, wish: .Other })
+    assert event_of(Notice { kind: 18, page: 7 }, "") is .Some(.Refused { page: .Some(_) })
+    assert event_of(Notice { kind: 18 }, "") is .Some(.Refused { page: .None })
 }
 
 test "the system's look comes as two bits" {

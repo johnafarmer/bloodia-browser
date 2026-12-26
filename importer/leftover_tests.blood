@@ -1,0 +1,110 @@
+/// A password that another browser never locked is itself in the file. These look for it in the memory of this process, which
+/// holds none of its own: the word stands here with each byte one too high, and only the file on disk has it as it is.
+namespace importer
+
+extern service Memory {
+    fn pread(file: i32, mut into: [u8], at: i64) -> i64 = "pread"
+    fn close(file: i32) = "bloodia_done"
+}
+
+/// The end of each such password.
+const SHIFTED: str = "/xbt/ofwfs/mpdlfe"
+
+/// Whether the word, or what of it goes to the engine, begins here.
+priv fn is_word(where: [u8], at: u64) -> bool {
+    let word = SHIFTED
+    if at + 2 * word.len() > where.len { return false }
+    let (plain, hex) = (true, true)
+    for i in 0..word.len() {
+        let b = word.byte(i) - 1
+        plain = plain && where[at + i] == b
+        hex = hex && where[at + 2 * i] == std.enc.hex_digit_lower((b >> 4).to_u64()) && where[at + 2 * i + 1] == std.enc.hex_digit_lower((b & 15).to_u64())
+        if !plain && !hex { return false }
+    }
+    true
+}
+
+/// How often it is in the memory of this process. Linux alone lets a process look. Elsewhere it is always 0.
+fn words_in_memory() -> u64 needs { Memory, std.sys.Fs } {
+    let maps = std.sys.Fs.read_text("/proc/self/maps") catch { std.sys.IoError { .. } | std.Malformed { .. } => return 0 }
+    let opened = std.sys.Fs.open("/proc/self/mem", .Read) catch { std.sys.IoError { .. } => return 0 }
+    let file = std.os.into_raw(move opened)
+    let block = std.bytes.Bytes.zeroed(1048576)
+    let n: u64 = 0
+    for line in maps.lines() {
+        let parts = line.split(" ")
+        if parts.len() < 2 || !parts[1].starts_with("rw") { continue }
+        let ends = parts[0].split("-")
+        let (from, to) = (hex_number(ends[0]), hex_number(ends[1]))
+        while from < to {
+            let got = Memory.pread(file, mut block.slice_mut(0, std.num.min(to - from, 1048576)), from.to_i64())
+            if got <= 0 { break }
+            let seen = block.view_of()[0..got.to_u64()]
+            for i in 0..seen.len { if (seen[i] == 46 || seen[i] == 50) && is_word(seen, i) { n += 1 } }
+            from += got.to_u64()
+        }
+    }
+    block.zeroize()
+    Memory.close(file)
+    n
+}
+
+priv fn hex_number(text: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(text) { n = (n << 4) | (std.enc.hex_nibble(b) ?? 0).to_u64() }
+    n
+}
+
+/// Sixty logins that were never locked, and `more`.
+priv fn make_old(path: str, more: str) needs { Maker, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let sql = LOGINS.clone()
+    for i in 0..60 { sql.push("INSERT INTO logins VALUES('https://$i.test/','u',CAST('number $i, which$SHIFTED' AS BLOB),0,$i);") }
+    sql.push(more)
+    make(path, sql)?
+    let bytes = std.sys.Fs.read(path)?
+    let word = SHIFTED
+    let i: u64 = 0
+    while i + word.len() <= bytes.len() {
+        let same = true
+        for j in 0..word.len() { if bytes[i + j] != word.byte(j) { same = false; break } }
+        if same { for j in 0..word.len() { bytes[i + j] = bytes[i + j] - 1 }; i += word.len() } else { i += 1 }
+    }
+    std.sys.Fs.write(path, bytes)?
+    let gone = std.crypto.Secret.new(std.bytes.Bytes.from_vec(move bytes))
+    gone.wipe()
+}
+
+test "a password that was never locked stays nowhere once all is wiped, whichever way it ends" {
+    provide { std.Unsafe } { provide { Locks, Source, SQLite, Maker, Memory, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer dir.close_quiet()
+        let h = std.sys.Fs.resolve(dir.path())?
+        make_old("$h/old/Login Data", "")?
+        make_old("$h/mixed/Login Data", login("https://locked.test/", "moth", ON_LINUX, 1))?
+        make_old("$h/half/Login Data", "")?
+        put("$h/half/Login Data For Account", "no database")?
+        let (mine, theirs) = open_wait() ?? (-1, -1)
+        Locks.wait_close(mine)
+        assert words_in_memory() == 0
+
+        assert count_chromium_logins("$h/old")? == 60
+        assert words_in_memory() == 0
+
+        let p = unlock_passwords(.None, chrome_at("$h/old"), .Linux, theirs, "")?
+        let (opened, held): (u64, u64) = (0, words_in_memory())
+        for n in 0..p.count() { for only_look in [true, false] { if (try drop_call(p, n, only_look)).is_ok() { opened += 1 } } }
+        // Each is there once, in its `Secret`, also after it went to the engine.
+        let after = words_in_memory()
+        p.wipe()
+        assert opened == 120 && after == held && held == if app.System.current() == .Linux { 60 } else { 0 }
+        assert words_in_memory() == 0
+
+        // The person says no to the key that another one needs, and a second file that is damaged.
+        assert (try unlock_quietly(chrome_at("$h/mixed"), theirs)) is .Err(.Refused)
+        assert (try unlock_quietly(chrome_at("$h/half"), theirs)) is .Err(.File { why: .Damaged })
+        Locks.wait_close(theirs)
+        assert words_in_memory() == 0 && std.sys.Fs.list("$h/old")?.len() == 1
+    } }
+}
+
+priv fn drop_call(p: Passwords, n: u64, only_look: bool) needs { Locks } fails { LockError } { let c = p.call(n, only_look)?; c.wipe() }

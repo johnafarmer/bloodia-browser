@@ -152,7 +152,6 @@ enum Keyboard { Page, Taking, Window }
 
 /// On a keyboard transfer the app starts routing to the new owner at once. Chromium still needs to see every claim before
 /// it lets go.
-@derive(Copy)
 struct Wayland {
     keyboard: Keyboard = .Window
     claimed: bool = false
@@ -160,8 +159,8 @@ struct Wayland {
     view: u64 = 0
     /// The new page cannot receive native keys already read for another page or the controls.
     moved: bool = false
-    /// The last press, if it waited for a page. Its repeats go there too.
-    typed: Option<Stroke> = .None
+    /// The last press, if it waited, and what it was for. Its repeats go there too.
+    typed: Option<(Stroke, app.KeyOwner)> = .None
 }
 
 fn focus_page_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
@@ -252,43 +251,55 @@ priv fn chord_key(name: str) -> str {
     }
 }
 
+/// Before each key: takes the keyboard for the window if `app` has given it that, and has keys wait while what they are for has
+/// yet to get it. Returns what the next key is for, and whether that has the keyboard.
+fn settle_keys(handle: u64, window: app.WindowId) -> (app.KeyOwner, bool) needs { Live } {
+    let (owner, native, there) = std.hot.with_box<App, (app.KeyOwner, Keyboard, bool)>(handle) { a =>
+        let .Some(w) = a.window_index(window) else { return (.Window, .Window, true) }
+        let owner = a.browser.key_owner(window)
+        let surface: u64 = match owner {
+            .Window => 0
+            .Page { page } => if a.page_index(page) is .Some(p) && a.windows[w].shown.contains(page) { a.pages[p].view } else { 0 }
+            .View { view } => if a.view_index(view) is .Some(v) { a.views[v].native } else { 0 }
+        }
+        let k = a.windows[w].wayland
+        let there = k.keyboard == .Page && k.view == surface && surface != 0 && !k.moved
+        (owner, k.keyboard, there || owner == .Window)
+    }
+    if owner == .Window && native == .Page { focus_window_wayland(handle, window) }
+    if !there { begin_switch(handle, window) }
+    (owner, there)
+}
+
 fn wayland_key(handle: u64, time: u32, key: u32, mods: u32, name: str) -> i32 needs { Live } {
     let window = reading(handle)
     drain_inputs(handle, window)
     let chord = chord_of(name, mods)
-    let moved = std.hot.with_box<App, bool>(handle) { a =>
-        let .Some(w) = a.window_index(window) else { return false }
-        a.windows[w].wayland.moved && a.windows[w].waiting.is_none()
-    }
-    if moved { begin_switch(handle, window) }
-    // A close is deferred until dispatch returns. A field opened behind it already owns the following keys.
-    let pending = std.hot.with_box<App, bool>(handle) { a =>
-        let .Some(w) = a.window_index(window) else { return false }
-        if a.windows[w].waiting.is_none() || a.windows[w].wayland.keyboard != .Page { return false }
-        a.ops.find_index({ op => op is .FocusWindow { window: id } && id == window }).is_some()
-    }
-    if pending { focus_window_wayland(handle, window) }
-    let (owner, claim, held) = std.hot.with_box_mut<App, (Keyboard, bool, bool)>(handle) { mut a =>
-        let .Some(w) = a.window_index(window) else { return (.Page, false, false) }
-        let owner = a.windows[w].wayland.keyboard
+    let shortcut = app.shortcut_for(.Linux, chord)
+    // A shortcut can open a field. Give the page its earlier typing first, if it can have it already.
+    if shortcut.is_some() { finish_wait(handle, window, false) }
+    let (owner, there) = settle_keys(handle, window)
+    let (native, claim, held, goes) = std.hot.with_box_mut<App, (Keyboard, bool, bool, bool)>(handle) { mut a =>
+        let .Some(w) = a.window_index(window) else { return (.Page, false, false, false) }
+        let goes = a.owner_goes(w)
+        let native = a.windows[w].wayland.keyboard
         a.windows[w].wayland.typed = .None
-        let holding = owner == .Page || (a.windows[w].waiting.is_some() && a.browser.keyboard_page(window).is_some())
-        let held = holding && hold_wayland(mut a.windows[w], key, mods, name)
-        let claim = (held && owner != .Window) || owner == .Taking || (owner == .Page && (a.windows[w].wayland.moved || a.browser.takes_key(window, chord)))
+        let waits = goes || (owner != .Window && a.windows[w].waiting.is_some())
+        let held = waits && hold_wayland(mut a.windows[w], key, mods, name, owner, goes)
+        let claim = native == .Taking || (native == .Page && (held || goes || !there || a.browser.takes_key(window, chord)))
         if claim { a.windows[w].wayland.claimed = true }
-        (owner, claim, held)
+        (native, claim, held, goes)
     }
     if claim { request(handle, "keyboard.claim", "{\"time\":$time,\"key\":$key}", 0, .Nothing) }
     // The window repeats it while it is down, for `repeat_typed`.
-    if held { return 2 }
-    let shortcut = app.shortcut_for(.Linux, chord)
-    if owner != .Page {
+    if held { return if shortcut.is_some() || owner == .Window { 0 } else { 2 } }
+    // One that neither types nor asks for anything, for what is about to go.
+    if goes && shortcut.is_none() { return 0 }
+    if native != .Page {
         if shortcut is .Some(k) && !k.command.repeats() { return 3 }
         return 1
     }
     if !claim { return 0 }
-    // A later shortcut can open a field. Give the page its earlier typing first.
-    finish_wait(handle, window, false)
     handle_events(handle, [app.Event.KeyPressed { window, chord }])
     // Bloodia took the press. The scene can run its repeats like any other shortcut.
     if shortcut is .Some(k) && k.command.repeats() { return 2 }
@@ -316,6 +327,8 @@ fn schedule_repeat(handle: u64) needs { Live } {
 fn child_pressed(handle: u64, surface: u64) needs { Live } {
     let window = reading(handle)
     drain_inputs(handle, window)
+    // What was typed before the press goes first, if it can.
+    finish_wait(handle, window, false)
     if view_of_native(handle, surface) is .Some(view) { return view_told(handle, .ViewPressed { view }) }
     handle_events(handle, [app.Event.PagePressed { window, page: page_of_view(handle, surface) }])
 }

@@ -1,0 +1,94 @@
+/// The keys of Chromium and its relatives. Each keeps one with the system, and locks every password with what is made of it.
+namespace importer
+
+/// Why there is no key. The first three are answers of their own to the person.
+@derive(Copy, Eq, Show)
+pub enum KeyError {
+    /// The person said no in the system's box.
+    Refused
+    /// The keyring is locked, and stays so.
+    Locked
+    /// The system has none for this browser.
+    Missing
+    /// Nobody waits for it any more.
+    CalledOff
+}
+
+/// Under which names a browser keeps its key: on a Mac its item and the account, on Linux the application.
+struct KeyPlace { service: str, account: str, application: str }
+
+/// `None` for a browser that has no key with the system. A test version uses that of its maker.
+fn key_place(id: str) -> Option<KeyPlace> {
+    // Edge and Helium leave Chromium's own name on Linux.
+    for (start, name, application) in [
+        ("chromium", "Chromium", "chromium"), ("chrome", "Chrome", "chrome"), ("brave", "Brave", "brave"), ("edge", "Microsoft Edge", "chromium")
+        ("vivaldi", "Vivaldi", "vivaldi"), ("opera", "Opera", "opera"), ("helium", "Helium", "chromium"), ("dia", "Dia", "dia"), ("arc", "Arc", "arc")
+        ("aside", "Aside", "aside"), ("island", "Island", "island")
+    ] {
+        if !id.starts_with(start) { continue }
+        let service = if start == "helium" { "Helium Storage Key" } else { "$name Safe Storage" }
+        return .Some(KeyPlace { service, account: name.clone(), application: application.clone() })
+    }
+    .None
+}
+
+priv const MAX_KEY: u64 = 4096
+
+/// Asks the system for the browser's key and waits for the person. `out` is the second end of the question (see
+/// `keys.c`): once nobody has the first any more, this ends.
+pub fn ask_key(id: str, out: i32) -> std.crypto.Secret<std.bytes.Bytes> needs { Locks } fails { KeyError } {
+    let place = key_place(id) ?? fail .Missing
+    let size: i32 = -3
+    let key = provide { std.mem.Arena } {
+        let service = std.ffi.CStr.from_str(place.service) catch { std.Malformed { .. } => fail .Missing }
+        let account = std.ffi.CStr.from_str(place.account) catch { std.Malformed { .. } => fail .Missing }
+        let application = std.ffi.CStr.from_str(place.application) catch { std.Malformed { .. } => fail .Missing }
+        std.crypto.Secret.init_with(std.bytes.Bytes.zeroed(MAX_KEY)) { mut b =>
+            size = Locks.key(out, service, account, application, mut b.slice_mut(0, MAX_KEY))
+            b.truncate(std.num.max(size, 0).to_u64())
+        }
+    }
+    if size > 0 { return key }
+    key.wipe()
+    if size == -1 { fail .Refused }
+    if size == -2 { fail .Locked }
+    if size == -4 { fail .CalledOff }
+    fail .Missing
+}
+
+/// What the passwords are locked with, made of the `secret` the system keeps.
+fn chromium_lock(secret: [u8], system: System) -> std.crypto.Secret<std.bytes.Bytes> {
+    let rounds: u32 = if system == .Mac { 1003 } else { 1 }
+    std.crypto.Secret.init_with(std.bytes.Bytes.zeroed(16)) { mut b =>
+        std.crypto.pbkdf2_hmac_sha1_into(secret, "saltysalt", rounds, mut b.slice_mut(0, 16)) ?? ()
+    }
+}
+
+/// Whether it takes the system's key to open this.
+fn needs_key(sealed: [u8], system: System) -> bool { std.bytes.starts_with(sealed, if system == .Mac { "v10" } else { "v11" }) }
+
+/// Opens one password. `secret` is the key as the system has it, or empty without one. Linux has a fixed one for `v10`, the
+/// same on every computer, and an old mistake of Chromium's made some with an empty one. What has no mark was never locked.
+fn open_chromium(secret: [u8], system: System, sealed: [u8]) -> std.crypto.Secret<std.bytes.Bytes> needs { Locks } fails { LockError } {
+    if sealed.len < 3 || sealed[0] != 118 || sealed[1] != 49 || (system == .Mac && !needs_key(sealed, system)) {
+        if sealed.is_empty() || !std.bytes.is_valid_utf8(sealed) { fail .Wrong }
+        return std.crypto.Secret.init_with(std.bytes.Bytes.with_capacity(sealed.len)) { mut b => b.push_bytes(sealed) }
+    }
+    if !needs_key(sealed, system) && !std.bytes.starts_with(sealed, "v10") { fail .Wrong }
+    let iv: [u8; 16] = [32; 16]
+    for turn in 0..2 {
+        if (turn == 1 && system == .Mac) || (turn == 0 && needs_key(sealed, system) && secret.is_empty()) { continue }
+        let of: [u8] = if turn == 1 { "" } else if needs_key(sealed, system) { secret } else { "peanuts" }
+        let lock = chromium_lock(of, system)
+        let opened = try Cipher.Aes.open(lock.expose_bytes(), iv, sealed[3..sealed.len])
+        lock.wipe()
+        match move opened {
+            .Ok(plain) => {
+                if std.bytes.is_valid_utf8(plain.expose_bytes()) { return plain }
+                plain.wipe()
+            }
+            .Err(why) => if why == .NoCipher { fail why }
+        }
+    }
+    fail .Wrong
+}

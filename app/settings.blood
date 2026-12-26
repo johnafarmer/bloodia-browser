@@ -47,7 +47,7 @@ fn Browser.settings_view(b: Browser, s: u64) -> skin.SettingsView {
     let groups: Vec<skin.SettingGroup> = []
     let search = b.setting_search_view(s)
     if c.search.finds() { search.results = .Some(b.found_view(s, profile, mut groups)) }
-    else if c.section == .Extensions && b.ext.shown { groups = if c.extension_page.is_some() { b.extension_page_groups(s) } else { b.extension_groups(s) } }
+    else if c.section == .Extensions { groups = if c.extension_page.is_some() { b.extension_page_groups(s) } else { b.extension_groups(s) } }
     else { for what in b.settings.list { if what.about.section == c.section && b.settings.shows(what, profile) { b.add_setting(mut groups, what, profile, what.about.title.is_empty()) } } }
     if c.section == .Privacy && !c.search.finds() { groups.push(b.site_list_view(s, profile)) }
     if c.section == .Passwords && !c.search.finds() { groups.append_move(b.login_groups(s)) }

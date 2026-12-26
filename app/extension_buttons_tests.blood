@@ -7,7 +7,6 @@ const BLUE: str = "ccccccccccccccccdddddddddddddddd"
 /// Two tabs, and two extensions that have a button.
 priv fn pressing() -> Browser {
     let b = browsing(2)
-    b.ext.shown = true
     b.has_extensions(DEFAULT_PROFILE, [Extension { pinned: .Some(1), ..plain_extension(BLUE) }, Extension { pinned: .Some(0), ..plain_extension(RED) }])
     let _ = b.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: x.clone(), has_button: true, has_panel: true } for x in [RED, BLUE]] } })
     let _ = b.lets_gather()
@@ -52,7 +51,6 @@ test "buttons are read for the page that shows, on a notice, and never by themse
 
 test "an extension that is off, or has no button, is not asked about" {
     let b = browsing(2)
-    b.ext.shown = true
     b.has_extensions(DEFAULT_PROFILE, [Extension { on: false, ..plain_extension(RED) }, plain_extension(BLUE)])
     assert b.lets_gather() == "nothing"
     assert !b.send(.SelectTab { tab: b.tab_at(0) }).contains("read-buttons")

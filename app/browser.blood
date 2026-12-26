@@ -254,9 +254,10 @@ fn Browser.handle(mut b: Browser, event: Event) {
             b.leaves_surely = false
             if b.focus is .Some(window) { b.give_keyboard(window) }
         }
-        .Refused { page, wish } => b.notify(page, wish)
+        .Refused { page } => b.notify(page)
         .FilePicked { window, kind, path } => b.file_picked(window, kind, path)
         .Imported { news } => b.import_told(news)
+        .LoginHanded { run, n, only_look, answer } => b.login_handed(run, n, only_look, answer)
         .PictureReady => b.picture_ready()
         .PictureFailed => b.picture_failed("Bloodia can't read that picture")
         .PictureUnsaved => b.picture_failed("Bloodia can't save that picture")

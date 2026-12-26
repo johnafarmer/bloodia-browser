@@ -473,7 +473,7 @@ a header of 40, then a gap of 7 with the handle, then the panel, up to the windo
   name in site controls can only be taken back. A site without a safe connection says "(not
   secure)" behind its host. A word the engine never used before reads "Not known". In a box narrower than 380 "Take back
   all" has a line of its own, so that the host always has room. Without any: "No sites yet", and "Most answers you give a site are listed here.". On Linux and macOS alike.
-- **Extensions in settings**, unseen until all of extensions works: which profile it is for, when there are several, with a choice
+- **Extensions in settings:** which profile it is for, when there are several, with a choice
   130 wide whose menu is 232 wide and hangs 5 below it; then "Built in", which is uBlock Origin; then "Added by you", by name, with
   the way to the Chrome Web Store at the title's right. Rows of 66: the extension's icon at 24 with corners of 2, its name at 16, a
   note at 14, its switch, and an arrow of 15: the switch switches, and the rest of the row opens the extension's page. The note says which pages it may read, never less than is true. One that is off has its name in
@@ -482,8 +482,9 @@ a header of 40, then a gap of 7 with the handle, then the panel, up to the windo
   without an icon has the puzzle sign on the pressed color, and uBlock Origin the shield. In a box narrower than 380 the notes take
   the lines they need, and the buttons have lines of their own. Without any: "Nothing added yet", with the way to the store in the box.
 - **One extension's page:** "Extensions" at 16 in secondary text with an arrow leads back, 28 below it the extension's icon at 32 and its
-  name at 34. Then a box for on or off with its own short description on two lines at most, and under titles: what it may do, in rows of
-  46 with an icon, a longer sentence on as many lines as it needs; the sites it may read and change, as three rows of 46 with a check;
+  name at 34. Then a box for on or off with its own short description on two lines at most, and under titles: what it may do, in rows
+  of 46 with an icon, a longer sentence on as many lines as it needs, under "What it was allowed" for one that is off, because its new
+  version can want more; the sites it may read and change, as three rows of 46 with a check;
   where it shows; and more. A part with nothing to say is not there. "Chosen sites" opens beside a bracket like a tab group's: a
   line of 36 for each site with an X, and a field with a frame line at its foot. Why a site was not added stands under the field in
   amber. A site is named as exactly what is allowed: `a.test`, `https://a.test`, or "a.test and every site under it". Removing asks in its

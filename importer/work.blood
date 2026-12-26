@@ -6,21 +6,56 @@ pub struct Work {
     pub what: app.ImportWork
     /// Bloodia's own folder. Copies of databases lie in one of their own inside it while they are read. Without it none is read.
     pub root: Option<str>
+    /// The second end of a question to the person (see `keys.c`), or -1.
+    pub out: i32 = -1
     pub news: app.ImportNews = .Failed { why: .Damaged }
+    /// The box with the passwords that `Unlock` got, or 0. Whoever takes the work back gives it to `open_login` and, in the end
+    /// and whatever happens, to `drop_logins`.
+    pub held: u64 = 0
 }
 
-pub fn Work.run(mut w: Work) needs { Source, SQLite, std.sys.Env, std.sys.Fs } {
+/// Opens login `n` of the box for the engine (see `Passwords.call`). Wipe it as soon as the engine has it.
+pub fn open_login(held: u64, n: u64, only_look: bool) -> std.crypto.Secret<std.bytes.Bytes> needs { Locks } fails { LockError } {
+    std.hot.with_box<Passwords, std.crypto.Secret<std.bytes.Bytes>>(held) { p => p.call(n, only_look)? }
+}
+
+/// Wipes what is in the box. 0 is none.
+pub fn drop_logins(held: u64) {
+    if held == 0 { return }
+    let p = std.hot.box_into_inner<Passwords>(held)
+    p.wipe()
+}
+
+pub fn Work.run(mut w: Work) needs { Locks, Source, SQLite, std.sys.Env, std.sys.Fs } {
     let scratch = scratch_folder(w.root)
     // A copy that a crash has left goes first, whatever is asked.
     if scratch is .Some(folder) { let _ = (try clear_copies(folder)).is_ok() }
-    let news = try { news_of(w.what, scratch)? }
+    if w.what is .Unlock { from } {
+        let (held, news): (u64, app.ImportNews) = try { hold(from, scratch, w.out)? } catch { why => (0, app.ImportNews.NotUnlocked { why }) }
+        w.held = held
+        w.news = move news
+        return
+    }
+    let news = try { news_of(w.what, scratch, w.out)? }
     w.news = match move news {
         .Ok(good) => good
         .Err(why) => .Failed { why: why.trouble() }
     }
 }
 
-priv fn news_of(what: app.ImportWork, scratch: Option<str>) -> app.ImportNews needs { Source, SQLite, std.sys.Env, std.sys.Fs } fails { ReadError } {
+/// The box with the passwords of `from`, and what to say of them.
+priv fn hold(from: app.ImportSource, scratch: Option<str>, out: i32) -> (u64, app.ImportNews) needs { Locks, Source, SQLite } fails { app.PasswordTrouble } {
+    // A question that nobody could call off would hold up the end of the app.
+    if out < 0 { fail .Locked }
+    let p = unlock_passwords(scratch, from, this_system(), out, "")?
+    let news = app.ImportNews.Unlocked { count: p.count(), unreadable: p.unreadable, elsewhere: p.elsewhere }
+    match std.hot.try_box_new_shared<Passwords>(move p) {
+        .Ok(held) => (held, move news)
+        .Err(back) => { back.wipe(); fail .File { why: .NoCopy } }
+    }
+}
+
+priv fn news_of(what: app.ImportWork, scratch: Option<str>, out: i32) -> app.ImportNews needs { Locks, Source, SQLite, std.sys.Env, std.sys.Fs } fails { ReadError } {
     match what {
         .Find => .Found { browsers: if here() is .Some(places) { [f.told() for f in find_browsers(places)] } else { [] } }
         .Extensions { from } => {
@@ -32,6 +67,10 @@ priv fn news_of(what: app.ImportWork, scratch: Option<str>) -> app.ImportNews ne
             .History => history_of(from, scratch)?
             .Tabs => tabs_of(from, scratch)?
         }
+        .CheckKeyring => .Keyring { there: out >= 0 && Locks.keeps_keys(out) == 1 }
+        .CountLogins { from } => .Logins { total: count_logins(from)? }
+        // `Work.run` does it.
+        .Unlock { .. } => fail .Damaged
     }
 }
 
@@ -80,9 +119,11 @@ priv fn scratch_folder(root: Option<str>) -> Option<str> needs { std.sys.Fs } {
     made.ok()
 }
 
+priv fn this_system() -> System { if app.System.current() == .Mac { .Mac } else { .Linux } }
+
 priv fn here() -> Option<Places> needs { std.sys.Env } {
     let home = full_path("HOME")?
-    .Some(Places { system: if app.System.current() == .Mac { .Mac } else { .Linux }, home, config: full_path("XDG_CONFIG_HOME") })
+    .Some(Places { system: this_system(), home, config: full_path("XDG_CONFIG_HOME") })
 }
 
 priv fn full_path(name: str) -> Option<str> needs { std.sys.Env } {
@@ -102,7 +143,7 @@ fn Found.told(f: Found) -> app.OtherBrowser {
         for (kind, told) in [(Kind.Bookmarks, app.ImportKind.Bookmarks), (.History, .History), (.Tabs, .Tabs)] {
             if p.kinds.contains(kind) { kinds.push(told) }
         }
-        profiles.push(app.OtherProfile { folder: p.folder.clone(), name: p.name.clone(), kinds, has_extensions: p.kinds.contains(.Extensions) })
+        profiles.push(app.OtherProfile { folder: p.folder.clone(), name: p.name.clone(), kinds, has_extensions: p.kinds.contains(.Extensions), has_passwords: p.kinds.contains(.Passwords) })
     }
     let family: app.OtherFamily = match f.family { .Chromium => .Chromium, .Arc => .Arc, .Firefox => .Firefox, .Safari => .Safari }
     app.OtherBrowser { id: f.id.clone(), name: f.name.clone(), family, profiles, refused: f.refused }

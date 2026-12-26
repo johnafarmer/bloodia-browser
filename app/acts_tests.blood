@@ -204,16 +204,16 @@ test "the hidden sidebar comes out after a rest at the edge and leaves with the 
     assert b.act_on(.AtEdge { on: false }) == "cover 0"
 }
 
-test "a notice names what was refused, for its time, even when the clock is set back" {
+test "a notice says that something was refused, for its time, even when the clock is set back" {
     let b = browsing(1)
     b.set_clock(100000)
-    assert brief(b.on(.Refused { page: .Some(b.page_at(0)), wish: .Extension })) == "cover 1"
-    assert b.view(b.window(0)).notice == "Bloodia can't add extensions yet"
+    assert brief(b.on(.Refused { page: .Some(b.page_at(0)) })) == "cover 1"
+    assert b.view(b.window(0)).notice == "Bloodia can't do this yet"
     b.set_clock(50000)
     assert b.wake_at() == .Some(54000)
     b.set_clock(54000)
     assert brief(b.on(.Tick)) == "cover 0"
-    assert brief(b.on(.Refused { page: .Some(PageId { n: 999 }), wish: .Other })) == ""
+    assert brief(b.on(.Refused { page: .Some(PageId { n: 999 }) })) == ""
 }
 
 test "the host shown is the one the engine committed, whatever stands before it" {

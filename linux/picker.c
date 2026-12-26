@@ -2,21 +2,12 @@
 // person does. It tells the window's thread through a pipe, and stops when the pipe has no reader any more: closing that end
 // is how a window calls its picker off, at any moment and without waiting.
 #define _GNU_SOURCE
-#include "bus.h"
+#include "calls.h"
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
-#include <string.h>
-#include <time.h>
 
 #define CHOOSER "org.freedesktop.portal.FileChooser"
 #define REQUEST "org.freedesktop.portal.Request"
-#define BUS "org.freedesktop.DBus"
-
-// How long the bus and the portal may take to answer, which D-Bus gives any call. The portal may have to start first.
-#define ANSWER_MS 25000
-// How often the thread looks whether it is still wanted.
-#define BEAT_MS 200
 
 // What `bloodia_picker_read` returns, and the first byte in the pipe. After `Picked` the file's address follows.
 enum { Waiting, Picked, CalledOff, Failed };
@@ -30,48 +21,6 @@ typedef struct {
     bool folder;     // a folder is wanted, not a picture
     char where[];    // the bus
 } Job;
-
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
-static bool called_off(int out) {
-    struct pollfd end = {.fd = out};
-    return poll(&end, 1, 0) > 0;
-}
-
-// The next message, or NULL when the bus is gone, the time is up or nobody waits any more.
-static void *next(void *conn, int out, int64_t until) {
-    bool open = true;
-    while (true) {
-        void *m = bus.connection_pop_message(conn);
-        if (m || !open || now_ms() >= until || called_off(out)) return m;
-        open = bus.connection_read_write(conn, BEAT_MS);
-    }
-}
-
-static bool same(const char *a, const char *b) { return a && b && !strcmp(a, b); }
-
-// Sends the call and returns its answer, or NULL if it failed. Any program on the bus can answer a call it overhears, so only
-// `from` is believed, a name the bus itself gave out, and the bus when it says that the call failed.
-static void *call(void *conn, int out, void *m, const char *from) {
-    uint32_t serial = 0;
-    bool sent = bus.connection_send(conn, m, &serial);
-    bus.message_unref(m);
-    int64_t until = now_ms() + ANSWER_MS;
-    while (sent && (m = next(conn, out, until))) {
-        int type = bus.message_get_type(m);
-        const char *sender = bus.message_get_sender(m);
-        bool answer = ((type == 2 && same(sender, from)) || (type == 3 && (same(sender, from) || same(sender, BUS))))
-            && bus.message_get_reply_serial(m) == serial;
-        if (answer && type == 2) return m;
-        bus.message_unref(m);
-        if (answer) break;
-    }
-    return NULL;
-}
 
 // Pictures only: a(sa(us)), one named group of kinds of file.
 static void add_filters(Iter *options) {
@@ -162,47 +111,6 @@ static void pass_on(int out, void *m) {
     }
 }
 
-static void *ask_bus(const char *what) { return bus.message_new_method_call(BUS, "/org/freedesktop/DBus", BUS, what); }
-
-// Joins the bus, and has it say when the portal ends.
-static bool join(void *conn, int out) {
-    void *m = ask_bus("Hello");
-    if (!m || !(m = call(conn, out, m, BUS))) return false;
-    bus.message_unref(m);
-    bus.bus_add_match(conn, "type='signal',sender='" BUS "',member='NameOwnerChanged',arg0='" DESKTOP "'", NULL);
-    return true;
-}
-
-// Finds the name that only the portal's own connection has, and starts the portal if it does not run yet.
-static bool find_portal(void *conn, int out, char *portal, size_t size) {
-    const char *name = DESKTOP, *owner;
-    uint32_t none = 0;
-    Iter at;
-    void *m = ask_bus("StartServiceByName");
-    if (!m) return false;
-    bus.message_iter_init_append(m, &at);
-    bus.message_iter_append_basic(&at, 's', &name);
-    bus.message_iter_append_basic(&at, 'u', &none);
-    // A portal that was started by hand cannot be started by the bus, and may be there all the same.
-    if ((m = call(conn, out, m, BUS))) bus.message_unref(m);
-    if (!(m = ask_bus("GetNameOwner"))) return false;
-    bus.message_iter_init_append(m, &at);
-    bus.message_iter_append_basic(&at, 's', &name);
-    if (!(m = call(conn, out, m, BUS))) return false;
-    bool found = bus.message_iter_init(m, &at) && text(&at, &owner) && strlen(owner) < size;
-    if (found) strcpy(portal, owner);
-    bus.message_unref(m);
-    return found;
-}
-
-// Whether the message says that `portal` left the bus, and its picker with it.
-static bool portal_ended(void *m, const char *portal) {
-    Iter at;
-    const char *name, *before;
-    return bus.message_is_signal(m, BUS, "NameOwnerChanged") && same(bus.message_get_sender(m), BUS)
-        && bus.message_iter_init(m, &at) && text(&at, &name) && text(&at, &before) && same(before, portal);
-}
-
 // Waits for the person. `asked` is the portal's answer to the call and names the request.
 static void wait_for(void *conn, int out, void *asked, const char *portal) {
     Iter at;
@@ -216,7 +124,7 @@ static void wait_for(void *conn, int out, void *asked, const char *portal) {
         if (bus.message_is_signal(m, REQUEST, "Response") && same(bus.message_get_sender(m), portal) && same(bus.message_get_path(m), request)) {
             pass_on(out, m);
             over = true;
-        } else over = portal_ended(m, portal);
+        } else over = ended(m, portal);
         bus.message_unref(m);
     }
 }
@@ -229,7 +137,7 @@ static void *pick(void *given) {
     if (conn) {
         bus.connection_set_exit_on_disconnect(conn, 0);
         char portal[256];
-        bool found = join(conn, job->out) && find_portal(conn, job->out, portal, sizeof portal);
+        bool found = join(conn, job->out, DESKTOP) && find_owner(conn, job->out, DESKTOP, portal, sizeof portal);
         void *m = found ? open_file(portal, job->parent, job->folder) : NULL;
         if (m && (m = call(conn, job->out, m, portal))) {
             wait_for(conn, job->out, m, portal);

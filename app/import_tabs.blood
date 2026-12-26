@@ -35,12 +35,13 @@ fn Model.new_tabs(m: Model, profile: ProfileId, from: Vec<OtherTab>) -> (Brought
     let new: Vec<OtherTab> = []
     if m.profile_index(profile).is_none() || m.windows.is_empty() { return (Brought { no_room: from.len() }, new) }
     let (open, count) = m.open_pages(profile)
+    let titles = m.titles_of(profile, from)
     // With the group they go into.
     let size = m.saved_size() + 60 + 6 * MAX_NAME
     for t in from {
         let .Some(address) = savable(t.address) else { out.unfit += 1; continue }
         if open.contains(page_key(address).to_owned()) { out.here_already += 1; continue }
-        let title = clip(t.title, MAX_TITLE)
+        let title = clip(if t.title.is_empty() { titles.get_cloned(address) ?? "" } else { t.title }, MAX_TITLE)
         let tab = Tab { id: TabId { n: 0 }, title: title.clone() }
         tab.aim(address)
         let more = tab.saved_size()
@@ -51,6 +52,16 @@ fn Model.new_tabs(m: Model, profile: ProfileId, from: Vec<OtherTab>) -> (Brought
     }
     out.came = new.len()
     (out, new)
+}
+
+/// What the history of the profile calls the tabs that come without a title. Chromium writes down the title of a page only when
+/// the person goes on from it, so just the pages it shows have none, and their history was brought before them.
+priv fn Model.titles_of(m: Model, profile: ProfileId, from: Vec<OtherTab>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let .Some(p) = m.profile_index(profile) else { return out }
+    if !from.any({ t => t.title.is_empty() }) { return out }
+    for v in m.profiles[p].history.pages { out.insert(v.address.clone(), v.title.clone()) }
+    out
 }
 
 /// The pages the profile has open or pinned, by `page_key`, and how many tabs there are in all.

@@ -143,7 +143,7 @@ test "a click on the X11 close button protects the next key even though the mous
         focus_window_x11(handle, window)
         tell(handle, .Did { act: .CloseTab { id: tab.id.n } })
         assert waiting_for(handle, window) == tab.page
-        with_window(handle, window, { mut w => w.hold(.Text { code: 120 }) })
+        with_window(handle, window, { mut w => w.hold(.Text { code: 120 }, .Page { page: tab.page ?? app.PageId { n: 0 } }, true) })
         finish_wait(handle, window, false)
         assert !engine.fake.Fake.log().to_str()?.contains("Input.dispatchKeyEvent")
         emit_tab(second, "windowClose", "{}")

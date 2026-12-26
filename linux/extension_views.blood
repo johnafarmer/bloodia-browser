@@ -285,6 +285,8 @@ fn focus_view(handle: u64, view: app.ViewId) needs { Live } {
     let .Some(window) = window_of_view(handle, view) else { return }
     let native = native_of(handle, view)
     if is_x11(handle) {
+        // It goes with a page that is asked to close, and has the keyboard back if the page stays.
+        if std.hot.with_box<App, bool>(handle, { a => a.window_index(window) is .Some(w) && a.owner_goes(w) }) { return }
         with_window(handle, window, { mut w => w.x11.controls = false; w.x11.page = .None })
         ui.NativeWindowHost.focus_child(host_of_view(handle, view), native)
     } else { focus_native(handle, window, native) }

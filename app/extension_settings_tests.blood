@@ -11,7 +11,6 @@ fn named_extension(id: str, name: str) -> Extension { Extension { name: name.clo
 /// The settings page at Extensions, with two profiles if `two`, before the engine has said anything.
 priv fn at_extensions(two: bool = false) -> Desk {
     let d = linux_desk(1)
-    d.browser.ext.shown = true
     if two { let _ = d.browser.model.make_profile("Work", SEVENTH.n) }
     let _ = d.event(.WindowFocused { window: d.at })
     let _ = d.press(.Char { ch: ',' }, COMMAND)
@@ -41,18 +40,6 @@ priv fn Desk.blank_list(d: Desk) -> skin.NoExtensions {
     .Unreadable
 }
 
-test "while extensions are unseen the section is as it was, and the engine is asked for nothing" {
-    let d = linux_desk(1)
-    let _ = d.press(.Char { ch: ',' }, COMMAND)
-    d.browser.ext.shelves.clear()
-    assert d.browser.act_on(.PickSection { section: .Extensions }) == ""
-    let .Some(v) = d.page() else { assert false; return }
-    assert v.groups.len() == 1 && v.groups[0].body is .Options { of } && of.len() == 1 && of[0].id == "ublock"
-    assert d.browser.missing_faces(d.at).is_empty()
-    let _ = d.browser.act(d.at, .Did { act: .TurnExtension { of: 0, id: BUILT_IN_ID, on: false } })
-    assert !brief(d.browser.take_ops()).contains("keep") && d.browser.count() == 2
-}
-
 test "each row says what the extension may read, the built-in one stands once and first, and the others by name" {
     let d = at_extensions()
     let base = plain_extension(MOTH)
@@ -75,7 +62,6 @@ test "each row says what the extension may read, the built-in one stands once an
 
 test "nothing is said to be missing before the engine has answered, and one that did not is asked again on the next look" {
     let d = linux_desk(1)
-    d.browser.ext.shown = true
     d.browser.ext.shelves.clear()
     let _ = d.press(.Char { ch: ',' }, COMMAND)
     assert d.browser.act_on(.PickSection { section: .Extensions }) == "list-downloads, list-extensions 0" && d.blank_list() == .Waiting
@@ -103,7 +89,7 @@ test "a switch turns off the extension it stands beside, by pointer and by key, 
     after[2].on = false
     d.has(after)
     assert d.rows()[2] == "Quill: Off"
-    for _stop in 0..30 { if v.control(LAMP) == .Some(d.scene.focused()) { break }; let _ = d.press(.Tab, NONE) }
+    for _stop in 0..60 { if v.control(LAMP) == .Some(d.scene.focused()) { break }; let _ = d.press(.Tab, NONE) }
     // The row opens the page, and its switch comes next.
     let _ = d.press(.Tab, NONE)
     assert d.press(.Space, NONE).starts_with("set_enabled 0 {enabled:true}")

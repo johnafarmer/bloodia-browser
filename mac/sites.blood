@@ -7,6 +7,7 @@ enum Served {
     Clear { profile: app.ProfileId, call: app.ClearCall }
     Logins { window: app.WindowId, opening: u64, call: app.LoginCall }
     Extensions { what: ExtensionAnswer }
+    Login { run: u64, n: u64, only_look: bool }
 }
 
 fn number_for(handle: u64, who: Served) -> u64 {
@@ -55,6 +56,7 @@ fn served(handle: u64, number: u64, reply: str) needs { Live } {
         .Sites { profile, call } => tell(handle, .SitesReplied { profile, call: call.clone(), reply: reply.clone() })
         .Clear { profile, call } => tell(handle, .ClearReplied { profile, call: call.clone(), reply: reply.clone() })
         .Logins { window, opening, call } => tell(handle, login_event(window, opening, call, reply))
+        .Login { run, n, only_look } => tell(handle, .LoginHanded { run, n, only_look, answer: .Replied { reply: reply.clone() } })
         .Extensions { what } => if extensions_answered(what, reply) is .Some(event) { tell(handle, event) }
     } }
 }

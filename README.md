@@ -15,11 +15,11 @@ Bloodia is in active development, and this repository gets the latest several ti
 
 ## What works
 
-Sidebar tabs with groups and pins, split view, command bar, profiles, session restore, downloads, find in page, site permissions, searchable settings, and ads and trackers blocked by uBlock Origin, on from the start. Runs on Linux (X11 and Wayland) and Apple Silicon Macs.
+Sidebar tabs with groups and pins, split view, command bar, profiles, session restore, downloads, find in page, site permissions, searchable settings, extensions from the Chrome Web Store, and ads and trackers blocked by uBlock Origin, on from the start. Runs on Linux (X11 and Wayland) and Apple Silicon Macs.
 
 On a Mac it also saves passwords. On Linux it does not.
 
-**On the way:** extensions, import from other browsers, bookmarks, a history page, private windows, and shortcuts you can change.
+**On the way:** import from other browsers, bookmarks, a history page, private windows, and shortcuts you can change.
 
 ## Try it
 

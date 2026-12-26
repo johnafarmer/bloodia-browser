@@ -86,12 +86,17 @@ struct X11 {
     page: Option<app.PageId> = .None
     /// How long the held key waits for the page to have the keyboard.
     until: Option<u64> = .None
+    /// Until when a further press counts as one of those that waited. X11 keeps them in line and does not say since when.
+    late_until: u64 = 0
     /// When the pages lose the ground they have while they get larger.
     ground_until: Option<u64> = .None
 }
 
 /// Longer than the engine takes to cut a page's shape.
 priv const GROUND_MS: u64 = 500
+
+/// Shorter than from one press to the next of a person who has seen what came up.
+priv const LATE_MS: u64 = 100
 
 /// Every key on the desktop waits meanwhile, so a page that never takes the keyboard cannot hold them for long. It is less
 /// than the 660 ms after which X itself starts to repeat the key.
@@ -158,6 +163,12 @@ fn resume_x11(handle: u64, window: app.WindowId) -> bool needs { Live } {
             return false
         }
         if now < x.press_until { return false }
+        // It is for a page that has yet to come, and the one on the screen may not have it. If that takes too long nothing gets it.
+        if std.hot.with_box<App, bool>(handle, { a => a.window_index(window) is .Some(i) && !a.takes_typing(i, a.browser.key_owner(window)) }) {
+            if page_may_come(handle, window, x, now) { return false }
+            with_window(handle, window, { mut w => w.x11.until = .None })
+            return ui.NativeWindowHost.resume_keyboard(w.host, 0) != 0
+        }
         if x.press_until != 0 { with_window(handle, window, { mut w => w.x11.over_controls = false; w.x11.press_until = 0 }) }
         let result = ui.NativeWindowHost.replay_child_key(w.host)
         if result == 2 { return true }
@@ -171,8 +182,24 @@ fn resume_x11(handle: u64, window: app.WindowId) -> bool needs { Live } {
         // The page gets the keyboard back at the release, and this key with it.
         if page_may_come(handle, window, x, now) { return false }
     }
-    with_window(handle, window, { mut w => w.x11.until = .None })
-    ui.NativeWindowHost.resume_keyboard(w.host, 1) != 0
+    // One that waited may be typed in a field of Bloodia's, and not press anything there.
+    let late = x.controls && (x.until.is_some() || now < x.late_until) && !types_in_field(handle, window)
+    with_window(handle, window, { mut w => w.x11.until = .None; if late { w.x11.late_until = now + LATE_MS } })
+    ui.NativeWindowHost.resume_keyboard(w.host, if late { 0 } else { 1 }) != 0
+}
+
+/// The keyboard is about to change hands, and other steps may come first. What had it gets no further press: the window holds
+/// them meanwhile.
+fn leave_owner_x11(handle: u64) needs { Live } {
+    for window in window_ids(handle) {
+        let leaves = std.hot.with_box<App, bool>(handle) { a =>
+            let .Some(w) = a.window_index(window) else { return false }
+            let x = a.windows[w].x11
+            let stays = if x.page is .Some(page) { a.browser.key_owner(window) == (.Page { page }) } else { false }
+            !x.controls && !stays && a.hands_over(window)
+        }
+        if leaves { focus_window_x11(handle, window) }
+    }
 }
 
 /// Whether the held key still waits for the page. The first time it also has a turn come when that is over.
@@ -183,7 +210,7 @@ priv fn page_may_come(handle: u64, window: app.WindowId, x: X11, now: u64) -> bo
     true
 }
 
-priv fn held_chord(host: u64) -> app.Chord needs { ui.NativeWindowHost } {
+fn held_chord(host: u64) -> app.Chord needs { ui.NativeWindowHost } {
     let name = std.buf.filled<u8>(64, 0)
     let found = {
         let into: [u8] = std.buf.slice_mut<u8>(mut name, 0, 64)

@@ -53,7 +53,7 @@ priv fn event_of(n: Notice, text: str) -> Option<app.Event> {
         17 => return .Some(.WindowBlurred { window: app.WindowId { n: n.window } })
         18 => {
             let from: Option<app.PageId> = if n.page == 0 { .None } else { .Some(page) }
-            return .Some(.Refused { page: from, wish: .Other })
+            return .Some(.Refused { page: from })
         }
         40 => return app.extension_news(text)
         41 => return .Some(extension_question(n.page, text))

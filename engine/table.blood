@@ -46,6 +46,7 @@ priv struct WindowSurface {
 pub extern service Calls {
     @indirect priv fn host_call(fp: u64, verb: std.ffi.CStr, args: std.ffi.CStr, window: u64, reply: std.ffi.CFn<fn(u64, Option<std.ffi.CStr>) -> ()>, context: u64);
     @indirect priv fn engine_call(fp: u64, name: std.ffi.CStr, profile: std.ffi.CStr, args: std.ffi.CStr, reply: std.ffi.CFn<fn(u64, Option<std.ffi.CStr>) -> ()>, context: u64);
+    @indirect priv fn engine_call_bytes(fp: u64, name: std.ffi.CStr, profile: std.ffi.CStr, @ptr args: [u8], reply: std.ffi.CFn<fn(u64, Option<std.ffi.CStr>) -> ()>, context: u64);
     @indirect priv fn set_event_sink(fp: u64, sink: Option<std.ffi.CFn<fn(u64, Option<std.ffi.CStr>, Option<std.ffi.CStr>) -> ()>>, context: u64);
     @indirect priv fn post_task(fp: u64, delay_us: u64, task: std.ffi.CFn<fn(u64) -> ()>, context: u64) -> i32;
     @indirect priv fn watch_fd(fp: u64, fd: i32, interest: u32, ready: std.ffi.CFn<fn(u64, i32, u32) -> ()>, context: u64) -> u64;
@@ -135,6 +136,14 @@ pub fn Table.host_call(t: Table, verb: str, args: str, window: u64, reply: std.f
 pub fn Table.engine_call(t: Table, name: str, profile: str, args: str, reply: std.ffi.CFn<fn(u64, Option<std.ffi.CStr>) -> ()>, context: u64) needs { Calls, std.Unsafe } fails { std.Malformed } {
     provide { std.mem.Arena } {
         Calls.engine_call(t.slot(ENGINE_CALL), std.ffi.CStr.from_str(name)?, std.ffi.CStr.from_str(profile)?, std.ffi.CStr.from_str(args)?, reply, context)
+    }
+}
+
+/// `engine_call` for something secret: `args` is not copied. It is JSON and ends with a zero.
+pub fn Table.engine_call_secret(t: Table, name: str, profile: str, args: [u8], reply: std.ffi.CFn<fn(u64, Option<std.ffi.CStr>) -> ()>, context: u64) needs { Calls, std.Unsafe } fails { std.Malformed } {
+    if args.is_empty() || args[args.len - 1] != 0 { fail std.Malformed { at: args.len } }
+    provide { std.mem.Arena } {
+        Calls.engine_call_bytes(t.slot(ENGINE_CALL), std.ffi.CStr.from_str(name)?, std.ffi.CStr.from_str(profile)?, args, reply, context)
     }
 }
 

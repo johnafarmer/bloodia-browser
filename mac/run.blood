@@ -27,6 +27,10 @@ struct App {
     calls_made: u64 = 0
     /// The box of the work under way, or 0.
     work: u64 = 0
+    /// The end of the question that work may ask the person, or -1. Closing it calls the question off.
+    mine: i32 = -1
+    /// The box of the passwords that are coming over, or 0.
+    passwords: u64 = 0
     busy: bool = false
     again: bool = false
 }
@@ -45,7 +49,7 @@ struct Win {
     flowing: bool = false
 }
 
-bundle Live = { Mac, Extensions, ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+bundle Live = { Mac, Extensions, importer.Locks, ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 
 fn App.window_index(a: App, window: app.WindowId) -> Option<u64> { a.windows.find_index { w => w.id == window } }
 
@@ -95,7 +99,8 @@ priv fn random() -> u64 needs { std.sys.Random } {
 }
 
 fn stop(handle: u64) needs { Live } {
-    let _ = end_work(handle)
+    if end_work(handle) is .Some(task) { if task.import is .Some(i) { importer.drop_logins(i.held) } }
+    end_passwords(handle)
     let a = std.hot.box_into_inner<App>(handle)
     if a.store is .Some(_) { a.save_all() }
     for w in mut a.windows { w.window.close() }
@@ -379,6 +384,8 @@ priv fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         .RefuseOffer { adopt } => Mac.refuse(offer_number(adopt))
         .AskFile { window, kind } => Mac.ask_file(window.n, kind == .Folder)
         .Import { work } => read_for_import(handle, work)
+        .HandLogin { profile, run, n, only_look } => hand_login(handle, ready_name(handle, profile), run, n, only_look)
+        .EndPasswords => end_passwords(handle)
         .UsePicture { file, whole } => use_picture(handle, file, whole)
         .DropPicture => drop_picture(handle)
         .Extend { profile, extension, on } => extend(profile, ready_name(handle, profile), extension, on)

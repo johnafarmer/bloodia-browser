@@ -105,20 +105,10 @@ enum Listed {
 @derive(Copy, Eq, Show)
 enum Hold { Nowhere, Bar { n: u64 }, Menu { active: Option<u64> }, Extensions { row: Option<u64> }, Question { n: u64, ready: bool, failed: bool }, Controls { clearing: bool }, Find, Strip { n: u64, ready: bool, at: skin.Reply }, Home { tab: TabId }, Settings { tab: TabId, section: skin.Section, sent: u64 }, KeepLogin { n: u64 } }
 
-/// What a page wanted and Bloodia refused.
-@derive(Copy, Eq, Show)
-pub enum Wish { Extension, Other }
-
-priv fn Wish.notice(w: Wish) -> str {
-    match w {
-        .Extension => "Bloodia can't add extensions yet"
-        .Other => "Bloodia can't do this yet"
-    }
-}
-
-fn Browser.notify(mut b: Browser, page: Option<PageId>, wish: Wish) {
+/// Bloodia refused what a page wanted, and says so.
+fn Browser.notify(mut b: Browser, page: Option<PageId>) {
     let window: Option<WindowId> = if page is .Some(p) { if b.live(p) is .Some(i) { .Some(b.pages[i].window) } else { return } } else { b.focus }
-    b.say(window ?? return, wish.notice())
+    b.say(window ?? return, "Bloodia can't do this yet")
 }
 
 /// Shows a line at the window's foot for a while.

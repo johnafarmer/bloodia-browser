@@ -1,6 +1,6 @@
 namespace importer
 
-priv fn done(what: app.ImportWork, root: Option<str>) -> app.ImportNews needs { Source, SQLite, std.sys.Env, std.sys.Fs } {
+priv fn done(what: app.ImportWork, root: Option<str>) -> app.ImportNews needs { Locks, Source, SQLite, std.sys.Env, std.sys.Fs } {
     let w = Work { what: what.clone(), root: root.clone() }
     w.run()
     let Work { news, .. } = move w
@@ -8,7 +8,7 @@ priv fn done(what: app.ImportWork, root: Option<str>) -> app.ImportNews needs { 
 }
 
 test "each kind is read from where it is, and what can't be says why" {
-    provide { std.Unsafe } { provide { Source, SQLite, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.Unsafe } { provide { Locks, Source, SQLite, std.sys.SystemEnv, std.sys.SystemFs } {
         let dir = std.r#test.TempDir.with_prefix("import")?
         defer dir.close_quiet()
         let h = std.sys.Fs.resolve(dir.path())?
@@ -33,6 +33,6 @@ test "a browser is told of with only the kinds that can be read" {
     let all = [Kind.Bookmarks, .History, .Tabs, .Passwords, .Extensions].to_vec()
     for (family, want) in [(Family.Chromium, 3u64), (.Firefox, 3), (.Arc, 3), (.Safari, 3)] {
         let told = (Found { id: "x", name: "X", family, profiles: [Profile { folder: "/x", name: "x", kinds: all.clone() }], refused: false }).told()
-        assert told.profiles[0].kinds.len() == want && told.profiles[0].has_extensions
+        assert told.profiles[0].kinds.len() == want && told.profiles[0].has_extensions && told.profiles[0].has_passwords
     }
 }

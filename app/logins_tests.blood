@@ -305,7 +305,7 @@ test "what is found takes the section's place, so the section locks" {
     let _ = b.on(.WindowFocused { window: b.window(0) })
     let old = b.opening()
     let _ = b.does(.ShowLogin { n: b.logins()[0].n })
-    assert b.looks_for("password") == "end-logins" && b.screens[0].chrome.logins.is_none()
+    assert b.looks_for("password") == "list-extensions 0, end-logins" && b.screens[0].chrome.logins.is_none()
     b.reveals_in(old, 0)
     assert b.does(.ClearSettingSearch) == "logins ac_passwords_list"
     let _ = b.logins_answer(.List, SAVED)
