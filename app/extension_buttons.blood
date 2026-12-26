@@ -43,6 +43,14 @@ pub struct ExtensionView {
     pub page: PageId
     /// How large it wants to be, once it has said so.
     pub size: Option<(u32, u32)> = .None
+    /// The person sees it.
+    pub open: bool = false
+    /// When it opens though it has not said its size.
+    due: Option<u64> = .None
+    /// It has the keyboard while its window has.
+    typing: bool = false
+    /// What the platform was last told.
+    placed: Option<PageFrame> = .None
 }
 
 /// The engine answers for this many at once.
@@ -159,14 +167,16 @@ priv fn Browser.open_view(mut b: Browser, window: WindowId, page: PageId, kind: 
     if b.extension_view(window, kind) is .Some(old) { b.close_view(old.id) }
     b.ext.last_view += 1
     let view = ViewId { n: b.ext.last_view }
-    b.ext.views.push(ExtensionView { id: view, window, kind, extension: id.clone(), page })
-    b.out.push(.Extension { op: .OpenView { view, window, page, profile: b.ext.rows[i].profile, address: address.clone(), kind } })
+    let (popup, profile) = (kind == .Popup, b.ext.rows[i].profile)
+    if popup { if b.screen(window) is .Some(s) { b.close_panels(s) } }
+    let due: Option<u64> = if popup { .Some(b.clock + SIZE_MS) } else { .None }
+    b.ext.views.push(ExtensionView { id: view, window, kind, extension: id.clone(), page, due, typing: popup && b.ext.popup_takes_keys })
+    b.out.push(.Extension { op: .OpenView { view, window, page, profile, address: address.clone(), kind } })
+    if popup { b.hang_popup(window, view) }
 }
 
 fn Browser.close_view(mut b: Browser, view: ViewId) {
-    if !b.ext.views.any({ v => v.id == view }) { return }
-    b.ext.views.retain { v => v.id != view }
-    b.out.push(.Extension { op: .CloseView { view } })
+    if b.forget_view(view) { b.out.push(.Extension { op: .CloseView { view } }) }
 }
 
 /// Puts the window's popup away. A side panel stays.
@@ -178,8 +188,12 @@ priv const MOST_WIDTH: u32 = 800
 priv const MOST_HEIGHT: u32 = 600
 
 fn Browser.view_sized(mut b: Browser, view: ViewId, width: u32, height: u32) {
-    for v in mut b.ext.views { if v.id == view { v.size = .Some((std.num.clamp(width, LEAST_SIDE, MOST_WIDTH), std.num.clamp(height, LEAST_SIDE, MOST_HEIGHT))) } }
+    let size = (std.num.clamp(width, LEAST_SIDE, MOST_WIDTH), std.num.clamp(height, LEAST_SIDE, MOST_HEIGHT))
+    for v in mut b.ext.views { if v.id == view { v.size = .Some(size); v.open = true; v.due = .None } }
 }
 
 /// It closed itself, or never opened.
-fn Browser.view_closed(mut b: Browser, view: ViewId) { b.ext.views.retain { v => v.id != view } }
+fn Browser.view_closed(mut b: Browser, view: ViewId) {
+    let .Some(v) = b.ext.views.find { v => v.id == view } else { return }
+    if b.forget_view(view) && v.kind == .Popup { b.give_keyboard(v.window) }
+}

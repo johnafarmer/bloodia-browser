@@ -22,6 +22,8 @@ pub struct WindowView {
     pub sidebar: SidebarView
     /// What the page on screen asks. The page goes below it, in `page_box`.
     pub strip: Option<StripView> = .None
+    /// The offer to keep a password, for the page the person is in.
+    pub offer: Option<OfferView> = .None
     /// Site controls, open. A menu over it is one of its choices.
     pub controls: Option<ControlsView> = .None
     pub menu: Option<MenuView> = .None
@@ -30,6 +32,8 @@ pub struct WindowView {
     pub find: Option<FindView> = .None
     /// The downloads list, while it is open.
     pub downloads: Option<DownloadsView> = .None
+    /// An extension's popup, while its frame is open.
+    pub popup: Option<PopupView> = .None
     /// One line about something Bloodia did not do, like "Bloodia can't do this yet". Take it away after `NOTICE_MS`.
     pub notice: str = ""
     /// Shortcuts that work wherever the keyboard is in the window, over a menu and the command bar too. Each comes back
@@ -278,6 +282,19 @@ pub enum Act {
     /// The gear, which opens the settings page.
     OpenSettings
     EditAddress
+    UnlockLogins
+    /// Row `n` of the saved passwords: its eye, its copy button, and its bin, which asks first.
+    ShowLogin { n: u64 }
+    CopyLogin { n: u64 }
+    AskToDelete { n: u64 }
+    KeepLogin
+    DeleteLogin { n: u64 }
+    /// Row `n` of the sites that are never offered for.
+    AllowSite { n: u64 }
+    EditLogins { edit: Edit }
+    /// An answer to offer `n`.
+    AnswerOffer { n: u64, reply: OfferPress }
+    PickUser { n: u64, user: u64 }
     /// The icon at the end of the address, which opens site controls or closes them.
     OpenControls
     CloseControls
@@ -385,6 +402,9 @@ pub enum Act {
     ShowDownloadsFolder
     ScrollDownloads { by: f32 }
     PickDownload { id: u64, act: DownloadAct }
+    ClosePopup
+    /// The gear in a popup's frame.
+    OpenPopupSettings
     /// A press on the title bar, which moves the window if it turns into a drag. `LetGo` follows.
     MoveWindow
     LetGo

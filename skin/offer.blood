@@ -1,0 +1,97 @@
+/// The offer to keep a password, under the address. A framed panel that hangs from it and stays until it is answered.
+namespace skin
+
+@derive(Eq)
+pub struct OfferView {
+    /// The offer's number, which a press names.
+    pub n: u64
+    /// Whether the buttons work yet. They look the same before.
+    pub ready: bool = true
+    /// It takes the place of a password that is saved already.
+    pub changed: bool = false
+    /// From the engine, like the address line's.
+    pub host: str
+    pub user: str = ""
+    /// The user names with a saved password here. With two or more the person picks one.
+    pub users: Vec<str> = []
+    pub picked: u64 = 0
+    /// The host the person signed in with in place of a password. Empty otherwise.
+    pub through: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum OfferPress { Keep, Never, Later }
+
+priv const OFFER_W: f32 = 420.0
+priv const USER_ROW: f32 = 32.0
+
+fn OfferView.picks(o: OfferView) -> bool { o.changed && o.users.len() > 1 }
+
+priv fn OfferView.height(o: OfferView) -> f32 { if o.picks() { 170.0 + o.users.len().to_f32() * USER_ROW } else { 218.0 } }
+
+/// The panel's box. Its top line lies on the address line's bottom one.
+pub fn offer_box(win: WindowView, o: OfferView, w: f32, h: f32) -> ui.Rect {
+    hung_box(w, h, parts(win.frame, win.side, 0).pins - 1.0, OFFER_W, o.height())
+}
+
+fn offer(mut v: ui.View<Act>, win: WindowView, o: OfferView, look: Look) {
+    let at = offer_box(win, o, look.w, look.h)
+    if win.side_shown || win.peek { if cut_row(win.frame, win.side, win.sidebar, at.bottom()) is .Some(rest) { fill(mut v, "offer-cut", rest, look.p.chrome) } }
+    // No two offers share a button, nor does an offer before and after its wait: what is pressed on one is let go on none.
+    framed(mut v, if o.ready { "offer-${o.n}" } else { "offer-${o.n}-waits" }, at, look) { mut v => offer_scroll(mut v, o, at, look) }
+}
+
+/// A window too low for the panel scrolls it.
+priv fn offer_scroll(mut v: ui.View<Act>, o: OfferView, at: ui.Rect, look: Look) {
+    let whole = ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: o.height() } }
+    v.scroll("all", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h } }) { mut v => v.stack("page", whole) { mut v => offer_page(mut v, o, at.w, look) } }
+}
+
+priv fn offer_page(mut v: ui.View<Act>, o: OfferView, w: f32, look: Look) {
+    let p = look.p
+    let n = o.n
+    let plain = Ink { size: 15.5, color: p.bright, under: p.overlay, under_end: p.overlay }
+    let note = Ink { size: 14.5, ..Ink { color: p.second, ..plain } }
+    icon(mut v, "key", icons.KEY, ui.Rect.new(20.0, 21.0, 16.0, 16.0), p.icon)
+    words(mut v, "ask", if o.changed { "Update the saved password for" } else { "Save this password for" }, ui.Rect.new(46.0, 18.0, w - 66.0, 22.0), Ink { size: 15.5, ..note })
+    host(mut v, o.host, ui.Rect.new(46.0, 44.0, w - 66.0, 28.0), Ink { size: 21.0, ..plain })
+    let foot: f32 = o.height() - 52.0
+    if o.picks() {
+        words(mut v, "which", "Which user name is it for?", ui.Rect.new(20.0, 79.0, w - 40.0, 20.0), note)
+        for i in 0..o.users.len() { user_row(mut v, o, i, ui.Rect.new(10.0, 102.0 + i.to_f32() * USER_ROW, w - 20.0, USER_ROW), look) }
+    } else {
+        let (what, value) = if o.through.is_empty() { ("Password", "") } else { ("Signed in with", o.through.clone()) }
+        let name = if o.user.is_empty() { "No user name" } else { one_line(o.user) }
+        for (key, label, says, y) in [("user", "User name", name, 86.0f32), ("secret", what, value, 120.0)] {
+            words(mut v, "$key-label", label, ui.Rect.new(20.0, y, 110.0, 22.0), note)
+            words(mut v, "$key-value", says, ui.Rect.new(118.0, y, w - 138.0, 22.0), if key == "user" && o.user.is_empty() { note } else { plain })
+            // Always as many dots, so they do not tell how long it is.
+            if says.is_empty() { dots(mut v, 118.0, y + 9.5, 8.0, 4.0, p.bright) }
+            fill(mut v, "$key-line", ui.Rect.new(20.0, y + 28.0, w - 40.0, 1.0), p.line)
+        }
+    }
+    let yes = if o.changed { "Update" } else { "Save" }
+    let (yes_w, later_w) = (30.0 + words_width(mut v, yes, plain).ceil(), 30.0 + words_width(mut v, "Not now", plain).ceil())
+    text_button(mut v, "yes", yes, ui.Rect.new(w - 20.0 - yes_w, foot, yes_w, 32.0), true, .AnswerOffer { n, reply: .Keep }, look)
+    text_button(mut v, "later", "Not now", ui.Rect.new(w - 30.0 - yes_w - later_w, foot, later_w, 32.0), false, .AnswerOffer { n, reply: .Later }, look)
+    if o.changed { return }
+    let never_w = words_width(mut v, "Never for this site", note).ceil()
+    place(mut v, "never", ui.Rect.new(20.0, foot, never_w, 32.0), ui.StyleId.none()) { mut v =>
+        press(mut v, "Never for this site", never_w, 32.0, look, false, .AnswerOffer { n, reply: .Never })
+        let over = v.hover_within(v.scope_id())
+        words(mut v, "text", "Never for this site", ui.Rect.new(0.0, 0.0, never_w + 24.0, 32.0), if over { Ink { color: p.bright, ..note } } else { note })
+    }
+}
+
+priv fn user_row(mut v: ui.View<Act>, o: OfferView, i: u64, at: ui.Rect, look: Look) {
+    let p = look.p
+    let key = "user-$i"
+    let on = i == o.picked
+    let under = if on || v.hover_within(v.scope_id().child(key).child("in")) { p.pressed } else { p.overlay }
+    let name = one_line(o.users[i])
+    place(mut v, key, at, v.style(ui.Style { radius: 3.0, bg: .Some(under) })) { mut v =>
+        press(mut v, name, at.w, at.h, look, false, .PickUser { n: o.n, user: i })
+        if on { icon(mut v, "check", icons.CHECK, ui.Rect.new(10.0, 9.0, 14.0, 14.0), p.icon) }
+        words(mut v, "name", name, ui.Rect.new(36.0, 0.0, at.w - 46.0, at.h), Ink { size: 15.5, color: if on { p.bright } else { p.text }, under, under_end: under })
+    }
+}

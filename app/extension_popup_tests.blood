@@ -1,0 +1,216 @@
+/// The popup's frame, its page's place and the keyboard, without an engine. `extension_buttons_tests.blood` has what opens and
+/// closes one.
+namespace app
+
+priv const TIMER: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+
+/// Two tabs, the second shown, and an extension with a button there.
+priv fn with_timer() -> Browser {
+    let b = browsing(2)
+    b.set_clock(10000)
+    b.has_extensions(DEFAULT_PROFILE, [plain_extension(TIMER)])
+    let _ = b.on(.Extension { news: .Buttons { page: b.page_at(1), buttons: [] } })
+    let _ = b.on(.Extension { news: .Parts { profile: DEFAULT_PROFILE, parts: [ExtensionParts { id: TIMER, has_button: true, has_panel: false }] } })
+    b.has_button()
+    // All that waits a moment to be asked for is asked for.
+    while b.wake_at() is .Some(at) { b.set_clock(at); let _ = b.on(.Tick) }
+    b
+}
+
+priv fn Browser.has_button(mut b: Browser) {
+    let page = b.shown_page(b.window(0)) ?? PageId { n: 0 }
+    let _ = b.on(.Extension { news: .Buttons { page, buttons: [ExtensionButton { id: TIMER, popup: "chrome-extension://$TIMER/p.html" }] } })
+}
+
+/// The person presses the button, and the engine opens the popup.
+priv fn Browser.pops(mut b: Browser) -> str {
+    let _ = b.send(.UseExtension { profile: DEFAULT_PROFILE, act: .Press { id: TIMER } })
+    brief(b.on(.Extension { news: .Pressed { page: b.shown_page(b.window(0)) ?? PageId { n: 0 }, extension: TIMER, opens: .Some(.Popup) } }))
+}
+
+priv fn Browser.sized(mut b: Browser, view: u64, width: u32, height: u32) -> str { brief(b.on(.Extension { news: .ViewSized { view: ViewId { n: view }, width, height } })) }
+
+priv fn Browser.frame_size(b: Browser) -> Option<(f32, f32, bool)> { if b.view(b.window(0)).popup is .Some(p) { .Some((p.w, p.h, p.here)) } else { .None } }
+
+test "the frame comes with the page's first size, the page goes where it says, and both follow it" {
+    let b = with_timer()
+    assert b.pops() == "open-view 1 Popup chrome-extension://$TIMER/p.html, focus-window"
+    assert b.frame_size().is_none() && b.screens[0].chrome.covers.is_empty()
+    assert b.sized(1, 240, 176) == "cover 1, place-view 1 34.0 201.0 240.0 176.0"
+    assert b.frame_size() == .Some((240.0, 176.0, true)) && b.view(b.window(0)).popup is .Some(p) && p.name == "It"
+    // The same word again changes nothing.
+    assert b.sized(1, 240, 176) == ""
+    assert b.sized(1, 240, 300).contains("place-view 1 34.0 201.0 240.0 300.0")
+    assert b.wake_at().is_none()
+}
+
+test "without a size the frame opens after a moment, empty, as large as it was the last time" {
+    let b = with_timer()
+    let _ = b.pops()
+    assert b.wake_at() == .Some(b.clock + SIZE_MS)
+    b.set_clock(b.clock + SIZE_MS)
+    let ops = brief(b.on(.Tick))
+    assert b.frame_size() == .Some((268.0, 160.0, false)) && !ops.contains("place-view")
+    assert b.sized(1, 300, 200).contains("place-view 1 ")
+    let _ = b.send(.Did { act: .ClosePopup })
+    let _ = b.pops()
+    b.set_clock(b.clock + SIZE_MS)
+    let _ = b.on(.Tick)
+    assert b.frame_size() == .Some((300.0, 200.0, false))
+}
+
+test "the clock going back does not keep the frame away for longer" {
+    let b = with_timer()
+    let _ = b.pops()
+    b.set_clock(5000)
+    assert b.wake_at() == .Some(5000 + SIZE_MS)
+}
+
+test "on Linux it is typed in after a press in it, and on macOS at once" {
+    let b = with_timer()
+    let w = b.window(0)
+    let _ = b.pops()
+    let _ = b.sized(1, 240, 176)
+    assert b.keyboard_page(w).is_none()
+    assert brief(b.on(.WindowFocused { window: w })) == "focus-window"
+    assert brief(b.on(.Extension { news: .ViewPressed { view: ViewId { n: 1 } } })) == "focus-view 1"
+    // Coming back to the window comes back to it.
+    let _ = b.on(.WindowBlurred { window: w })
+    assert brief(b.on(.WindowFocused { window: w })).contains("focus-view 1")
+    let m = with_timer()
+    m.ext.popup_takes_keys = true
+    assert m.pops() == "open-view 1 Popup chrome-extension://$TIMER/p.html, focus-view 1"
+}
+
+test "the page has the keyboard back, once, however the popup goes" {
+    for way in 0..5 {
+        let b = with_timer()
+        let w = b.window(0)
+        let (one, two) = (b.page_at(0).n, b.page_at(1).n)
+        let _ = b.pops()
+        let _ = b.sized(1, 240, 176)
+        let _ = b.on(.Extension { news: .ViewPressed { view: ViewId { n: 1 } } })
+        let ops = match way {
+            0 => b.send(.Did { act: .ClosePopup })
+            1 => brief(b.on(.KeyPressed { window: w, chord: Chord { key: "Escape" } }))
+            2 => brief(b.on(.Extension { news: .ViewClosed { view: ViewId { n: 1 } } }))
+            3 => brief(b.on(.PagePressed { window: w, page: .Some(b.page_at(1)) }))
+            _ => b.send(.SelectTab { tab: b.tab_at(0) })
+        }
+        let to = if way == 4 { one } else { two }
+        assert ops.split("focus ").len() == 2 && ops.contains("focus $to") && !ops.contains("focus-w") && !ops.contains("focus-v")
+        assert ops.contains("close-view 1") == (way != 2)
+        assert b.frame_size().is_none() && b.screens[0].chrome.covers.is_empty() && b.keyboard_page(w) == .Some(PageId { n: to })
+    }
+}
+
+test "any other panel takes its place" {
+    for command in [Command.OpenCommandBar, .OpenProfileMenu, .OpenDownloads, .FindInPage, .OpenSettings] {
+        let b = with_timer()
+        let _ = b.pops()
+        let _ = b.sized(1, 240, 176)
+        let ops = b.send(.Do { command })
+        assert (command, ops.contains("close-view 1")) == (command, true)
+    }
+}
+
+test "a download that begins leaves it open" {
+    let b = with_timer()
+    let _ = b.pops()
+    let _ = b.sized(1, 240, 176)
+    b.hears(coming("a"))
+    assert b.frame_size().is_some() && b.screens[0].chrome.downloads.is_none()
+}
+
+test "it gets the room there is, moves with the window, and closes with a word when there is none" {
+    let b = with_timer()
+    let w = b.window(0)
+    let _ = b.pops()
+    let ops = b.sized(1, 800, 600)
+    // The window is 800 by 600.
+    assert ops.contains(" 757.0 376.0")
+    assert brief(b.on(.WindowResized { window: w, width: 700.0, height: 600.0 })).contains(" 657.0 376.0")
+    let gone = brief(b.on(.WindowResized { window: w, width: 700.0, height: 200.0 }))
+    assert gone.contains("close-view 1") && b.screens[0].chrome.notice == "Make the window larger to open It"
+}
+
+test "a hidden sidebar comes out for as long as the popup is open" {
+    let b = with_timer()
+    let _ = b.send(.Do { command: .ToggleSidebar })
+    let _ = b.pops()
+    let _ = b.sized(1, 240, 176)
+    assert b.view(b.window(0)).peek
+    // The pointer passes over the sidebar and leaves it.
+    let _ = b.send(.Did { act: .AtEdge { on: false } })
+    assert b.view(b.window(0)).peek
+    let _ = b.send(.Did { act: .ClosePopup })
+    assert !b.view(b.window(0)).peek
+}
+
+test "a page that fills the screen takes it away, and so does the end of the window" {
+    let b = with_timer()
+    let _ = b.pops()
+    let _ = b.sized(1, 240, 176)
+    assert brief(b.on(.PageFilled { page: b.page_at(1), on: true })).contains("close-view 1")
+    let c = with_timer()
+    let _ = c.send(.Do { command: .NewWindow })
+    let _ = c.pops()
+    let _ = c.sized(1, 240, 176)
+    c.carry(c.model.close_window(c.window(0)))
+    let _ = c.on(.Tick)
+    assert c.ext.views.is_empty()
+}
+
+test "the head has the button's own picture, else the extension's, under an address of its own" {
+    let b = with_timer()
+    let _ = b.pops()
+    let _ = b.sized(1, 240, 176)
+    assert b.missing_pictures(b.window(0)).is_empty()
+    b.has_extensions(DEFAULT_PROFILE, [Extension { icon: [1, 2, 3], ..plain_extension(TIMER) }])
+    let missing = b.missing_pictures(b.window(0))
+    assert missing.len() == 1 && missing[0].1 == [1, 2, 3] && missing[0].0.starts_with("extension:")
+    b.set_picture(b.window(0), missing[0].0, ui.ImageId.none())
+    assert b.missing_pictures(b.window(0)).is_empty()
+    let _ = b.on(.Extension { news: .Buttons { page: b.page_at(1), buttons: [ExtensionButton { id: TIMER, icon: [4], popup: "chrome-extension://$TIMER/p.html" }] } })
+    let own = b.missing_pictures(b.window(0))
+    assert own.len() == 1 && own[0].1 == [4]
+}
+
+/// A password for the shown page may be kept, and the person has seen that for long enough to answer.
+priv fn Browser.offers_password(mut b: Browser) {
+    let _ = b.on(.PasswordOffered { offer: Offer { page: b.page_at(1), n: 7, origin: "https://login.test", user: "moth" } })
+    b.set_clock(b.clock + skin.STRIP_WAIT_MS)
+    let _ = b.on(.Tick)
+}
+
+priv fn Browser.sees_offer(b: Browser) -> Option<bool> { if b.view(b.window(0)).offer is .Some(o) { .Some(o.ready) } else { .None } }
+
+test "the offer to keep a password makes way for the popup, and is read anew after it" {
+    for way in 0..3 {
+        let b = with_timer()
+        b.offers_password()
+        assert b.sees_offer() == .Some(true)
+        let _ = b.pops()
+        // From the press on, not only once the frame is there.
+        assert b.sees_offer().is_none()
+        let _ = b.sized(1, 240, 176)
+        assert b.sees_offer().is_none() && b.screens[0].chrome.covers.len() == 1
+        match way {
+            0 => { let _ = b.send(.Did { act: .ClosePopup }) }
+            1 => { let _ = b.on(.Extension { news: .ViewClosed { view: ViewId { n: 1 } } }) }
+            _ => { let _ = b.on(.WindowResized { window: b.window(0), width: 700.0, height: 200.0 }) }
+        }
+        assert b.frame_size().is_none() && b.sees_offer() == .Some(false)
+        assert !b.send(.Did { act: .AnswerOffer { n: 7, reply: .Keep } }).contains("offer")
+    }
+}
+
+test "an offer that comes while the popup is open waits behind it" {
+    let b = with_timer()
+    let _ = b.pops()
+    let _ = b.sized(1, 240, 176)
+    b.offers_password()
+    assert b.frame_size().is_some() && b.sees_offer().is_none() && b.offers.len() == 1
+    let _ = b.send(.Did { act: .ClosePopup })
+    assert b.sees_offer() == .Some(false)
+}

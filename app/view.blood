@@ -21,7 +21,9 @@ pub fn Browser.view(b: Browser, window: WindowId) -> skin.WindowView {
     if c.bar.open || c.bar.closing { v.command = .Some(b.bar_view(window, b.screens[s])) }
     if c.menu is .Some(m) { v.menu = b.menu_view(window, m) }
     v.downloads = b.downloads_view(b.screens[s])
+    v.popup = b.popup_view(s)
     v.controls = b.controls_view(s)
+    v.offer = b.offer_view(s)
     let .Some(id) = b.model.selected(window) else { return v }
     let .Some(t) = b.model.tab(id) else { return v }
     if b.pair_view(window, b.screens[s]) is .Some(pair) {
@@ -89,7 +91,7 @@ fn Browser.landing_in(b: Browser, window: WindowId) -> Option<Landing> {
     let c: view Chrome = b.screens[s].chrome
     let .Some(d) = c.drag else { return .None }
     let without = list.to_owned()
-    without.tabs.retain { t => t.id != d.tab }
+    if without.index_of(.Some(d.tab)) is .Some(t) { let _ = without.lift(t) }
     let side = skin.SidebarView { profile: "", host: "", pins: without.pins(b.screens[s]), rows: without.tab_rows(b.screens[s]), scroll: c.scroll }
     .Some(landing(b.frame_of(s), SIDEBAR, side, d))
 }
@@ -102,7 +104,8 @@ priv fn TabList.tab_rows(l: TabList, s: Screen) -> Vec<skin.Row> {
     let rows: Vec<skin.Row> = []
     let open: Option<GroupId> = .None
     let spare = l.spare()
-    for t in l.tabs {
+    for i in 0..l.tabs.len() {
+        let t: view Tab = l.tabs[i]
         let selected = l.selected == .Some(t.id)
         if t.pinned || spare == .Some(t.id) { continue }
         if t.group != open {
@@ -113,8 +116,9 @@ priv fn TabList.tab_rows(l: TabList, s: Screen) -> Vec<skin.Row> {
         }
         if t.is_right() { continue }
         let row = t.row(selected, s)
-        let .Some(o) = l.index_of(l.other_half(.Some(t.id))) else { rows.push(.Tab(row)); continue }
-        rows.push(.Pair(skin.PairRow { left: row, right: l.tabs[o].row(l.selected == .Some(l.tabs[o].id), s) }))
+        // The right half is the next tab.
+        if t.split.is_none() || i + 1 == l.tabs.len() { rows.push(.Tab(row)); continue }
+        rows.push(.Pair(skin.PairRow { left: row, right: l.tabs[i + 1].row(l.selected == .Some(l.tabs[i + 1].id), s) }))
     }
     rows
 }
@@ -134,10 +138,22 @@ priv fn Tab.label(t: Tab) -> str {
     if address.is_empty() { "New tab" } else { clip(address, MAX_TITLE) }
 }
 
+/// Whether the keyboard is in a text field of Bloodia's own.
+fn Browser.edits_text(b: Browser, s: u64) -> bool {
+    if b.screens[s].chrome.logins is .Some(l) && !l.field.value.is_empty() { return true }
+    match b.hold(s) {
+        .Bar { .. } | .Home { .. } | .Find => true
+        .Settings { .. } => b.screens[s].chrome.search.typing
+        _ => false
+    }
+}
+
+/// Command with an arrow goes to the end of a line on macOS.
+fn moves_cursor(system: System, k: skin.Hot) -> bool { system == .Mac && (k.key == .Left || k.key == .Right) && !k.mods.opt }
+
 /// The shortcuts the window listens to. Text being edited keeps the keys that move its cursor.
 priv fn Browser.keys_now(b: Browser, s: u64) -> Vec<skin.Hot> {
-    let typing = b.hold(s) is .Bar { .. } || b.hold(s) is .Home { .. }
-    let keys = [k for k in b.keys if !(typing && System.current() == .Mac && (k.key == .Left || k.key == .Right) && !k.mods.opt)]
+    let keys = [k for k in b.keys if !(b.edits_text(s) && moves_cursor(System.current(), k))]
     for key in b.menu_keys(s) { keys.push(skin.Hot { key, mods: ui.Mods {} }) }
     keys
 }

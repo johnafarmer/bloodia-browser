@@ -1,0 +1,133 @@
+/// The popup that a press on an extension's button opens: when its frame comes up, where its page goes, and who has the keyboard.
+///
+/// The page is the engine's and lies above the window. It says how large it wants to be, first a moment after it was asked for and
+/// again whenever that changes. The frame comes with that first word, so it never opens empty and jumps, and follows the page from
+/// then on. There is one at a time in a window. It goes with a press outside, Escape, another tab, a second press on its button,
+/// any other panel, and when the page closes itself.
+namespace app
+
+/// A press must not seem lost. A page that has not said its size by then gets its frame all the same.
+const SIZE_MS: u64 = 200
+/// The room it has then, if it was never open before.
+priv const FIRST_SIZE: (u32, u32) = (268, 160)
+
+/// The popup in window `s`.
+priv fn Browser.popup(b: Browser, s: u64) -> Option<ExtensionView> {
+    let id = b.screens[s].chrome.popup?
+    b.ext.views.find { v => v.id == id }
+}
+
+/// The view that has just been asked for is the window's popup now. With the sidebar hidden, it comes out for as long.
+fn Browser.hang_popup(mut b: Browser, window: WindowId, view: ViewId) {
+    let .Some(s) = b.screen(window) else { return }
+    b.screens[s].chrome.popup = .Some(view)
+    if !b.screens[s].chrome.side_shown && !b.screens[s].chrome.peek {
+        b.screens[s].chrome.peek = true
+        b.screens[s].chrome.peek_due = .None
+        // The pointer is not over it, so it goes with the popup.
+        b.screens[s].chrome.peek_over = true
+    }
+    b.give_keyboard(window)
+}
+
+/// Lets go of a view. False when it was gone already.
+fn Browser.forget_view(mut b: Browser, view: ViewId) -> bool {
+    let .Some(i) = b.ext.views.find_index { v => v.id == view } else { return false }
+    let gone = b.ext.views.try_remove(i)
+    if gone is .Some(v) && v.size is .Some(size) && v.kind == .Popup {
+        b.ext.sizes.retain { x => x.0 != v.extension }
+        b.ext.sizes.push((v.extension.clone(), size))
+    }
+    for s in 0..b.screens.len() {
+        if b.screens[s].chrome.popup != .Some(view) { continue }
+        b.screens[s].chrome.popup = .None
+        b.end_peek(s)
+    }
+    true
+}
+
+/// The window's popup, if it is the one that is typed in.
+fn Browser.typed_popup(b: Browser, window: WindowId) -> Option<ViewId> {
+    let v = b.popup(b.screen(window)?)?
+    if v.typing { .Some(v.id) } else { .None }
+}
+
+fn Browser.view_pressed(mut b: Browser, view: ViewId) {
+    let window: Option<WindowId> = .None
+    for v in mut b.ext.views { if v.id == view { v.typing = true; window = .Some(v.window) } }
+    let .Some(w) = window else { return }
+    b.focus = .Some(w)
+    b.give_keyboard(w)
+}
+
+fn Browser.popup_due(b: Browser) -> Option<u64> {
+    let next: Option<u64> = .None
+    for v in b.ext.views { if v.due is .Some(at) { next = .Some(std.num.min(at, next ?? at)) } }
+    next
+}
+
+fn Browser.open_late_popup(mut b: Browser) { for v in mut b.ext.views { if v.due is .Some(at) { if b.clock >= at { v.due = .None; v.open = true } } } }
+
+/// The size the frame is for: what the page says, or else said the last time.
+priv fn Browser.popup_size(b: Browser, v: ExtensionView) -> (u32, u32) {
+    if v.size is .Some(size) { return size }
+    for x in b.ext.sizes { if x.0 == v.extension { return x.1 } }
+    FIRST_SIZE
+}
+
+fn Browser.popup_view(b: Browser, s: u64) -> Option<skin.PopupView> {
+    let v = b.popup(s)?
+    if !v.open { return .None }
+    let (w, h) = b.popup_size(v)
+    let icon: ui.ImageId = if b.popup_icon(s) is .Some(x) { b.screens[s].picture(x.0) ?? ui.ImageId.none() } else { ui.ImageId.none() }
+    .Some(skin.PopupView { name: b.extension_title(v), icon, w: w.to_f32(), h: h.to_f32(), here: v.size.is_some() })
+}
+
+priv fn Browser.extension_title(b: Browser, v: ExtensionView) -> str {
+    let .Some(profile) = b.profile_in(v.window) else { return "" }
+    if b.extension(profile, v.extension) is .Some(e) { e.name } else { "" }
+}
+
+/// The picture in the popup's head, as `missing_pictures` gives it: the button's own, or else the extension's. Another picture
+/// has another address.
+fn Browser.popup_icon(b: Browser, s: u64) -> Option<(str, Vec<u8>)> {
+    let v = b.popup(s)?
+    let e = b.extension(b.profile_in(v.window)?, v.extension)?
+    let file = e.icon
+    if !e.button_icon.is_empty() { file = e.button_icon }
+    for x in b.extension_buttons(v.window) { if x.id == v.extension && !x.icon.is_empty() { file = x.icon.clone() } }
+    if file.is_empty() { return .None }
+    .Some(("extension:${std.enc.hex_str(std.hash.blake3(file.view_of()).to_vec().view_of())}", file))
+}
+
+/// Closes a popup that the window has no room for, and says so.
+fn Browser.fit_popup(mut b: Browser, s: u64) {
+    let .Some(v) = b.popup(s) else { return }
+    let window = b.screens[s].id
+    if b.screens[s].is_filled() { b.close_view(v.id); return b.give_keyboard(window) }
+    let .Some(p) = b.popup_view(s) else { return }
+    if skin.popup_page(b.view(window), p, b.screens[s].width, b.screens[s].height).is_some() { return }
+    b.close_view(v.id)
+    b.say(window, "Make the window larger to open ${p.name}")
+    b.give_keyboard(window)
+}
+
+/// Tells the platform where the popup's page goes, when that changed. A page that has not said its size stays out of sight.
+fn Browser.place_popup(mut b: Browser, s: u64, win: skin.WindowView) {
+    let .Some(id) = b.screens[s].chrome.popup else { return }
+    let .Some(p) = win.popup else { return }
+    if !p.here { return }
+    let .Some(at) = skin.popup_page(win, p, b.screens[s].width, b.screens[s].height) else { return }
+    let frame = boxed(at)
+    for v in mut b.ext.views {
+        if v.id != id || v.placed == .Some(frame) { continue }
+        v.placed = .Some(frame)
+        b.out.push(.Extension { op: .PlaceView { view: id, frame } })
+    }
+}
+
+/// The gear in the frame.
+fn Browser.open_popup_settings(mut b: Browser, window: WindowId) {
+    b.close_popup(window)
+    b.run(window, .OpenSettings)
+}

@@ -1,0 +1,319 @@
+/// The passwords section of the settings page: what the engine has saved, for the profile of the window.
+///
+/// Each window has a list of its own. It is there while that window shows the section, and leaving it locks it. Every opening of
+/// the section has a number, which each call and its reply carry: a reply to an opening that has ended does nothing. Before the
+/// person has unlocked it, Bloodia only knows whether anything is saved. The engine asks for the computer's own login, for
+/// the list and again for each password once some minutes have passed.
+namespace app
+
+/// How long a password that is shown stays in sight.
+const SHOWN_MS: u64 = 30_000
+
+/// How soon after the engine's reply the keyboard is back from the system's login box.
+priv const BACK_MS: u64 = 1000
+
+/// A password on its way to the eye of the person. Nothing derives a text of it, so none can end in a log or a test.
+pub struct Secret { priv text: str }
+
+pub fn Secret.new(text: str) -> Secret { Secret { text: text.clone() } }
+
+/// What the engine is asked about saved passwords. No call carries one.
+@derive(Eq, Show)
+pub enum LoginCall {
+    /// Which sites and user names have one.
+    List
+    /// The sites it is never to offer for.
+    Never
+    Unlock
+    /// Answer with `LoginShown`.
+    Show { origin: str, user: str }
+    /// The platform puts it on the clipboard itself.
+    Copy { origin: str, user: str }
+    Remove { origin: str, user: str }
+    /// Offers for this site again.
+    Allow { origin: str }
+}
+
+/// The engine's service for the call, and its arguments.
+pub fn LoginCall.service(c: LoginCall) -> (str, str) {
+    match c {
+        .List => ("ac_passwords_list", "{}")
+        .Never => ("ac_passwords_exceptions", "{}")
+        .Unlock => ("ac_passwords_unlock", "{}")
+        .Show { origin, user } | .Copy { origin, user } => ("ac_passwords_reveal", login_args(origin, user))
+        .Remove { origin, user } => ("ac_passwords_remove", login_args(origin, user))
+        .Allow { origin } => ("ac_passwords_allow", "{\"origin\":${std.json.encode<str>(origin)}}")
+    }
+}
+
+priv fn login_args(origin: str, user: str) -> str { "{\"origin\":${std.json.encode<str>(origin)},\"username\":${std.json.encode<str>(user)}}" }
+
+/// `n` is never given twice in a window, so a press never reaches another row after the list has changed.
+struct Login { n: u64, origin: str, user: str }
+
+/// One entry of the engine's list.
+@derive(std.Json)
+priv struct SavedLogin { origin: str, username: str }
+
+struct Logins {
+    /// Which opening of the section in its window this is.
+    opening: u64
+    profile: ProfileId
+    /// Whether anything is saved. `None` until the engine says.
+    any: Option<bool> = .None
+    /// The engine has unlocked it for this opening. That nothing is saved does not open it.
+    open: bool = false
+    of: Vec<Login> = []
+    never: Vec<Login> = []
+    last: u64 = 0
+    /// The row whose password is in sight.
+    shown: Option<(u64, Secret)> = .None
+    /// The row whose password the person has asked to see, until it comes.
+    wants: Option<u64> = .None
+    /// When it came while the window had no keyboard, and was dropped.
+    missed: Option<u64> = .None
+    /// The row that asks whether to delete it.
+    asks: Option<u64> = .None
+    field: ui.TextField = ui.TextField {}
+}
+
+/// No password hides behind a list with nothing in it, so what is never saved can be seen.
+priv fn Logins.shows_never(l: Logins) -> bool { l.open || l.any == .Some(false) }
+
+priv fn Browser.shows_logins(b: Browser, s: u64) -> Option<ProfileId> {
+    let c: view Chrome = b.screens[s].chrome
+    // What the search on the page finds takes the section's place.
+    if b.on_settings(s).is_none() || c.section != .Passwords || c.search.finds() { return .None }
+    if !b.settings.list.any({ x => x.about.section == .Passwords }) { return .None }
+    b.profile_in(b.screens[s].id)
+}
+
+/// Starts the list when the section comes up in window `s`, and forgets all of it when it goes.
+fn Browser.keep_logins(mut b: Browser, s: u64) {
+    let want = b.shows_logins(s)
+    let have: Option<ProfileId> = if b.screens[s].chrome.logins is .Some(l) { .Some(l.profile) } else { .None }
+    if want == have { return }
+    if have.is_some() { b.out.push(.EndLogins { window: b.screens[s].id }) }
+    b.screens[s].chrome.logins = .None
+    b.screens[s].chrome.logins_due = .None
+    let profile = want ?? return
+    b.screens[s].chrome.openings += 1
+    b.screens[s].chrome.logins = .Some(Logins { opening: b.screens[s].chrome.openings, profile })
+    b.ask_logins(s, .List)
+}
+
+priv fn Browser.ask_logins(mut b: Browser, s: u64, call: LoginCall) {
+    let (opening, profile) = if b.screens[s].chrome.logins is .Some(l) { (l.opening, l.profile) } else { return }
+    b.out.push(.CallLogins { window: b.screens[s].id, opening, profile, call: call.clone() })
+}
+
+/// The list of window `s` while it is unlocked, changed by `with`.
+fn Browser.with_logins(mut b: Browser, s: u64, with: |mut Logins| -> ()) {
+    if std.mem.take(mut b.screens[s].chrome.logins) is .Some(l) {
+        if l.open { with(mut l) }
+        b.screens[s].chrome.logins = .Some(move l)
+    }
+}
+
+fn Browser.unlock_logins(mut b: Browser, s: u64) { b.ask_logins(s, .Unlock) }
+
+/// The row `n`, with what the engine calls it.
+priv fn Browser.login(b: Browser, s: u64, n: u64) -> Option<(str, str)> {
+    let l = b.screens[s].chrome.logins?
+    if !l.open { return .None }
+    let x = l.of.get_view(l.of.find_index({ x => x.n == n })?)?
+    .Some((x.origin.clone(), x.user.clone()))
+}
+
+/// The eye: shows the password, or hides the one that is in sight or on its way.
+fn Browser.show_login(mut b: Browser, s: u64, n: u64) {
+    let (origin, user) = b.login(s, n) ?? return
+    let hides = b.screens[s].chrome.logins is .Some(l) && (l.wants == .Some(n) || (l.shown is .Some(x) && x.0 == n))
+    b.hide_login(s)
+    if hides { return }
+    b.want_login(s, n)
+    b.ask_logins(s, .Show { origin, user })
+}
+
+priv fn Browser.want_login(mut b: Browser, s: u64, n: u64) {
+    b.with_logins(s) { mut l =>
+        l.wants = .Some(n)
+        l.missed = .None
+    }
+}
+
+/// The window has the keyboard again. The engine's reply comes just before the system's login box gives it back. Such a password
+/// is not kept but asked for once more, and the engine, which has the login by now, gives it at once.
+fn Browser.login_again(mut b: Browser, s: u64) {
+    let (n, at) = if b.screens[s].chrome.logins is .Some(l) && l.wants is .Some(n) && l.missed is .Some(at) { (n, at) } else { return }
+    let (origin, user) = b.login(s, n) ?? return
+    if b.clock > at + BACK_MS { b.hide_login(s); return }
+    b.want_login(s, n)
+    b.ask_logins(s, .Show { origin, user })
+}
+
+/// Also calls off a password that is on its way.
+fn Browser.hide_login(mut b: Browser, s: u64) { b.screens[s].hide_password() }
+
+fn Screen.hide_password(mut s: Screen) {
+    s.chrome.logins_due = .None
+    if std.mem.take(mut s.chrome.logins) is .Some(l) { l.shown = .None; l.wants = .None; l.missed = .None; s.chrome.logins = .Some(move l) }
+}
+
+/// The window lost the keyboard. One that is on its way may still come: the system's own login box takes the keyboard too, and
+/// the person asked for what is behind it.
+fn Browser.cover_login(mut b: Browser, s: u64) {
+    b.screens[s].chrome.logins_due = .None
+    if std.mem.take(mut b.screens[s].chrome.logins) is .Some(l) { l.shown = .None; b.screens[s].chrome.logins = .Some(move l) }
+}
+
+fn Browser.copy_login(mut b: Browser, s: u64, n: u64) {
+    let (origin, user) = b.login(s, n) ?? return
+    b.ask_logins(s, .Copy { origin, user })
+}
+
+/// Asks before it deletes. `None` keeps it.
+fn Browser.ask_to_delete(mut b: Browser, s: u64, n: Option<u64>) {
+    b.hide_login(s)
+    b.with_logins(s) { mut l => l.asks = n }
+}
+
+fn Browser.delete_login(mut b: Browser, s: u64, n: u64) {
+    if !(b.screens[s].chrome.logins is .Some(l) && l.asks == .Some(n)) { return }
+    let (origin, user) = b.login(s, n) ?? return
+    b.ask_to_delete(s, .None)
+    b.ask_logins(s, .Remove { origin, user })
+}
+
+fn Browser.allow_site(mut b: Browser, s: u64, n: u64) {
+    let origin: Option<str> = .None
+    if b.screens[s].chrome.logins is .Some(l) { if l.shows_never() { for x in l.never { if x.n == n { origin = .Some(x.origin.clone()) } } } }
+    b.ask_logins(s, .Allow { origin: origin ?? return })
+}
+
+fn Browser.edit_logins(mut b: Browser, s: u64, change: ui.FieldChange) {
+    let clean = change.clone()
+    if change.operation is .Paste { clean.text = skin.pasted_line(change.text) }
+    b.hide_login(s)
+    b.with_logins(s) { mut l =>
+        let _ = l.field.apply_change(clean)
+        l.asks = .None
+    }
+}
+
+/// The password the person asked to see. It is dropped when they called it off, its row is gone or locked, or the window has no
+/// keyboard.
+fn Browser.login_shown(mut b: Browser, window: WindowId, opening: u64, origin: str, user: str, move secret: Secret) {
+    let .Some(s) = b.screen(window) else { return }
+    let until = b.clock + SHOWN_MS
+    if !(b.screens[s].chrome.logins is .Some(l) && l.opening == opening) { return }
+    let row: Option<u64> = .None
+    if b.screens[s].chrome.logins is .Some(l) { if l.open { for x in l.of { if l.wants == .Some(x.n) && x.origin == origin && x.user == user { row = .Some(x.n) } } } }
+    let n = row ?? return
+    if !b.screens[s].chrome.active {
+        let now = b.clock
+        b.with_logins(s) { mut l => l.missed = .Some(now) }
+        return
+    }
+    let .Some(l) = std.mem.take(mut b.screens[s].chrome.logins) else { return }
+    l.wants = .None
+    l.shown = .Some((n, move secret))
+    b.screens[s].chrome.logins_due = .Some(until)
+    b.screens[s].chrome.logins = .Some(move l)
+}
+
+fn Browser.logins_replied(mut b: Browser, window: WindowId, opening: u64, call: LoginCall, reply: str) {
+    let .Some(s) = b.screen(window) else { return }
+    if !(b.screens[s].chrome.logins is .Some(l) && l.opening == opening) { return }
+    let at = std.json.Cursor.new(reply)
+    let done = try { b.take_logins(s, call, at, reply)? } catch { std.json.Bad { .. } => false }
+    if done { return }
+    b.say(window, match call {
+        .List | .Never | .Unlock => "Bloodia can't get at the saved passwords"
+        .Show { .. } | .Copy { .. } => "The password stays hidden"
+        .Remove { .. } => "Could not delete the password"
+        .Allow { .. } => "Could not change this site"
+    })
+}
+
+priv fn Browser.take_logins(mut b: Browser, s: u64, call: LoginCall, at: std.json.Cursor, reply: str) -> bool fails { std.json.Bad } {
+    match call {
+        .List => {
+            let found = at.field("passwords")?.decode<Vec<SavedLogin>>()?
+            let any = !found.is_empty()
+            let .Some(l) = std.mem.take(mut b.screens[s].chrome.logins) else { return true }
+            l.any = .Some(any)
+            l.shown = .None
+            l.wants = .None
+            l.missed = .None
+            l.asks = .None
+            let first = !any && !l.open
+            if !l.shows_never() { l.never = [] }
+            l.of = []
+            if l.open { for x in found { l.last += 1; l.of.push(Login { n: l.last, origin: x.origin.clone(), user: x.username.clone() }) } }
+            b.screens[s].chrome.logins = .Some(move l)
+            if first { b.ask_logins(s, .Never) }
+        }
+        .Never => {
+            let hosts = at.field("origins")?.decode<Vec<str>>()?
+            let .Some(l) = std.mem.take(mut b.screens[s].chrome.logins) else { return true }
+            l.never = []
+            if l.shows_never() { for origin in hosts { l.last += 1; l.never.push(Login { n: l.last, origin: origin.clone(), user: "" }) } }
+            b.screens[s].chrome.logins = .Some(move l)
+        }
+        .Unlock => {
+            // A person who called it off knows that, and gets no line about it.
+            if !at.field("unlocked")?.as_bool()? { return true }
+            if std.mem.take(mut b.screens[s].chrome.logins) is .Some(l) { l.open = true; b.screens[s].chrome.logins = .Some(move l) }
+            b.ask_logins(s, .List)
+            b.ask_logins(s, .Never)
+        }
+        .Copy { .. } => {
+            if at.field("copied")?.as_bool()? { b.say(b.screens[s].id, "Copied. It leaves the clipboard in a minute") }
+        }
+        .Show { origin, user } => {
+            // It stays hidden. Pressed again, the eye asks anew.
+            let same = b.screens[s].chrome.logins is .Some(l) && l.wants is .Some(n) && b.login(s, n) == .Some((origin.clone(), user.clone()))
+            if same { b.hide_login(s) }
+            let _ = at.field("password")?
+        }
+        .Remove { .. } => {
+            if !site_call_worked(reply) { return false }
+            b.ask_logins(s, .List)
+        }
+        .Allow { origin } => {
+            if !site_call_worked(reply) { return false }
+            // The engine says so a moment before its list is without the site.
+            if std.mem.take(mut b.screens[s].chrome.logins) is .Some(l) {
+                l.never.retain { x => x.origin != origin }
+                b.screens[s].chrome.logins = .Some(move l)
+            }
+        }
+    }
+    true
+}
+
+priv fn site_name(origin: str) -> str { let host = host_of(origin); if host.is_empty() { origin.clone() } else { host } }
+
+/// What stands under the switch: nothing until the engine has said whether there is anything.
+fn Browser.login_groups(b: Browser, s: u64) -> Vec<skin.SettingGroup> {
+    let groups: Vec<skin.SettingGroup> = []
+    let .Some(l) = b.screens[s].chrome.logins else { return groups }
+    let any = l.any ?? return groups
+    if any && !l.open { return [skin.SettingGroup { title: "Saved passwords", body: .Locked }] }
+    if !any { groups.push(skin.SettingGroup { title: "Saved passwords", body: .NoLogins }) }
+    else {
+        let rows: Vec<skin.LoginRow> = []
+        let want = trimmed(l.field.value)
+        for x in l.of {
+            let host = site_name(x.origin)
+            if !want.is_empty() && !holds(host, want) && !holds(x.user, want) { continue }
+            let shown = if l.shown is .Some(p) && p.0 == x.n { p.1.text.clone() } else { "" }
+            rows.push(skin.LoginRow { n: x.n, host, user: x.user.clone(), shown, asks: l.asks == .Some(x.n) })
+        }
+        let count = l.of.len()
+        groups.push(skin.SettingGroup { title: if count == 1 { "1 saved password" } else { "$count saved passwords" }, body: .Logins { field: skin.SearchField { field: l.field.clone() }, rows } })
+    }
+    if !l.never.is_empty() { groups.push(skin.SettingGroup { title: "Never saved", body: .Never { of: [skin.LoginRow { n: x.n, host: site_name(x.origin) } for x in l.never] } }) }
+    groups
+}

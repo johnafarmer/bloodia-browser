@@ -320,6 +320,53 @@ as tall as what is in it. The icon gets a 26 px ground in the pressed color whil
 - Escape, a press outside, another tab and another site close the panel. A window too low for it scrolls it.
 - Enter and Space count only when they are pressed anew, on the panel and in every menu. A key that is held on moves, but presses nothing.
 
+## Keeping a password
+
+After a sign-in on macOS a framed panel hangs from the address line, 420 wide: "Save this password for" at 15.5 and the host at 21.
+It is about the page the person is in and stays until it is answered or that page goes on.
+
+- User name and password in two lines 34 apart. The password is always twelve dots: its length is not told. "No user name" when none
+  was typed, "Signed in with" and a host when another site did it.
+- "Never for this site" without a frame, "Not now", and "Save", which is filled.
+- A password that changed: "Update the saved password for". With two or more user names saved there, they are listed in rows 32 high,
+  and the picked one has the check.
+- The keyboard stays in the page, because many sites want a code typed next.
+- No press counts in the first half second it is in sight, nor one held since before that or since another offer.
+- Site controls, a menu, an extension's popup, the command bar and the downloads list take its place. The half second starts afresh after them.
+
+### Saved passwords
+
+A section of the settings page on macOS. Under "Saving" is the switch. Leaving the section, its tab or its window locks it, and so does
+"Find a setting", whose results take its place and never name a saved login or site. What was asked of the system by then does
+nothing.
+
+- **Locked:** one row with a lock, "Your passwords are locked", and "Unlock", which has the system ask for Touch ID or the login
+  password. No site is named and no number told.
+- **Unlocked:** "4 saved passwords" with a search field 250 wide at the right, then rows 60 high: globe 16, host 16, user name 14.
+  The password stands 288 from the right as twelve dots; the eye, copy and bin are 30 wide and 32 apart.
+- A column under 560 has no dots, and a password that is shown follows the user name.
+- The eye shows one password at a time. It goes after half a minute, and when the window loses the keyboard. One
+  that was asked for comes only to a window with the keyboard, also after the system's login box.
+- A copied password leaves the clipboard after a minute or when Bloodia quits. It does not go to other devices.
+- The bin turns its row into a question. The keyboard is on "Keep". Enter and Space count only when pressed anew.
+- **Never saved:** sites the person said never for, in rows 42 high. The bin has Bloodia offer there again. They show without
+  unlocking only while nothing is saved.
+
+## Extension popups
+
+A press on an extension's button hangs a framed panel from the address line, like site controls. The page in it is the
+extension's own and lies over the window, so the panel leaves it exactly its room and puts no color over it.
+
+- The panel is the page's width and 16, at least 284. The head is 39 high: the button's icon, 16, or else a puzzle piece, the
+  extension's name, 15, and a gear at the right that opens the settings.
+- The page is 25 by 25 to 800 by 600, as it asks, in the middle. Around it 7 to 15 stay free, as much below as beside. A
+  see-through page shows white in light windows and the panel's color in dark ones.
+- The panel comes with the page's first size, or after 200 ms without one, and follows each new size at once, without motion.
+- A page larger than the room scrolls by itself. In a window too small for any of it the panel closes, and a line says so.
+- Escape, a press outside, another tab, another panel, a second press on the button and the page itself close it. A hidden
+  sidebar slides out for as long as it is open.
+- On Linux the page gets the keys after a press in it, on macOS at once.
+
 ## Split view, settings and Linux
 
 - **Split:** each pane has a 40 high header with its host, a split button and a close button. The panes are 7 apart,

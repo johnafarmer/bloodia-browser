@@ -118,8 +118,8 @@ priv fn contents(mut v: ui.View<Act>, c: ControlsView, w: f32, look: Look) {
     let clear_w = 30.0 + v.measure_text("Clear", ui.Font.sized(14.5, FACE)).ceil()
     let keep_w = 30.0 + v.measure_text("Keep", ui.Font.sized(14.5, FACE)).ceil()
     let x = w - 21.0 - clear_w
-    text_button(mut v, "yes", "Clear", ui.Rect.new(x, y + 68.0, clear_w, 32.0), .ClearSite, on)
-    text_button(mut v, "keep", "Keep", ui.Rect.new(x - 10.0 - keep_w, y + 68.0, keep_w, 32.0), .KeepSite, on)
+    text_button(mut v, "yes", "Clear", ui.Rect.new(x, y + 68.0, clear_w, 32.0), false, .ClearSite, on)
+    text_button(mut v, "keep", "Keep", ui.Rect.new(x - 10.0 - keep_w, y + 68.0, keep_w, 32.0), false, .KeepSite, on)
 }
 
 priv fn rule(mut v: ui.View<Act>, key: str, y: f32, w: f32, p: Palette) { fill(mut v, key, ui.Rect.new(21.0, y, w - 42.0, 1.0), p.line) }
@@ -183,10 +183,10 @@ priv fn line_button(mut v: ui.View<Act>, key: str, text: str, path: str, at: ui.
     }
 }
 
-/// A button with a word in it and a line around it.
-priv fn text_button(mut v: ui.View<Act>, key: str, text: str, at: ui.Rect, act: Act, look: Look) {
+/// A button with a word in it and a line around it. The one that does what the panel is for is `filled`.
+fn text_button(mut v: ui.View<Act>, key: str, text: str, at: ui.Rect, filled: bool, act: Act, look: Look) {
     let p = look.p
-    let (under, ink) = lit(mut v, key, look)
+    let (under, ink) = if filled { (p.pressed, p.bright) } else { lit(mut v, key, look) }
     place(mut v, key, at, v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(p.frame), bg: .Some(under) })) { mut v =>
         press(mut v, text, at.w, at.h, look, false, act)
         only_anew(mut v)

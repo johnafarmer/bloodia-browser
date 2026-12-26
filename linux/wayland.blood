@@ -48,13 +48,14 @@ fn bounds(f: app.PageFrame) -> str { "\"x\":${f.x},\"y\":${f.y},\"width\":${f.wi
 /// How long an old page may stay below a new one that has not drawn anything.
 priv const RETIRE_US: u64 = 500000
 
-/// Blood places eight pages in a window. One is for the page that comes and one for the page it replaces.
-priv const MAX_RETIRING: u64 = 6
+/// Blood places eight pages in a window.
+priv const PLACES: u64 = 8
 
 fn show_wayland(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {
     let oldest = std.hot.with_box_mut<App, Option<Retiring>>(handle) { mut a =>
         let .Some(w) = a.window_index(window) else { return .None }
-        if a.windows[w].retiring.len() > MAX_RETIRING { a.windows[w].retiring.try_remove(0) } else { .None }
+        // `shown` has the page that comes, and until they are hidden the one or two it replaces.
+        if a.windows[w].shown.len() + a.windows[w].retiring.len() > PLACES { a.windows[w].retiring.try_remove(0) } else { .None }
     }
     if oldest is .Some(r) { let_go(handle, window, r) }
     let found = std.hot.with_box_mut<App, Option<(u64, u64, u64, app.PageFrame, bool)>>(handle) { mut a =>

@@ -1,20 +1,54 @@
-/// Site calls, between `app` and the engine's services.
+/// Calls to the engine's services, between `app` and the bridge.
 namespace mac
 
-fn call_sites(handle: u64, profile: app.ProfileId, name: str, call: app.SiteCall) needs { Mac } {
-    let number = std.hot.with_box_mut<App, u64>(handle) { mut a =>
+/// Who waits for a reply.
+enum Served {
+    Sites { profile: app.ProfileId, call: app.SiteCall }
+    Logins { window: app.WindowId, opening: u64, call: app.LoginCall }
+    Extensions { what: ExtensionAnswer }
+}
+
+fn number_for(handle: u64, who: Served) -> u64 {
+    std.hot.with_box_mut<App, u64>(handle) { mut a =>
         a.calls_made += 1
-        a.calls.push((a.calls_made, profile, call.clone()))
+        a.calls.push((a.calls_made, who.clone()))
         a.calls_made
     }
-    let (service, args) = call.service()
-    Mac.service(number, std.bytes.of_str(service).view_of(), std.bytes.of_str(name).view_of(), std.bytes.of_str(args).view_of())
+}
+
+fn ask_service(number: u64, name: str, service: (str, str)) needs { Mac } {
+    Mac.service(number, std.bytes.of_str(service.0).view_of(), std.bytes.of_str(name).view_of(), std.bytes.of_str(service.1).view_of())
+}
+
+fn call_sites(handle: u64, profile: app.ProfileId, name: str, call: app.SiteCall) needs { Mac } {
+    ask_service(number_for(handle, .Sites { profile, call: call.clone() }), name, call.service())
+}
+
+fn call_logins(handle: u64, window: app.WindowId, opening: u64, name: str, call: app.LoginCall) needs { Mac } {
+    let number = number_for(handle, .Logins { window, opening, call: call.clone() })
+    // The password goes from the engine to the clipboard without coming here.
+    if call is .Copy { .. } { Mac.copy_password(number, std.bytes.of_str(name).view_of(), std.bytes.of_str(call.service().1).view_of()) }
+    else { ask_service(number, name, call.service()) }
+}
+
+/// Nobody waits any more for what this window asked about its passwords. What was to be copied stays off the clipboard.
+fn end_logins(handle: u64, window: app.WindowId) needs { Mac } {
+    let copies = std.hot.with_box_mut<App, Vec<u64>>(handle) { mut a =>
+        let copies = [c.0 for c in a.calls if c.1 is .Logins { window: w, call: .Copy { .. }, .. } && w == window]
+        a.calls.retain { c => !(c.1 is .Logins { window: w, .. } && w == window) }
+        copies
+    }
+    for number in copies { Mac.drop_copy(number) }
 }
 
 fn served(handle: u64, number: u64, reply: str) needs { Live } {
-    let asked = std.hot.with_box_mut<App, Option<(u64, app.ProfileId, app.SiteCall)>>(handle) { mut a =>
+    let asked = std.hot.with_box_mut<App, Option<(u64, Served)>>(handle) { mut a =>
         let .Some(i) = a.calls.find_index { c => c.0 == number } else { return .None }
         a.calls.try_remove(i)
     }
-    if asked is .Some(c) { tell(handle, .SitesReplied { profile: c.1, call: c.2, reply: reply.clone() }) }
+    if asked is .Some(c) { match c.1 {
+        .Sites { profile, call } => tell(handle, .SitesReplied { profile, call: call.clone(), reply: reply.clone() })
+        .Logins { window, opening, call } => tell(handle, login_event(window, opening, call, reply))
+        .Extensions { what } => if extensions_answered(what, reply) is .Some(event) { tell(handle, event) }
+    } }
 }

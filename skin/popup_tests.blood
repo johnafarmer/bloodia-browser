@@ -1,0 +1,53 @@
+namespace skin
+
+priv fn popped(w: f32, h: f32, frame: Frame = .Mac) -> WindowView {
+    let d = desk(frame, .Page)
+    d.win.popup = .Some(PopupView { name: "Tide Timer", w, h })
+    d.win
+}
+
+priv fn boxes(win: WindowView, w: f32, h: f32) -> (ui.Rect, Option<ui.Rect>) { if win.popup is .Some(p) { (popup_box(win, p, w, h), popup_page(win, p, w, h)) } else { (ui.Rect.new(0.0, 0.0, 0.0, 0.0), .None) } }
+
+test "the frame fits the page exactly, and always crosses the sidebar's edge" {
+    // The page's size, the panel's, and the page's place in the window.
+    for (pw, ph, panel, page) in [
+        (252.0f32, 394.0f32, ui.Rect.new(12.0, 133.0, 284.0, 450.0), ui.Rect.new(28.0, 173.0, 252.0, 394.0))
+        (240.0, 176.0, ui.Rect.new(12.0, 133.0, 284.0, 232.0), ui.Rect.new(34.0, 173.0, 240.0, 176.0))
+        (25.0, 25.0, ui.Rect.new(12.0, 133.0, 284.0, 81.0), ui.Rect.new(141.0, 173.0, 25.0, 25.0))
+        (268.0, 100.0, ui.Rect.new(12.0, 133.0, 284.0, 148.0), ui.Rect.new(20.0, 173.0, 268.0, 100.0))
+        (800.0, 600.0, ui.Rect.new(12.0, 133.0, 816.0, 648.0), ui.Rect.new(20.0, 173.0, 800.0, 600.0))
+    ] {
+        let win = popped(pw, ph)
+        assert boxes(win, 1440.0, 960.0) == (panel, .Some(page))
+        assert covers(win, 1440.0, 960.0) == [panel] && panel.right() > win.side
+    }
+    assert boxes(popped(240.0, 176.0, .Linux), 1440.0, 960.0).0.y == 161.0
+}
+
+test "whole pixels, and never less than 7 between the page and the frame, whatever the size" {
+    for w in 25..801 {
+        let (panel, .Some(page)) = boxes(popped(w.to_f32(), 300.0), 1440.0, 960.0) else { assert false; return }
+        assert page.w == w.to_f32() && page.x == page.x.floor() && page.x - panel.x >= 8.0 && panel.right() - page.right() >= 8.0
+        let below = panel.bottom() - page.bottom()
+        assert below >= 8.0 && below <= 16.0 && below == below.floor()
+    }
+}
+
+test "a page larger than the room gets the room, and one that would not show is refused" {
+    let win = popped(800.0, 600.0)
+    let (panel, .Some(page)) = boxes(win, 700.0, 500.0) else { assert false; return }
+    assert panel == ui.Rect.new(12.0, 133.0, 673.0, 352.0) && page == ui.Rect.new(20.0, 173.0, 657.0, 304.0)
+    assert boxes(win, 700.0, 215.0).1.is_none() && boxes(win, 60.0, 700.0).1.is_none()
+}
+
+test "a press outside and Escape close it, the gear says so, and a press on the frame does nothing" {
+    let d = desk(.Mac, .Page)
+    d.win.popup = .Some(PopupView { name: "Tide Timer", w: 240.0, h: 176.0 })
+    let w = open(d)
+    click(mut w, mut d, 800.0, 400.0)
+    click(mut w, mut d, 100.0, 300.0)
+    click(mut w, mut d, 60.0, 153.0)
+    click(mut w, mut d, 274.0, 153.0)
+    w.input_with(mut d, .Key { key: .Escape }, paint_desk, on_desk)
+    assert d.did == [Act.ClosePopup, Act.OpenPopupSettings, Act.ClosePopup]
+}

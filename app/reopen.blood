@@ -103,6 +103,7 @@ fn Model.reopen_group(mut m: Model, old: Group, move tabs: Vec<Tab>, move all: V
         if first == .None { first = .Some(tab.id) }
         m.windows[w].lists[l].put(spot, [move tab])
     }
+    m.windows[w].lists[l].relink(group)
     m.windows[w].lists[l].tidy()
     if m.windows[w].lists[l].index_of(first) is .Some(t) { m.activate(Spot { w, l, t }, now) }
 }

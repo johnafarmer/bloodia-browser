@@ -1,0 +1,59 @@
+/// The frame around an extension's popup: whose it is, and room for the page that the extension brings. A framed panel that
+/// hangs from the address. The engine's page lies over the window in `popup_page` to the pixel, so nothing of ours is ever on it.
+namespace skin
+
+@derive(Eq)
+pub struct PopupView {
+    /// The extension's own word for itself.
+    pub name: str
+    pub icon: ui.ImageId = ui.ImageId.none()
+    /// How large the page wants to be.
+    pub w: f32
+    pub h: f32
+    /// The page is in its place. Until then its room is empty.
+    pub here: bool = true
+}
+
+const POPUP_HEAD: f32 = 39.0
+/// The narrowest panel, which still crosses the sidebar's edge.
+const POPUP_W: f32 = 284.0
+/// From the page to the panel's lines, at least at the sides and at most below.
+priv const POPUP_LEAST: f32 = 7.0
+priv const POPUP_MOST: f32 = 15.0
+/// A page with less room than this on a side can not be shown.
+priv const LEAST_PAGE: f32 = 25.0
+
+/// How far below the page the panel's line is.
+priv fn PopupView.foot(p: PopupView) -> f32 { std.num.min(((std.num.max(p.w + (POPUP_LEAST + 1.0) * 2.0, POPUP_W) - 2.0 - p.w) / 2.0).floor(), POPUP_MOST) }
+
+/// The panel's box in a window `w` by `h`. Its top line lies on the address line's bottom one.
+pub fn popup_box(win: WindowView, p: PopupView, w: f32, h: f32) -> ui.Rect {
+    hung_box(w, h, parts(win.frame, win.side, 0).pins - 1.0, std.num.max(p.w + (POPUP_LEAST + 1.0) * 2.0, POPUP_W), POPUP_HEAD + p.h + p.foot() + 2.0)
+}
+
+/// Where the engine's page goes: as large as it wants to be while there is room, and scrolling by itself when there is not.
+/// `None` in a window too small to show anything of it.
+pub fn popup_page(win: WindowView, p: PopupView, w: f32, h: f32) -> Option<ui.Rect> {
+    let at = popup_box(win, p, w, h)
+    let wide = std.num.min(p.w, at.w - (POPUP_LEAST + 1.0) * 2.0)
+    let tall = std.num.min(p.h, at.h - POPUP_HEAD - p.foot() - 2.0)
+    if wide < std.num.min(p.w, LEAST_PAGE) || tall < std.num.min(p.h, LEAST_PAGE) { return .None }
+    .Some(ui.Rect.new(at.x + ((at.w - wide) / 2.0).floor(), at.y + 1.0 + POPUP_HEAD, wide, tall))
+}
+
+fn popup(mut v: ui.View<Act>, win: WindowView, p: PopupView, look: Look) {
+    let at = popup_box(win, p, look.w, look.h)
+    let page = popup_page(win, p, look.w, look.h)
+    let on = Look { p: Palette { chrome: look.p.overlay, hover: look.p.pressed, ..look.p }, ..look }
+    hung(mut v, "popup", win, at, .ClosePopup, look) { mut v =>
+        let q = on.p
+        let mid = 1.0 + POPUP_HEAD / 2.0
+        if p.icon.is_none() { icon(mut v, "icon", icons.PUZZLE, ui.Rect.new(15.0, mid - 8.0, 16.0, 16.0), q.icon) }
+        else { site_icon(mut v, "icon", p.icon, 15.0, mid - 8.0, on) }
+        let gear = at.w - 7.0 - 30.0
+        words(mut v, "name", p.name, ui.Rect.new(41.0, 1.0, gear - 6.0 - 41.0, POPUP_HEAD), Ink { size: 15.0, color: q.bright, under: q.overlay, under_end: q.overlay })
+        icon_button(mut v, "gear", "Settings of this extension", icons.SETTINGS, ui.Rect.new(gear, mid - 15.0, 30.0, 30.0), 15.0, true, on, .OpenPopupSettings)
+        // What a see-through page shows. Pages count on white, and only a dark window has something better for the eyes.
+        if page is .Some(r) && p.here && win.light { fill(mut v, "ground", r.offset(-at.x, -at.y), ui.Color.srgb(255, 255, 255, 1.0)) }
+    }
+}

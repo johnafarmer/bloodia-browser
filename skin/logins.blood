@@ -1,0 +1,188 @@
+/// The passwords section of the settings page: saved passwords, and the sites Bloodia never offers for.
+namespace skin
+
+@derive(Eq)
+pub struct LoginRow {
+    pub n: u64
+    pub host: str
+    pub user: str = ""
+    /// The password, while the person has it shown. Empty otherwise.
+    pub shown: str = ""
+    /// The row asks whether to delete it.
+    pub asks: bool = false
+}
+
+/// A field whose text the app keeps, compared by what shows.
+pub struct SearchField { pub field: ui.TextField }
+
+impl std.Eq for SearchField {
+    fn eq(a: SearchField, b: SearchField) -> bool {
+        a.field.value == b.field.value && a.field.marked_line == b.field.marked_line
+            && a.field.selection.anchor == b.field.selection.anchor && a.field.selection.caret == b.field.selection.caret
+    }
+}
+
+const LOGIN_ROW: f32 = 60.0
+const SEARCH_W: f32 = 250.0
+const SEARCH_TEXT: f32 = 15.0
+/// In a column narrower than this no dots stand for a password, and one that is shown follows the user name.
+const LOGIN_WIDE: f32 = 560.0
+
+/// How high the box is around what `body` holds.
+fn GroupBody.logins_height(g: GroupBody) -> f32 {
+    match g {
+        .Logins { rows, .. } => if rows.is_empty() { LOW_ROW + 1.0 } else { rows.len().to_f32() * LOGIN_ROW + 1.0 }
+        .Never { of } => of.len().to_f32() * LOW_ROW + 1.0
+        _ => TALL_ROW + 1.0
+    }
+}
+
+/// See `measure_typed`.
+pub fn measure_search(mut f: ui.TextField, sh: ui.Window) needs { ui.WindowHost } {
+    f.layout(sh.host_handle(), ui.FieldFont { size: SEARCH_TEXT, face: FACE }, ENDLESS)
+}
+
+priv fn login_key(n: u64) -> str { "login-$n" }
+
+/// The button that keeps row `n`, for the app to give the keyboard to when the row asks. The rows are the page's second group.
+pub fn keep_login(n: u64) -> ui.Id {
+    ui.key("window").child("settings").child("in").child("page").child("in").child("logins").child("in").child(login_key(n)).child("in").child("keep").child("in").child("hit")
+}
+
+/// Asks for the computer's login before anything is seen.
+fn locked(mut v: ui.View<Act>, at: ui.Rect, look: Look) {
+    boxed(mut v, "locked", at, look) { mut v =>
+        icon(mut v, "lock", icons.LOCK, ui.Rect.new(17.0, 25.0, 16.0, 16.0), look.p.icon)
+        let end = box_button(mut v, "unlock", "Unlock", at.w - 17.0, 17.0, at, .UnlockLogins, look)
+        two_texts(mut v, "Your passwords are locked", "Unlock them with Touch ID or your login password", end - 61.0, TALL_ROW, look)
+    }
+}
+
+fn no_logins(mut v: ui.View<Act>, at: ui.Rect, look: Look) {
+    boxed(mut v, "no-logins", at, look) { mut v => two_texts_at(mut v, "No saved passwords", "Save one when you sign in to a site.", 16.0, at.w - 32.0, TALL_ROW, look) }
+}
+
+/// The field beside the title. `at` is the box below both.
+fn search_logins(mut v: ui.View<Act>, f: SearchField, at: ui.Rect, look: Look) {
+    let p = look.p
+    let wide = std.num.min(SEARCH_W, at.w * 0.46)
+    let spot = ui.Rect.new(at.right() - wide, at.y - 46.0, wide, 33.0)
+    let air = (32.0 - SEARCH_TEXT * 1.25) / 2.0
+    let style = field_style(mut v, SEARCH_TEXT, ui.Insets { left: 0.0, top: air, right: 0.0, bottom: air }, f.field.value.is_empty(), look)
+    place(mut v, "search-logins", spot, ui.StyleId.none()) { mut v =>
+        icon(mut v, "icon", icons.SEARCH, ui.Rect.new(0.0, 9.0, 14.0, 14.0), p.icon)
+        let room = wide - 23.0
+        place(mut v, "typed", ui.Rect.new(23.0, 0.0, room, 32.0), ui.StyleId.none()) { mut v =>
+            let spec = ui.FieldSpec { w: .Fixed { pt: room }, h: .Fixed { pt: 32.0 }, style }
+            v.text_field("field", "Search passwords", f.field, spec) { move change => .EditLogins { edit: Edit { change: move change } } }
+            stays_in_sight(mut v, spot)
+            if look.focused { chosen(mut v, f.field, SEARCH_TEXT, ui.Rect.new(0.0, air, room, SEARCH_TEXT * 1.25), 0.0, look) }
+        }
+        fill(mut v, "line", ui.Rect.new(0.0, 32.0, wide, 1.0), p.edge)
+    }
+}
+
+/// `sight` is what of the page shows, so that a long list draws only that and a little around it.
+fn logins(mut v: ui.View<Act>, rows: Vec<LoginRow>, at: ui.Rect, sight: (f32, f32), look: Look) {
+    boxed(mut v, "logins", at, look) { mut v =>
+        if rows.is_empty() { words(mut v, "none", "No match", ui.Rect.new(16.0, 1.0, at.w - 32.0, LOW_ROW - 1.0), Ink { size: 15.5, color: look.p.second, under: look.p.raised, under_end: look.p.raised }) }
+        for i in 0..rows.len() {
+            let y = 1.0 + i.to_f32() * LOGIN_ROW
+            if at.y + y + LOGIN_ROW < sight.0 - AROUND || at.y + y > sight.1 + AROUND { continue }
+            if i > 0 { fill(mut v, "line-${rows[i].n}", ui.Rect.new(1.0, y - 1.0, at.w - 2.0, 1.0), look.p.line) }
+            let spot = ui.Rect.new(1.0, y, at.w - 2.0, LOGIN_ROW - 1.0)
+            place(mut v, login_key(rows[i].n), spot, ui.StyleId.none()) { mut v =>
+                let seen = spot.offset(at.x, at.y)
+                if rows[i].asks { login_asks(mut v, rows[i], spot.w, seen, look) } else { login(mut v, rows[i], spot.w, seen, look) }
+            }
+        }
+    }
+}
+
+priv fn login(mut v: ui.View<Act>, r: LoginRow, w: f32, seen: ui.Rect, look: Look) {
+    let p = look.p
+    let n = r.n
+    let wide = w + 2.0 >= LOGIN_WIDE
+    let end = w - 107.0
+    icon(mut v, "site", icons.GLOBE, ui.Rect.new(16.0, 22.0, 16.0, 16.0), p.icon)
+    let plain = Ink { size: 16.0, color: p.bright, under: p.raised, under_end: p.raised }
+    let words_end = if wide { w - 306.0 } else { end }
+    host(mut v, r.host, ui.Rect.new(48.0, 9.0, words_end - 48.0, 22.0), plain)
+    let user = if r.user.is_empty() { "No user name" } else { one_line(r.user) }
+    let note = Ink { size: 14.0, ..Ink { color: p.second, ..plain } }
+    let shown = !r.shown.is_empty()
+    if wide || !shown { words(mut v, "user", user, ui.Rect.new(48.0, 31.0, words_end - 48.0, 19.0), note) }
+    else {
+        let took = std.num.min(words_width(mut v, user, note).ceil() + 14.0, (words_end - 48.0) * 0.5)
+        words(mut v, "user", user, ui.Rect.new(48.0, 31.0, took, 19.0), note)
+        words(mut v, "password", one_line(r.shown), ui.Rect.new(48.0 + took, 31.0, words_end - 48.0 - took, 19.0), Ink { color: p.bright, ..note })
+    }
+    if wide && shown { words(mut v, "password", one_line(r.shown), ui.Rect.new(w - 288.0, 19.0, 180.0, 22.0), Ink { size: 15.5, ..plain }) }
+    // Always as many, so they do not tell how long it is.
+    if wide && !shown { dots(mut v, w - 288.0, 28.0, 7.2, 3.6, p.second) }
+    // Our own names for the buttons: the host tells apart rows that a screen reader reads out.
+    login_button(mut v, "show", if shown { "Hide the password for ${r.host}" } else { "Show the password for ${r.host}" }, if shown { icons.EYE_OFF } else { icons.EYE }, w - 102.0, 15.0, seen, .ShowLogin { n }, look)
+    login_button(mut v, "copy", "Copy the password for ${r.host}", icons.COPY, w - 70.0, 15.0, seen, .CopyLogin { n }, look)
+    login_button(mut v, "delete", "Delete the password for ${r.host}", icons.TRASH, w - 38.0, 15.0, seen, .AskToDelete { n }, look)
+}
+
+/// Twelve dots for a password, from `x`.
+fn dots(mut v: ui.View<Act>, x: f32, y: f32, step: f32, size: f32, color: ui.Color) {
+    for i in 0..12 { place(mut v, "dot-$i", ui.Rect.new(x + i.to_f32() * step, y, size, size), v.style(ui.Style { bg: .Some(color), radius: size / 2.0 })) { mut _v => } }
+}
+
+priv fn login_asks(mut v: ui.View<Act>, r: LoginRow, w: f32, seen: ui.Rect, look: Look) {
+    icon(mut v, "bin", icons.TRASH, ui.Rect.new(16.0, 22.0, 16.0, 16.0), look.p.icon)
+    let x = box_button(mut v, "delete", "Delete", w - 16.0, 13.0, seen, .DeleteLogin { n: r.n }, look)
+    let end = box_button(mut v, "keep", "Keep", x - 10.0, 13.0, seen, .KeepLogin, look)
+    let who = if r.user.is_empty() { "No user name" } else { one_line(r.user) }
+    two_texts(mut v, "Delete the password for ${one_line(r.host)}?", "$who. You will have to type it next time.", end - 60.0, LOGIN_ROW, look)
+}
+
+fn never_saved(mut v: ui.View<Act>, of: Vec<LoginRow>, at: ui.Rect, look: Look) {
+    boxed(mut v, "never", at, look) { mut v =>
+        for i in 0..of.len() {
+            let spot = ui.Rect.new(1.0, 1.0 + i.to_f32() * LOW_ROW, at.w - 2.0, LOW_ROW - 1.0)
+            if i > 0 { fill(mut v, "line-$i", ui.Rect.new(1.0, spot.y - 1.0, spot.w, 1.0), look.p.line) }
+            place(mut v, login_key(of[i].n), spot, ui.StyleId.none()) { mut v =>
+                icon(mut v, "site", icons.GLOBE, ui.Rect.new(16.0, 13.0, 16.0, 16.0), look.p.icon)
+                host(mut v, of[i].host, ui.Rect.new(48.0, 9.0, spot.w - 98.0, 22.0), Ink { size: 16.0, color: look.p.bright, under: look.p.raised, under_end: look.p.raised })
+                login_button(mut v, "allow", "Offer to save passwords for ${of[i].host} again", icons.TRASH, spot.w - 38.0, 5.0, spot.offset(at.x, at.y), .AllowSite { n: of[i].n }, look)
+            }
+        }
+    }
+}
+
+priv fn login_button(mut v: ui.View<Act>, key: str, label: str, path: str, x: f32, y: f32, seen: ui.Rect, act: Act, look: Look) {
+    place(mut v, key, ui.Rect.new(x, y, 30.0, 30.0), ui.StyleId.none()) { mut v =>
+        press(mut v, one_line(label), 30.0, 30.0, Look { p: Palette { hover: look.p.pressed, ..look.p }, ..look }, true, act)
+        in_sight_anew(mut v, seen)
+        ring(mut v, 30.0, 30.0)
+        icon(mut v, "icon", path, ui.Rect.new(7.0, 7.0, 16.0, 16.0), look.p.icon)
+    }
+}
+
+/// A button with a word and a line around it, 32 high, that ends at `right`. Returns where it starts.
+priv fn box_button(mut v: ui.View<Act>, key: str, text: str, right: f32, y: f32, seen: ui.Rect, act: Act, look: Look) -> f32 {
+    let p = look.p
+    let over = v.hover_within(v.scope_id().child(key).child("in"))
+    let under = if over { p.pressed } else { p.raised }
+    let ink = Ink { size: 14.5, color: if over { p.bright } else { p.text }, under, under_end: under }
+    let wide = words_width(mut v, text, ink).ceil() + 30.0
+    place(mut v, key, ui.Rect.new(right - wide, y, wide, 32.0), v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(p.frame), bg: .Some(under) })) { mut v =>
+        press(mut v, text, wide, 32.0, look, false, act)
+        in_sight_anew(mut v, seen)
+        ring(mut v, wide, 32.0)
+        let _ = words_before(mut v, "text", text, wide - 15.0, 32.0, ink)
+    }
+    right - wide
+}
+
+priv fn two_texts(mut v: ui.View<Act>, name: str, note: str, w: f32, row: f32, look: Look) { two_texts_at(mut v, name, note, 48.0, w, row, look) }
+
+priv fn two_texts_at(mut v: ui.View<Act>, name: str, note: str, x: f32, w: f32, row: f32, look: Look) {
+    let ink = Ink { size: 16.0, color: look.p.bright, under: look.p.raised, under_end: look.p.raised }
+    let top = (row - 42.0) / 2.0
+    words(mut v, "name", name, ui.Rect.new(x, top, w, 22.0), ink)
+    words(mut v, "note", note, ui.Rect.new(x, top + 22.0, w, 19.0), Ink { size: 14.0, color: look.p.second, ..ink })
+}

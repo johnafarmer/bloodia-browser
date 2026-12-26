@@ -1,0 +1,313 @@
+/// The passwords section, by what a person does and what the engine answers. The setting is there on macOS alone, so the
+/// tests put it in the list.
+namespace app
+
+const SAVED: str = "{\"passwords\":[{\"origin\":\"https://forum.test\",\"username\":\"moth\"},{\"origin\":\"https://login.test\",\"username\":\"lantern-keeper\"}]}"
+
+priv fn Browser.opening(b: Browser) -> u64 { b.screens[0].chrome.openings }
+
+priv fn Browser.logins_answer(mut b: Browser, call: LoginCall, reply: str) -> str { b.logins_answer_in(b.opening(), call, reply) }
+
+priv fn Browser.logins_answer_in(mut b: Browser, opening: u64, call: LoginCall, reply: str) -> str { brief(b.on(.LoginsReplied { window: b.window(0), opening, call: call.clone(), reply: reply.clone() })) }
+
+priv fn Browser.does(mut b: Browser, move act: skin.Act) -> str { brief(b.on(.Message { window: b.window(0), msg: .Did { act: move act } })) }
+
+priv fn Browser.logins(b: Browser) -> Vec<skin.LoginRow> {
+    if b.view(b.window(0)).body is .Settings(s) { for g in s.groups { if g.body is .Logins { rows, .. } { return rows.clone() } } }
+    []
+}
+
+priv fn Browser.group_titles(b: Browser) -> Vec<str> { if b.view(b.window(0)).body is .Settings(s) { [g.title.clone() for g in s.groups] } else { [] } }
+
+/// The section in front, with the engine asked for the list.
+priv fn section_open() -> Browser {
+    let b = browsing(1)
+    b.set_clock(1000)
+    if !b.settings.list.any({ x => x.about.section == .Passwords }) { b.settings.list.push(OFFER_PASSWORDS.plain()) }
+    let _ = b.do(.OpenSettings)
+    let _ = b.act_on(.PickSection { section: .Passwords })
+    b
+}
+
+priv fn unlocked() -> Browser {
+    let b = section_open()
+    let _ = b.logins_answer(.List, SAVED)
+    let _ = b.does(.UnlockLogins)
+    let _ = b.logins_answer(.Unlock, "{\"unlocked\":true}")
+    let _ = b.logins_answer(.List, SAVED)
+    let _ = b.logins_answer(.Never, "{\"origins\":[\"https://bank.test\"]}")
+    b
+}
+
+/// What a shown password reads as here.
+priv const SEEN: str = "what was kept"
+
+/// The engine gives what it keeps for the saved login `at`.
+priv fn Browser.reveals(mut b: Browser, at: u64) { b.reveals_in(b.opening(), at) }
+
+priv fn Browser.reveals_in(mut b: Browser, opening: u64, at: u64) {
+    let (origin, user) = [("https://forum.test", "moth"), ("https://login.test", "lantern-keeper"), ("https://gone.test", "moth")][at]
+    let _ = b.on(.LoginShown { window: b.window(0), opening, origin: origin.clone(), user: user.clone(), secret: Secret.new(SEEN) })
+}
+
+test "until it is unlocked the section names no site, and Bloodia keeps none" {
+    let b = section_open()
+    assert b.group_titles() == ["Saving"]
+    let _ = b.logins_answer(.List, SAVED)
+    assert b.group_titles() == ["Saving", "Saved passwords"] && b.logins().is_empty()
+    assert b.screens[0].chrome.logins is .Some(l) && l.of.is_empty() && l.never.is_empty()
+    assert b.does(.UnlockLogins) == "logins ac_passwords_unlock"
+    // The person called it off.
+    assert b.logins_answer(.Unlock, "{\"unlocked\":false}") == "" && b.logins().is_empty()
+    assert b.logins_answer(.Unlock, "{\"unlocked\":true}") == "logins ac_passwords_list, logins ac_passwords_exceptions"
+    let _ = b.logins_answer(.List, SAVED)
+    let _ = b.logins_answer(.Never, "{\"origins\":[\"https://bank.test\"]}")
+    assert b.group_titles() == ["Saving", "2 saved passwords", "Never saved"]
+    assert [(r.host.clone(), r.user.clone(), r.shown.clone()) for r in b.logins()] == [("forum.test", "moth", ""), ("login.test", "lantern-keeper", "")]
+}
+
+test "with nothing saved there is nothing to unlock" {
+    let b = section_open()
+    assert b.logins_answer(.List, "{\"passwords\":[]}") == "logins ac_passwords_exceptions"
+    assert b.group_titles() == ["Saving", "Saved passwords"]
+    let _ = b.logins_answer(.Never, "{\"origins\":[\"https://bank.test\"]}")
+    assert b.group_titles() == ["Saving", "Saved passwords", "Never saved"]
+}
+
+test "that nothing is saved unlocks nothing: what is saved meanwhile is locked" {
+    let b = section_open()
+    let _ = b.logins_answer(.List, "{\"passwords\":[]}")
+    let _ = b.logins_answer(.Never, "{\"origins\":[\"https://bank.test\"]}")
+    let site = if b.screens[0].chrome.logins is .Some(l) { l.never[0].n } else { 0 }
+    assert b.does(.AllowSite { n: site }) == "logins ac_passwords_allow"
+    let _ = b.logins_answer(.List, SAVED)
+    assert b.group_titles() == ["Saving", "Saved passwords"] && b.logins().is_empty()
+    assert b.screens[0].chrome.logins is .Some(l) && !l.open && l.of.is_empty() && l.never.is_empty()
+}
+
+test "nothing asked for in one opening of the section reaches a later one" {
+    let b = unlocked()
+    let _ = b.on(.WindowFocused { window: b.window(0) })
+    let old = b.opening()
+    let _ = b.does(.ShowLogin { n: b.logins()[0].n })
+    assert b.act_on(.PickSection { section: .General }).contains("end-logins")
+    let _ = b.act_on(.PickSection { section: .Passwords })
+    let _ = b.logins_answer(.List, SAVED)
+    // The person says yes to what the opening before asked.
+    assert b.logins_answer_in(old, .Unlock, "{\"unlocked\":true}") == ""
+    assert b.group_titles() == ["Saving", "Saved passwords"] && b.logins().is_empty()
+    assert b.logins_answer_in(old, .Remove { origin: "https://forum.test", user: "moth" }, "{\"ok\":true}") == ""
+    assert b.logins_answer_in(old, .Allow { origin: "https://bank.test" }, "{\"ok\":true}") == ""
+    let _ = b.logins_answer_in(old, .Copy { origin: "https://forum.test", user: "moth" }, "{\"copied\":true}")
+    assert b.view(b.window(0)).notice.is_empty()
+    let _ = b.logins_answer(.Unlock, "{\"unlocked\":true}")
+    let _ = b.logins_answer(.List, SAVED)
+    let n = b.logins()[0].n
+    let _ = b.does(.ShowLogin { n })
+    b.reveals_in(old, 0)
+    assert b.logins()[0].shown.is_empty()
+    b.reveals(0)
+    assert b.logins()[0].shown == SEEN
+}
+
+test "a password comes through the system's login box, which has the keyboard until after the reply" {
+    for (reply_first, late) in [(false, false), (true, false), (true, true)] {
+        let b = unlocked()
+        let w = b.window(0)
+        let _ = b.on(.WindowFocused { window: w })
+        let n = b.logins()[0].n
+        let _ = b.does(.ShowLogin { n })
+        let _ = b.on(.WindowBlurred { window: w })
+        if reply_first {
+            b.reveals(0)
+            // It is not kept for later.
+            assert b.logins()[0].shown.is_empty() && b.screens[0].chrome.logins is .Some(l) && l.shown.is_none()
+        }
+        b.set_clock(b.clock + if late { 1001 } else { 300 })
+        // Asked for once more, and never when the person was somewhere else for longer.
+        assert brief(b.on(.WindowFocused { window: w })).contains("ac_passwords_reveal") == (reply_first && !late)
+        b.reveals(0)
+        assert b.logins()[0].shown.is_empty() == late
+        if late { assert b.does(.ShowLogin { n }) == "logins ac_passwords_reveal" }
+        let _ = b.on(.WindowBlurred { window: w })
+        assert !brief(b.on(.WindowFocused { window: w })).contains("ac_passwords_reveal") && b.logins()[0].shown.is_empty()
+    }
+}
+
+test "a password on its way is called off by the person, and comes only to the window with the keyboard" {
+    for i in 0..5 {
+        let b = unlocked()
+        let _ = b.on(.WindowFocused { window: b.window(0) })
+        let n = b.logins()[0].n
+        let _ = b.does(.ShowLogin { n })
+        match i {
+            0 => { let _ = b.on(.WindowBlurred { window: b.window(0) }) }
+            1 => { let _ = b.does(.ShowLogin { n }) }
+            // Asked for while another app has the keyboard.
+            3 => {
+                let _ = b.on(.WindowBlurred { window: b.window(0) })
+                let _ = b.does(.ShowLogin { n })
+            }
+            2 => {
+                let _ = b.does(.AskToDelete { n })
+                let _ = b.does(.KeepLogin)
+            }
+            _ => { let _ = b.logins_answer(.Show { origin: "https://forum.test", user: "moth" }, "{\"password\":null}") }
+        }
+        b.reveals(0)
+        b.set_clock(b.clock + 2000)
+        let _ = b.on(.WindowFocused { window: b.window(0) })
+        assert b.logins().all({ r => r.shown.is_empty() }) && b.screens[0].chrome.logins_due.is_none()
+        // The eye works again at the first press.
+        assert b.does(.ShowLogin { n }) == "logins ac_passwords_reveal"
+    }
+}
+
+test "leaving the section, the tab or the window's list locks it again" {
+    for i in 0..3 {
+        let b = unlocked()
+        let _ = b.does(.ShowLogin { n: b.logins()[0].n })
+        match i {
+            0 => { let _ = b.act_on(.PickSection { section: .General }) }
+            1 => { let _ = b.do(.NewTab) }
+            _ => { let _ = b.act_on(.PickTab { id: b.tab_at(0).n }) }
+        }
+        assert b.screens[0].chrome.logins.is_none()
+        // What was still on its way finds no list.
+        b.reveals(0)
+        assert b.screens[0].chrome.logins.is_none()
+    }
+}
+
+test "the eye shows one password, for half a minute at most and while the window has the keyboard" {
+    let b = unlocked()
+    let _ = b.on(.WindowFocused { window: b.window(0) })
+    let (one, two) = (b.logins()[0].n, b.logins()[1].n)
+    assert b.does(.ShowLogin { n: one }) == "logins ac_passwords_reveal"
+    b.reveals(0)
+    assert b.logins()[0].shown == SEEN && b.logins()[1].shown.is_empty()
+    let _ = b.does(.ShowLogin { n: two })
+    assert b.logins()[0].shown.is_empty()
+    b.reveals(1)
+    assert b.logins()[1].shown == SEEN
+    assert b.does(.ShowLogin { n: two }) == "" && b.logins()[1].shown.is_empty()
+    let _ = b.does(.ShowLogin { n: two })
+    b.reveals(1)
+    assert b.logins()[1].shown == SEEN
+    b.set_clock(b.clock + SHOWN_MS)
+    let _ = b.on(.Tick)
+    assert b.logins()[1].shown.is_empty()
+    let _ = b.does(.ShowLogin { n: two })
+    b.reveals(1)
+    assert b.logins()[1].shown == SEEN
+    let _ = b.on(.WindowBlurred { window: b.window(0) })
+    assert b.logins()[1].shown.is_empty()
+    b.reveals(2)
+    assert b.logins().all({ r => r.shown.is_empty() })
+}
+
+test "a password is deleted only by the second press, and a site is offered for again by one" {
+    let b = unlocked()
+    let n = b.logins()[0].n
+    assert b.does(.DeleteLogin { n }) == ""
+    let _ = b.does(.AskToDelete { n })
+    assert b.logins()[0].asks && b.hold(0) == .KeepLogin { n }
+    let _ = b.does(.KeepLogin)
+    assert !b.logins()[0].asks && b.does(.DeleteLogin { n }) == ""
+    let _ = b.does(.AskToDelete { n })
+    let ops = b.on(.Message { window: b.window(0), msg: .Did { act: .DeleteLogin { n } } })
+    assert ops.contains(.CallLogins { window: b.window(0), opening: b.opening(), profile: DEFAULT_PROFILE, call: .Remove { origin: "https://forum.test", user: "moth" } })
+    assert b.logins_answer(.Remove { origin: "https://forum.test", user: "moth" }, "{\"ok\":true}") == "logins ac_passwords_list"
+    let _ = b.logins_answer(.List, SAVED)
+    // The rows are new ones, so a late press on an old one does nothing.
+    let _ = b.does(.AskToDelete { n })
+    assert b.does(.DeleteLogin { n }) == "" && b.does(.CopyLogin { n }) == "" && b.does(.ShowLogin { n }) == ""
+    let site = if b.screens[0].chrome.logins is .Some(l) { l.never[0].n } else { 0 }
+    assert b.does(.AllowSite { n: site }) == "logins ac_passwords_allow"
+    assert b.logins_answer(.Allow { origin: "https://bank.test" }, "{\"error\":\"x\"}") == "" && b.group_titles().contains("Never saved")
+    assert b.logins_answer(.Allow { origin: "https://bank.test" }, "{\"ok\":true}") == "" && !b.group_titles().contains("Never saved")
+}
+
+test "an error says so, and shows nothing" {
+    let b = unlocked()
+    let _ = b.logins_answer(.Show { origin: "https://forum.test", user: "moth" }, "{\"error\":\"x\"}")
+    assert b.view(b.window(0)).notice == "The password stays hidden"
+    let _ = b.logins_answer(.Copy { origin: "https://forum.test", user: "moth" }, "{\"copied\":true}")
+    assert b.view(b.window(0)).notice.starts_with("Copied")
+    let _ = b.logins_answer(.Remove { origin: "https://forum.test", user: "moth" }, "{\"error\":\"x\"}")
+    assert b.view(b.window(0)).notice == "Could not delete the password"
+}
+
+test "the switch is each profile's own, on at first, and the engine hears it" {
+    let b = section_open()
+    b.told = []
+    b.tell_settings(DEFAULT_PROFILE)
+    assert brief(b.take_ops()).contains("offer-passwords true")
+    let ops = b.does(.PickSetting { id: "offer-passwords", value: "off" })
+    assert ops.contains("offer-passwords false")
+    assert !b.settings.on(OFFER_PASSWORDS, DEFAULT_PROFILE) && b.settings.on(OFFER_PASSWORDS, ProfileId { n: 7 })
+}
+
+/// The sites left in the list once `text` is typed over it.
+priv fn Browser.narrowed(mut b: Browser, text: str) -> Vec<str> {
+    b.with_logins(0) { mut l => l.field.value = text.clone() }
+    [r.host.clone() for r in b.logins()]
+}
+
+test "typing narrows the list by site and user name" {
+    let b = unlocked()
+    let all = [r.host.clone() for r in b.logins()]
+    // The second by its site, the first by its user name.
+    let left = [b.narrowed("LOGIN"), b.narrowed("moth"), b.narrowed("nobody")]
+    assert left[0] == [all[1].clone()] && left[1] == [all[0].clone()] && left[2].is_empty()
+    assert b.group_titles()[1] == "2 saved passwords"
+}
+
+test "the question before deleting stands on Keep, and a key held on deletes nothing" {
+    let d = Desk.new(1)
+    d.browser = unlocked()
+    d.at = d.browser.window(0)
+    let _ = d.event(.WindowResized { window: d.at, width: 1200.0, height: 900.0 })
+    let n = d.browser.logins()[0].n
+    let at = d.at
+    d.scene.input_with(mut d.browser, .Focus { id: skin.settings_section(.Passwords) }, { b, mut v => draw(b, at, skin.Art {}, mut v) }, { mut b, move act, move cmds => on_message(mut b, at, move act, move cmds) })
+    let _ = d.event(.Message { window: at, msg: .Did { act: .AskToDelete { n } } })
+    assert d.scene.focused() == skin.keep_login(n)
+    d.holds(ENTER)
+    assert d.browser.logins()[0].asks
+    // Delete is drawn first, so it lies one step back.
+    let delete = ui.key("window").child("settings").child("in").child("page").child("in").child("logins").child("in").child("login-$n").child("in").child("delete").child("in").child("hit")
+    d.scene.input_with(mut d.browser, .Focus { id: delete }, { b, mut v => draw(b, at, skin.Art {}, mut v) }, { mut b, move act, move cmds => on_message(mut b, at, move act, move cmds) })
+    let _ = d.browser.take_ops()
+    d.holds(ENTER)
+    d.holds(SPACE)
+    assert d.browser.logins()[0].asks && d.browser.take_ops().is_empty()
+    d.taps([ENTER])
+    assert brief(d.browser.take_ops()) == "logins ac_passwords_remove"
+}
+
+priv fn Browser.looks_for(mut b: Browser, text: str) -> str {
+    let change = ui.FieldChange { operation: .Paste, selection: ui.FieldSelection { anchor: 0, caret: b.screens[0].chrome.search.field.value.len() }, text: text.clone() }
+    b.does(.EditSettingSearch { edit: skin.Edit { change } })
+}
+
+test "the page's search finds the section and its switch, and nothing that is saved" {
+    for (text, title) in [("password", "Found 1 setting"), ("save", "Found 2 settings"), ("never", "Found 1 section"), ("unlock", "Found 1 section"), ("moth", "No match"), ("forum", "No match"), ("bank.test", "No match")] {
+        let b = unlocked()
+        let _ = b.looks_for(text)
+        assert b.view(b.window(0)).body is .Settings(s) && s.search.results is .Some(r) && r.title == title
+            && s.groups.all({ g => g.body is .Options { .. } || g.body is .Open { .. } })
+    }
+}
+
+test "what is found takes the section's place, so the section locks" {
+    let b = unlocked()
+    let _ = b.on(.WindowFocused { window: b.window(0) })
+    let old = b.opening()
+    let _ = b.does(.ShowLogin { n: b.logins()[0].n })
+    assert b.looks_for("password") == "end-logins" && b.screens[0].chrome.logins.is_none()
+    b.reveals_in(old, 0)
+    assert b.does(.ClearSettingSearch) == "logins ac_passwords_list"
+    let _ = b.logins_answer(.List, SAVED)
+    assert b.group_titles() == ["Saving", "Saved passwords"] && b.logins().is_empty()
+}

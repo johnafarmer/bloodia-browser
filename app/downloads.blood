@@ -69,9 +69,12 @@ pub fn Download.can(d: Download, act: skin.DownloadAct) -> bool {
         .Resume => d.is_coming() && d.item.paused
         .Cancel => d.is_coming()
         .Keep | .Discard => d.is_held()
-        .Open | .Show => d.item.state == .Done && !d.item.risky && !d.gone && !d.item.path.is_empty()
+        .Open | .Show => d.has_ended_well() && !d.gone
     }
 }
+
+/// Whether its file was put somewhere, and may still be there.
+priv fn Download.has_ended_well(d: Download) -> bool { d.item.state == .Done && !d.item.risky && !d.item.path.is_empty() }
 
 /// The file's name as one safe line, in two parts. A row with little room cuts the first. The second always shows: it holds
 /// the ending, which says what the file really is. Draw them as two texts, or right-to-left letters could mix them.
@@ -174,11 +177,20 @@ fn Browser.open_downloads(mut b: Browser, s: u64, by_person: bool) {
     let .Some(w) = b.model.window(b.screens[s].id) else { return }
     let profile = w.shows
     b.out.push(.ListDownloads { profile })
+    let files: Vec<(DownloadId, str)> = []
     for d in mut b.downloads {
         if d.profile != profile { continue }
         d.unseen = false
-        if d.can(.Open) { b.out.push(.CheckFile { id: d.id, path: d.item.path.clone() }) }
+        // One that was gone may be back.
+        if d.has_ended_well() { files.push((d.id, d.item.path.clone())) }
     }
+    if !files.is_empty() { b.out.push(.CheckFiles { files }) }
+}
+
+fn Browser.files_checked(mut b: Browser, files: Vec<(DownloadId, bool)>) {
+    let there: std.Map<u64, bool> = std.Map.new()
+    for (id, found) in files { there.insert(id.n, found) }
+    for d in mut b.downloads { if there.lookup(d.id.n) is .Some(found) { d.gone = !found } }
 }
 
 fn Browser.close_downloads(mut b: Browser, s: u64) { b.screens[s].chrome.downloads = .None }

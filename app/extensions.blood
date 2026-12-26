@@ -18,6 +18,11 @@ pub struct ExtensionState {
     priv last_view: u64 = 0
     /// Whether extensions are drawn and a person is asked about them. Off, nothing of them shows and every question gets a no.
     pub shown: bool = SHOWS_EXTENSIONS
+    /// How large each popup was when it last closed.
+    priv sizes: Vec<(str, (u32, u32))> = []
+    /// Whether a popup can be typed in as soon as it opens: true on macOS. On Linux the engine takes keys for it only after a
+    /// press in it. The platform sets it before `start`.
+    pub popup_takes_keys: bool = false
     priv pending: Option<Pending> = .None
     priv turning_on: Option<TurningOn> = .None
     /// What the engine was last told of each window.
@@ -106,6 +111,7 @@ fn Browser.extension_told(mut b: Browser, news: ExtensionNews) {
         .Pressed { page, extension, opens } => b.extension_pressed(page, extension, opens)
         .PanelFound { page, extension, address } => b.panel_found(page, extension, address)
         .ViewSized { view, width, height } => b.view_sized(view, width, height)
+        .ViewPressed { view } => b.view_pressed(view)
         .ViewClosed { view } => b.view_closed(view)
         .Asked { request, page, question } => b.extension_asked(request, page, question)
         .Withdrawn { request } => b.question_withdrawn(request)

@@ -7,7 +7,7 @@ Package {
     ffi: Ffi {
         symbols: ["bloodia_*"]
         macos: Link {
-            c_sources: ["arrivals.m", "asks.m", "bridge.m", "downloads.m", "find.m", "input.m", "keep.m", "look.m", "menu.m", "pages.m", "picker.m", "profiles.m", "windows.m"]
+            c_sources: ["arrivals.m", "asks.m", "bridge.m", "downloads.m", "extensions.m", "find.m", "input.m", "keep.m", "look.m", "menu.m", "pages.m", "passwords.m", "picker.m", "profiles.m", "windows.m"]
             c_flags: ["-std=c23", "-fobjc-arc"]
             frameworks: ["AppKit", "UniformTypeIdentifiers"]
         }

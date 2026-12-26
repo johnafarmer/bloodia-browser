@@ -110,6 +110,23 @@ static NSMutableDictionary<NSNumber *, BloodiaWindow *> *windows;
     [self setOwner:owner];
     [self fitOwner];
     [self raiseOwner];
+    if (_active) [self tellActive];
+}
+
+- (void)setActive:(bool)active {
+    if (_active == active) return;
+    _active = active;
+    [self tellActive];
+}
+
+// The keyboard is in Blood's window, so AppKit never tells the engine's own delegate of it.
+- (void)tellActive {
+    NSWindow *window = _owner.window;
+    id<NSWindowDelegate> engine = window.delegate;
+    NSNotificationName name = _active ? NSWindowDidBecomeKeyNotification : NSWindowDidResignKeyNotification;
+    NSNotification *note = [NSNotification notificationWithName:name object:window];
+    if (_active && [engine respondsToSelector:@selector(windowDidBecomeKey:)]) [engine windowDidBecomeKey:note];
+    if (!_active && [engine respondsToSelector:@selector(windowDidResignKey:)]) [engine windowDidResignKey:note];
 }
 
 - (void)visibilityChanged:(NSNotification *)note {
@@ -320,6 +337,8 @@ void bloodia_close_window(uint64_t ident) {
     [windowNumbered(ident) detach];
     [windows removeObjectForKey:@(ident)];
 }
+
+void bloodia_window_active(uint64_t ident, bool active) { windowNumbered(ident).active = active; }
 
 void bloodia_fill_screen(uint64_t ident, bool on) { [windowNumbered(ident) fill:on]; }
 

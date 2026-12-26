@@ -32,6 +32,12 @@ pub enum GroupBody {
     Open { section: Section }
     /// The sites a person has answered.
     Sites { of: Vec<SiteEntry>, blank: NoSites }
+    /// Saved passwords that the person has not unlocked.
+    Locked
+    NoLogins
+    Logins { field: SearchField, rows: Vec<LoginRow> }
+    /// Sites Bloodia never offers for.
+    Never { of: Vec<LoginRow> }
 }
 
 /// `value` is what the choice gets.
@@ -68,7 +74,7 @@ pub const SECTIONS: [SectionSign; 12] = [
     SectionSign { is: .General, key: "general", name: "General", icon: icons.APP_WINDOW, words: "basics" }
     SectionSign { is: .Appearance, key: "appearance", name: "Appearance", icon: icons.PALETTE, words: "look style" }
     SectionSign { is: .Search, key: "search", name: "Search", icon: icons.SEARCH, words: "" }
-    SectionSign { is: .Passwords, key: "passwords", name: "Passwords", icon: icons.KEY, words: "logins sign in saved unlock" }
+    SectionSign { is: .Passwords, key: "passwords", name: "Passwords", icon: icons.KEY, words: "logins sign in saved unlock never" }
     SectionSign { is: .Privacy, key: "privacy", name: "Privacy and sites", icon: icons.SHIELD, words: "site permissions camera microphone location notifications pop-ups sound answers" }
     SectionSign { is: .Tabs, key: "tabs", name: "Tabs", icon: icons.ROWS, words: "groups pins split view sleeping switcher" }
     SectionSign { is: .Profiles, key: "profiles", name: "Profiles", icon: icons.USER, words: "people work personal account" }

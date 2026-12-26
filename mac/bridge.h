@@ -21,7 +21,7 @@ enum {
     NoticeQuitCancelled = 15,
     NoticeOpened = 16,
     NoticeBlurred = 17,    // the keyboard went to another program
-    NoticeRefused = 18,    // page or 0, value: a `Refusal`
+    NoticeRefused = 18,    // page or 0
     NoticeLook = 19,       // flags: 1 light, 2 less motion
     NoticeQuitAsked = 20,  // the app menu's Quit
     NoticeProgress = 21,   // flags: how much of the page has come, in percent
@@ -39,14 +39,21 @@ enum {
                            // its own, the address
     NoticeBecameFile = 28, // what the page went to is a download now
     NoticeAsked = 36,      // page or 0, text: the question as JSON, which `mac/asks.blood` reads
+    NoticeOffered = 37,    // page, value: the offer's number, text: the offer as JSON, which `mac/passwords.blood` reads
+    NoticeOfferGone = 38,  // page, value: the offer's number
     NoticeAskGone = 32,    // text: the question's id
     NoticeLinked = 34,     // flags: 0 not known, 1 secure, 2 mixed, 3 open, 4 a certificate the engine does not trust, text: the address it is about and, on a line of its own, who signed
     NoticeZoomed = 35,     // flags: percent
+    NoticeExtensionNews = 40,  // text: the engine's words about extensions, as `{"topic", "payload"}`
+    NoticeExtensionAsked = 41, // page or 0, text: the engine's name for the question, the profile's folder and the question as
+                               // JSON, each on a line of its own
+    NoticeExtensionKey = 42,   // window, text: the profile's folder and, on a line of its own, the extension
+    NoticeExtensionPopup = 43, // page, text: the extension that wants its popup open
     NoticeServed = 33,     // value: the caller's number, text: the service's reply, empty when it could not be asked
 };
 
-// The order of `app.Wish`.
-enum { RefusedExtension, RefusedOther };
+// What `bloodia_ask_extension` asks about a page.
+enum { ExtensionButtons, ExtensionPress, ExtensionPanel };
 
 // When a key is asked about: before the page sees it, or after the page left it alone.
 enum { KeyAsked, KeyPressedFirst, KeyLeftOver };
@@ -66,7 +73,7 @@ NSData *utf8(NSString *text);
 NSString *text(const uint8_t *bytes, size_t length);
 
 // Says what Bloodia turned down, so that the person hears of it.
-void tellRefused(ArdiaCoreTab *tab, uint64_t wish);
+void tellRefused(ArdiaCoreTab *tab);
 
 // Asks one of the engine's services about a profile. The reply is nil without that service.
 void callService(const char *name, ArdiaCoreProfile *profile, NSDictionary *args, void (^done)(NSDictionary *reply));
@@ -82,6 +89,10 @@ void tellAskGone(NSString *ask);
 
 // Runs Blood now: events, what they ask of the engine, a frame.
 void drain(void);
+
+// What the engine calls. The part about extensions is in extensions.m.
+@interface BloodiaDelegate : NSObject
+@end
 
 @class BloodiaPage;
 
@@ -110,6 +121,8 @@ void drain(void);
 - (BloodiaPage *)pageAt:(NSPoint)point;
 - (bool)headerHas:(NSPoint)point;
 - (void)closeWhenEmpty;
+// Whether the engine takes its unseen window for the one the person is in. It would never see that by itself.
+@property(nonatomic) bool active;
 // Puts this one, with the pages in it, in the place of the owner it has, which must have none.
 - (void)changeOwner:(ArdiaCoreWindow *)owner;
 @end
@@ -135,6 +148,13 @@ void forgetWindows(void);
 @end
 
 BloodiaPage *pageNumbered(uint64_t ident);
+
+// An offer of the engine to keep a password. `check` tells Blood when it no longer stands.
+void tellPasswordOffer(ArdiaCoreTab *tab, NSDictionary *prompt);
+void checkPasswordOffer(BloodiaPage *page);
+void forgetPasswordOffer(uint64_t page);
+// Copies no password any more, and takes the one Bloodia copied off the clipboard unless something else is there by now.
+void forgetCopies(void);
 
 // The delegate of every engine window.
 @interface BloodiaTabs : NSObject
@@ -168,6 +188,9 @@ void forgetPages(void);
 
 Class engineClass(void);
 void *engineSymbol(const char *name);
+// One of the engine's services, `ac_*`. Both texts are JSON, and the reply is only there during its call.
+typedef void (*Reply)(void *context, const char *json);
+typedef void (*Service)(const char *profile, const char *args, Reply reply, void *context);
 // Whether the engine is ending the app, whoever asked.
 bool isQuitting(void);
 // Calls back with nil when the profile cannot be used.

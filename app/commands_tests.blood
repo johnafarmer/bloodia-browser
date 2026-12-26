@@ -93,6 +93,15 @@ test "a key that is no shortcut on this system is left alone" {
     }
 }
 
+test "in a text field on macOS the arrows with Command are the cursor's, and no other key is" {
+    for key in [ui.KeyIn.Left, ui.KeyIn.Right] {
+        assert moves_cursor(.Mac, skin.Hot { key, mods: ui.Mods { cmd: true } })
+        assert !moves_cursor(.Mac, skin.Hot { key, mods: ui.Mods { cmd: true, opt: true } })
+        assert !moves_cursor(.Linux, skin.Hot { key, mods: ui.Mods { cmd: true } })
+    }
+    assert !moves_cursor(.Mac, skin.Hot { key: .Char { ch: 91 }, mods: ui.Mods { cmd: true } })
+}
+
 test "a page gets the keys Ardia lets it have first, and never the ones that hold the window together" {
     for keys in ["ctrl+r", "F5", "alt+Left", "ctrl+]", "ctrl+.", "ctrl+shift+k", "ctrl+alt+t", "ctrl+shift+PageUp", "ctrl+shift+m"] {
         assert page_first(.Linux, keys)

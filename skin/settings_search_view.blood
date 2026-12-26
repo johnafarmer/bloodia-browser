@@ -64,7 +64,7 @@ pub fn SettingsView.control(s: SettingsView, id: str) -> Option<ui.Id> {
             .Options { of } => {
                 let .Some(i) = of.find_index { o => id.is_empty() || o.id == id } else { continue }
                 let part = match of[i].control { .Switch { .. } => "switch", .Slider { .. } => "grip", .Button { .. } => "button" }
-                .Some(g.child("options-$n").child("in").child("option-${of[i].id}").child("in").child(part))
+                .Some(g.child("options-${of[0].id}").child("in").child("option-${of[i].id}").child("in").child(part))
             }
             .Open { section } if id.is_empty() => .Some(g.child("open-${section.sign().key}"))
             _ => .None
@@ -72,6 +72,23 @@ pub fn SettingsView.control(s: SettingsView, id: str) -> Option<ui.Id> {
         if at is .Some(x) { return .Some(x.child("in").child("hit")) }
     }
     .None
+}
+
+/// The setting that stands at `y` on the page, or "".
+pub fn SettingsShape.setting_at(at: SettingsShape, s: SettingsView, y: f32) -> str {
+    for n in 0..s.groups.len() {
+        let g = at.groups[n]
+        match s.groups[n].body {
+            .Cards { id, of, .. } => if y >= g.at.y && y <= g.card(of.len() - 1).bottom() { return id.clone() }
+            .Rows { id, .. } => if y >= g.at.y && y <= g.at.bottom() { return id.clone() }
+            .Options { of } => for i in 0..of.len() {
+                let row = g.option(of, i).offset(g.at.x, g.at.y)
+                if y >= row.y && y <= row.bottom() { return of[i].id.clone() }
+            }
+            _ => {}
+        }
+    }
+    ""
 }
 
 /// Where the setting `id` stands on the page, for `scroll_to_setting`.

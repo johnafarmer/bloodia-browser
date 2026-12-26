@@ -52,6 +52,14 @@ fn stays_in_sight(mut v: ui.View<Act>, at: ui.Rect) {
     v.on_input() { move e => if e.kind is .Focus && !over { .Send(.ShowSetting { top: at.y, foot: at.bottom() }) } else { turned(e) } }
 }
 
+/// `stays_in_sight` for a control that a key held on must not press.
+fn in_sight_anew(mut v: ui.View<Act>, at: ui.Rect) {
+    let over = v.hover_within(v.last_id())
+    v.on_input() { move e =>
+        if repeats_press(e) { .Take } else if e.kind is .Focus && !over { .Send(.ShowSetting { top: at.y, foot: at.bottom() }) } else { turned(e) }
+    }
+}
+
 /// Has Shift and Tab go from the control just drawn to the list above the column, which may be out of sight, where Tab does
 /// not go.
 fn goes_up(mut v: ui.View<Act>) { v.on_key(.Tab, ui.Mods { shift: true }, .ToSections) }
@@ -125,9 +133,16 @@ fn group_body(mut v: ui.View<Act>, g: SettingGroup, at: GroupShape, n: u64, top:
     match g.body {
         .Cards { id, chosen, of } => cards(mut v, id, of, chosen, at, top, win, look)
         .Rows { id, chosen, of, low } => rows_of(mut v, id, of, chosen, at.at, low, top, win, look)
-        .Options { of } => options(mut v, "options-$n", of, at, win, look)
+        .Options { of } => options(mut v, "options-${of[0].id}", of, at, win, look)
         .Open { section } => open_section(mut v, section, at.at, look)
         .Sites { of, blank } => site_list(mut v, of, blank, at.at, win.sight(look.h), look)
+        .Locked => locked(mut v, at.at, look)
+        .NoLogins => no_logins(mut v, at.at, look)
+        .Logins { field, rows } => {
+            search_logins(mut v, field, at.at, look)
+            logins(mut v, rows, at.at, win.sight(look.h), look)
+        }
+        .Never { of } => never_saved(mut v, of, at.at, look)
     }
 }
 

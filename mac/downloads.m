@@ -10,15 +10,17 @@ static uint64_t lastClosing;
 
 static void add(NSMutableData *to, const char *words) { [to appendBytes:words length:strlen(words)]; }
 
+// The engine has one place to tell its news.
 static void hear(void *context, const char *topic, const char *json) {
-    if (strncmp(topic, "downloads.", 10)) return;
+    bool extensions = !strcmp(topic, "extensions.changed") || !strcmp(topic, "extensions.action");
+    if (!extensions && strncmp(topic, "downloads.", 10)) return;
     NSMutableData *news = [NSMutableData data];
     add(news, "{\"topic\":\"");
     add(news, topic);
     add(news, "\",\"payload\":");
     add(news, json);
     add(news, "}");
-    tell((Notice){.kind = NoticeDownloads}, news);
+    tell((Notice){.kind = extensions ? NoticeExtensionNews : NoticeDownloads}, news);
 }
 
 // Says it in the engine's own way.

@@ -35,6 +35,7 @@ fn Browser.hold(b: Browser, s: u64) -> Hold {
     if c.finding { return .Find }
     if c.strip.keys { return .Strip { n: c.strip.n, ready: c.strip.due.is_none(), at: c.strip.at ?? .Refuse } }
     if c.home.tab is .Some(tab) && (if b.leaves_home(s) { c.home.editing } else { b.screens[s].shown.is_none() }) { return .Home { tab } }
+    if c.logins is .Some(l) && l.asks is .Some(n) { return .KeepLogin { n } }
     if b.on_settings(s) is .Some(tab) { return .Settings { tab, section: c.section, sent: c.search.sent } }
     .Nowhere
 }
@@ -45,7 +46,7 @@ priv fn Browser.control(b: Browser, s: u64, hold: Hold) -> ui.Id { if hold is .S
 priv fn Hold.control(s: Hold) -> ui.Id {
     match s {
         .Bar { .. } => skin.command_field(), .Find => skin.find_field(), .Home { .. } => skin.address_field(), .Settings { section, .. } => skin.settings_section(section)
-        .Controls { clearing: true } => skin.keep_button(), .Strip { ready: true, at, .. } => skin.strip_button(at), .Menu { active: .Some(id) } => skin.menu_entry(id), .Menu { .. } | .Nowhere | .Strip { .. } | .Controls { .. } => ui.Id.none()
+        .Controls { clearing: true } => skin.keep_button(), .Strip { ready: true, at, .. } => skin.strip_button(at), .Menu { active: .Some(id) } => skin.menu_entry(id), .KeepLogin { n } => skin.keep_login(n), .Menu { .. } | .Nowhere | .Strip { .. } | .Controls { .. } => ui.Id.none()
     }
 }
 
@@ -83,4 +84,8 @@ pub fn Browser.measure(mut b: Browser, window: WindowId, sh: ui.Window) needs { 
     if b.screens[s].chrome.bar.open { skin.measure_typed(mut b.screens[s].chrome.bar.field, sh) }
     if b.screens[s].chrome.finding { if b.searched(window) is .Some(p) { skin.measure_find(mut b.pages[p].find.field, sh) } }
     b.measure_setting_search(s, sh)
+    if std.mem.take(mut b.screens[s].chrome.logins) is .Some(l) {
+        skin.measure_search(mut l.field, sh)
+        b.screens[s].chrome.logins = .Some(move l)
+    }
 }

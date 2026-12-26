@@ -46,6 +46,9 @@ test "the gear opens the page at once, and again only brings it forward" {
     assert d.browser.count() == 2 && d.page() is .Some(_)
 }
 
+/// How many sections the list has after Appearance on this system.
+fn Desk.sections_after(d: Desk) -> u64 { if d.browser.view(d.at).body is .Settings(s) { s.sections.len() - 2 } else { 0 } }
+
 test "a theme card chooses its theme, and Tab and Enter do the same" {
     let d = linux_desk(1)
     let _ = d.open_settings()
@@ -55,7 +58,7 @@ test "a theme card chooses its theme, and Tab and Enter do the same" {
     let k = linux_desk(1)
     let _ = k.open_settings()
     // Past the rest of the list.
-    for _stop in 0..3 { let _ = k.press(.Tab, NONE) }
+    for _stop in 0..k.sections_after() + 1 { let _ = k.press(.Tab, NONE) }
     assert k.press(.Enter, NONE) == "keep theme=dark"
     // The keyboard stays on the card, so the next one is one Tab away.
     let _ = k.press(.Tab, NONE)
@@ -65,7 +68,7 @@ test "a theme card chooses its theme, and Tab and Enter do the same" {
 test "the slider moves the same blood, and its keys go on from the pointer" {
     let d = linux_desk(1)
     let _ = d.open_settings()
-    for _stop in 0..9 { let _ = d.press(.Tab, NONE) }
+    for _stop in 0..d.sections_after() + 7 { let _ = d.press(.Tab, NONE) }
     assert d.press(.Right, NONE) == "keep blood=55"
     assert d.press(.Home, NONE) == "keep blood=0"
     let area = d.browser.settings_shape(0).area
@@ -93,7 +96,7 @@ test "in a small window Tab reaches every control and back, each in sight" {
     d.scene = ui.Scene.open<skin.Act>(1024, 700.0, 460.0)
     d.draw()
     let _ = d.open_settings()
-    for _stop in 0..9 { let _ = d.press(.Tab, NONE) }
+    for _stop in 0..d.sections_after() + 7 { let _ = d.press(.Tab, NONE) }
     assert d.press(.Right, NONE) == "keep blood=55"
     let shape = d.browser.settings_shape(0)
     assert shape.groups[2].at.bottom() - d.scrolled() <= shape.area.h

@@ -1,0 +1,58 @@
+/// The offer to keep a password, in every state.
+namespace skin.gallery
+
+priv fn offering(sites: [ui.ImageId], frame: skin.Frame, light: bool, offer: skin.OfferView) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    win.sidebar.host = offer.host.clone()
+    win.offer = .Some(offer.clone())
+    win
+}
+
+fn offered_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
+    let kept = skin.OfferView { n: 1, host: "login.example.test", user: "moth" }
+    let two: Vec<str> = ["moth", "lantern-keeper"]
+    let long = "a-very-long-user-name-that-does-not-fit-the-line-of-the-panel"
+    for light in [false, true] {
+        let end = if light { "-light" } else { "" }
+        for (name, frame, offer) in [
+            ("save", skin.Frame.Mac, kept.clone()), ("save-no-name", .Linux, skin.OfferView { n: 1, host: kept.host.clone(), user: "" })
+            ("save-through", .Mac, skin.OfferView { n: 1, host: kept.host.clone(), user: long.clone(), through: "id.example.test" })
+            ("update", .Mac, skin.OfferView { n: 1, changed: true, host: kept.host.clone(), user: "moth", users: two.clone() })
+            ("update-one", .Mac, skin.OfferView { n: 1, changed: true, host: kept.host.clone(), user: "moth", users: ["moth"] })
+        ] { list.push(Scene { name: "offer-$name$end", w: 1440.0, h: 960.0, win: offering(sites, frame, light, offer), page: true }) }
+        list.push(Scene { name: "offer-low$end", w: 480.0, h: 300.0, win: offering(sites, .Linux, light, kept), page: true })
+    }
+}
+
+/// The passwords section, in the state named.
+priv fn passwords(state: str) -> skin.SettingsView {
+    let row = skin.OptionRow { id: "offer-passwords", name: "Offer to save passwords", note: "Asks after you sign in to a site", control: .Switch { on: true } }
+    let groups: Vec<skin.SettingGroup> = [skin.SettingGroup { title: "Saving", body: .Options { of: [row] } }]
+    match state {
+        "locked" => groups.push(skin.SettingGroup { title: "Saved passwords", body: .Locked })
+        "none" => groups.push(skin.SettingGroup { title: "Saved passwords", body: .NoLogins })
+        _ => {
+            let rows: Vec<skin.LoginRow> = [
+                skin.LoginRow { n: 1, host: "forum.example.test", user: "moth" }
+                skin.LoginRow { n: 2, host: "login.example.test", user: "moth", shown: "tide-lantern-42" }
+                skin.LoginRow { n: 3, host: "login.example.test", user: "lantern-keeper" }
+                skin.LoginRow { n: 4, host: "shop.example.test", user: "moth-of-the-shop", asks: state == "delete" }
+            ]
+            if state == "no-match" { rows = [] }
+            groups.push(skin.SettingGroup { title: "4 saved passwords", body: .Logins { field: skin.SearchField { field: ui.TextField { value: if state == "no-match" { "zebra" } else { "" } } }, rows } })
+            groups.push(skin.SettingGroup { title: "Never saved", body: .Never { of: [skin.LoginRow { n: 5, host: "bank.example.test" }] } })
+        }
+    }
+    skin.SettingsView { section: .Passwords, sections: [.General, .Appearance, .Search, .Passwords], groups: move groups }
+}
+
+fn password_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
+    for light in [false, true] {
+        let end = if light { "-light" } else { "" }
+        for (state, w, h) in [("open", 1440.0f32, 960.0f32), ("delete", 1440.0, 960.0), ("locked", 1440.0, 960.0), ("none", 1440.0, 960.0), ("no-match", 1440.0, 960.0), ("narrow", 860.0, 960.0)] {
+            let win = with_settings(sites, .Mac, light)
+            win.body = .Settings(passwords(state))
+            list.push(Scene { name: "passwords-$state$end", w, h, win })
+        }
+    }
+}

@@ -25,6 +25,7 @@ fn Browser.setting_changed(mut b: Browser, id: str, profile: ProfileId) {
     // What is typed in another window finds the new engine too.
     if id == SEARCH_ENGINE.about.id { for s in 0..b.screens.len() { b.find_again(s) } }
     if id == DOWNLOADS.about.id { b.send_downloads_folder(profile) }
+    if id == OFFER_PASSWORDS.about.id { b.out.push(.OfferPasswords { profile, on: b.settings.on(OFFER_PASSWORDS, profile) }) }
 }
 
 /// The folder that counts now, for a person in `profile`: what stands under the setting's name.

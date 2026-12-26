@@ -15,6 +15,7 @@ struct Find {
 
 fn Browser.open_find(mut b: Browser, s: u64) {
     let .Some(p) = b.findable(s) else { return }
+    b.close_popup(b.screens[s].id)
     b.pages[p].find.open = true
     b.pages[p].find.field.select_all()
     b.screens[s].chrome.finding = true

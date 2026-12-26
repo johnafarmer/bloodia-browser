@@ -76,8 +76,11 @@ void bloodia_quit(void) {
 // Without a folder the engine uses the ones of an installed Ardia.
 // `tools/run` names a throwaway one.
 static const char **withSettings(NSString *root, int *argc, const char **argv) {
-    const char *own[4];
+    const char *own[5];
     int count = 0;
+    // Otherwise the engine fills in a saved password as the page loads, and the first press anywhere gives it to the site.
+    // With this the person picks it from the engine's list under the field.
+    own[count++] = "--enable-features=fill-on-account-select";
     if (!getenv("ARDIA_DATA_DIR")) {
         setenv("ARDIA_DATA_DIR", root.fileSystemRepresentation, 1);
         NSString *data = [@"--user-data-dir=" stringByAppendingString:[root stringByAppendingPathComponent:@"Chromium"]];
@@ -130,9 +133,6 @@ static bool clearFirstLock(void) {
     return true;
 }
 
-@interface BloodiaDelegate : NSObject
-@end
-
 @implementation BloodiaDelegate
 - (int)engineDidAcquireProfileAtPath:(NSString *)path {
     if (prepare) prepare();
@@ -157,6 +157,7 @@ static bool clearFirstLock(void) {
     removeInput();
     forgetLook();
     closePicker(nil);
+    forgetCopies();
     blood_mac_attach(NULL);
     uint64_t closing = state;
     state = 0;
@@ -185,24 +186,14 @@ static bool clearFirstLock(void) {
 - (void)engine:(id)sender deviceChooser:(NSDictionary *)chooser tab:(id)tab {
     if (![chooser[@"open"] boolValue]) return;
     dispatch_async(dispatch_get_main_queue(), ^{ [engine cancelDeviceChooser:[chooser[@"id"] intValue]]; });
-    tellRefused(tab, RefusedOther);
+    tellRefused(tab);
 }
 - (void)engine:(id)sender castDialog:(NSDictionary *)dialog tab:(id)tab {
     if (![dialog[@"open"] boolValue]) return;
     dispatch_async(dispatch_get_main_queue(), ^{ [engine closeCastDialog:[dialog[@"id"] intValue]]; });
-    tellRefused(tab, RefusedOther);
+    tellRefused(tab);
 }
 - (void)engine:(id)sender castRoutes:(NSArray *)routes profile:(id)profile {}
-- (void)engine:(id)sender extensionInstallPrompt:(NSDictionary *)prompt profile:(id)profile tab:(id)tab {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [engine resolveExtensionInstallPrompt:prompt[@"requestId"] accepted:NO];
-    });
-    tellRefused(tab, RefusedExtension);
-}
-- (void)engine:(id)sender extensionInstallFailed:(NSString *)message tab:(id)tab {}
-- (void)engine:(id)sender extensionSidePanel:(NSDictionary *)panel tab:(id)tab {}
-- (BOOL)engine:(id)sender extensionActionPopup:(NSDictionary *)popup tab:(id)tab { return NO; }
-- (BOOL)engine:(id)sender extensionActionShortcut:(NSDictionary *)shortcut tab:(id)tab { return NO; }
 @end
 
 int bloodia_run(Step onStep, Key onKey, Header onHeader, Write onWrite, Prepare onPrepare, bool first,

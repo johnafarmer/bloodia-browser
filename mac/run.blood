@@ -22,8 +22,8 @@ struct App {
     icons_asked: u64 = 0
     /// Profiles of this run that are ready for the engine. `main` did those that were there.
     ready: Vec<str> = []
-    /// Site calls whose reply has not come, each with the number it comes under.
-    calls: Vec<(u64, app.ProfileId, app.SiteCall)> = []
+    /// Calls to the engine's services whose reply has not come, each with the number it comes under.
+    calls: Vec<(u64, Served)> = []
     calls_made: u64 = 0
     /// The box of the work under way, or 0.
     work: u64 = 0
@@ -343,7 +343,7 @@ priv fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         .ListDownloads { profile } => Mac.open_profile(std.bytes.of_str(ready_name(handle, profile)).view_of())
         .CommandDownload { profile, key, command } =>
             Mac.command_download(std.bytes.of_str(ready_name(handle, profile)).view_of(), std.bytes.of_str(key).view_of(), std.bytes.of_str(command.word()).view_of())
-        .CheckFile { id, path } => Mac.use_file(id.n, std.bytes.of_str(path).view_of(), 0)
+        .CheckFiles { files } => tell(handle, .FilesChecked { files: [(f.0, std.sys.Fs.exists(f.1) catch { std.sys.IoError { .. } => false }) for f in files] })
         .OpenFile { id, path } => Mac.use_file(id.n, std.bytes.of_str(path).view_of(), 1)
         .ShowFile { id, path } => Mac.use_file(id.n, std.bytes.of_str(path).view_of(), 2)
         .AskDownloadsFolder { profile, change } => {
@@ -352,8 +352,12 @@ priv fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         }
         .ShowDownloadsFolder { profile } => Mac.show_downloads_folder(std.bytes.of_str(ready_name(handle, profile)).view_of())
         .AnswerClosing { request, leave } => Mac.answer_closing(request, leave)
+        .AnswerOffer { page, n, answer } => answer_offer(page, n, answer)
+        .OfferPasswords { profile, on } => Mac.offer_passwords(std.bytes.of_str(ready_name(handle, profile)).view_of(), on)
         .Answer { ask, verdict, remember } => answer(ask, verdict, remember)
         .Zoom { page, percent } => Mac.zoom(page.n, percent.to_u32())
+        .CallLogins { window, opening, profile, call } => call_logins(handle, window, opening, ready_name(handle, profile), call)
+        .EndLogins { window } => end_logins(handle, window)
         .CallSites { profile, call } => call_sites(handle, profile, ready_name(handle, profile), call)
         .RefuseOffer { adopt } => Mac.refuse(offer_number(adopt))
         .AskFile { window, kind } => Mac.ask_file(window.n, kind == .Folder)
@@ -367,7 +371,7 @@ priv fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         .MoveWindow { .. } | .Minimize { .. } | .Maximize { .. } => {}
         .FillScreen { window, on } => Mac.fill_screen(window.n, on)
         .LeaveFullScreen { page } => Mac.leave_full_screen(page.n)
-        .Extension { .. } => {}
+        .Extension { op: what } => ask_about_extensions(handle, what)
         .Quit => Mac.quit()
     }
 }
@@ -379,6 +383,7 @@ priv fn carry_out_page(handle: u64, op: app.PageOp) needs { Live } {
         .OpenWindow { window } => open_window(handle, window)
         .CloseWindow { window } => {
             Mac.close_window(window.n)
+            end_logins(handle, window)
             let gone = std.hot.with_box_mut<App, Option<Win>>(handle) { mut a =>
                 if a.window_index(window) is .Some(w) { a.windows.try_remove(w) } else { .None }
             }
@@ -425,7 +430,7 @@ priv fn open_window(handle: u64, id: app.WindowId) needs { Live } {
 /// What the engine calls the profile, made ready for it first. Whatever hands the engine a profile takes the name from here:
 /// any call may be the one that has the engine open it, and from then on the engine writes over what is done to its file.
 /// `main` did the profiles that were there.
-priv fn ready_name(handle: u64, profile: app.ProfileId) -> str needs { std.sys.Fs, std.sys.Stdio } {
+fn ready_name(handle: u64, profile: app.ProfileId) -> str needs { std.sys.Fs, std.sys.Stdio } {
     let name = profile.engine_name()
     let failed = std.hot.with_box_mut<App, bool>(handle) { mut a =>
         if name.is_empty() || a.ready.contains(name) { return false }

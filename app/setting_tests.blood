@@ -55,7 +55,8 @@ test "a text, a list and a value for one site come through this build whole" {
 }
 
 test "every value of every setting is read back as it was written" {
-    for what in all_settings() {
+    // Those this system has. One that is each profile's own is written for a profile.
+    for what in Settings.new().list {
         let values: Vec<str> = match what.kind {
             .Switch { .. } => ["on", "off"]
             .Amount { least, most, .. } => ["$least", "$most"]
@@ -64,7 +65,11 @@ test "every value of every setting is read back as it was written" {
             .Action { .. } => []
         }
         if what.kind is .Folder { assert restored(kept_as(what.about.id, values[0])).has(what, values[0], DEFAULT_PROFILE); continue }
-        for value in values { assert restored(kept_as(what.about.id, value)).now(what, DEFAULT_PROFILE) == (what.number(value) ?? 9999) }
+        for value in values {
+            let s = Settings.new()
+            s.put(what.about.id, value, what.about.holder(DEFAULT_PROFILE))
+            assert restored(s.to_saved()).now(what, DEFAULT_PROFILE) == (what.number(value) ?? 9999)
+        }
     }
 }
 

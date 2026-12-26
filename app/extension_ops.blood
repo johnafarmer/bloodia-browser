@@ -19,15 +19,21 @@ pub enum ExtensionOp {
     Press { page: PageId, extension: str }
     /// Asks for the address of the extension's side panel for this page. Answer with `PanelFound`, or not at all.
     FindPanel { page: PageId, extension: str }
-    /// Opens a page of the extension over `window`, not shown before it has said its size. `page` is the one it is for. Send
-    /// `ViewSized` as often as its size changes and `ViewClosed` when it closes itself or can not be opened.
+    /// Opens a page of the extension over `window`, out of sight until `PlaceView`. `page` is the one it is for. Send
+    /// `ViewSized` as often as its size changes, `ViewPressed` when the person presses in it, and `ViewClosed` when it closes
+    /// itself or can not be opened.
     OpenView { view: ViewId, window: WindowId, page: PageId, profile: ProfileId, address: str, kind: ViewKind }
+    /// Shows the page at `frame`, in window points and above everything Bloodia draws, or moves it there. It has the frame's
+    /// size whatever it asked for.
+    PlaceView { view: ViewId, frame: PageFrame }
+    /// Gives the page the keyboard, until `FocusPage` or `FocusWindow`.
+    FocusView { view: ViewId }
     /// Send nothing.
     CloseView { view: ViewId }
     /// Answers `Asked`, with `resolveExtensionInstall`.
     Answer { request: str, yes: bool }
     /// Tells the engine what extensions are to see of the window. On Linux with `extensionWindow`. The engine on macOS sees the
-    /// windows itself, so there it is nothing to do.
+    /// windows itself, all but `focused`.
     Report { window: WindowId, report: WindowReport }
     /// Turns down `WindowWanted`, with words for the extension.
     RefuseWindow { request: str, why: str }
@@ -82,6 +88,8 @@ pub enum ExtensionNews {
     Pressed { page: PageId, extension: str, opens: Option<ViewKind> }
     PanelFound { page: PageId, extension: str, address: str }
     ViewSized { view: ViewId, width: u32, height: u32 }
+    /// The person pressed a mouse button in it.
+    ViewPressed { view: ViewId }
     ViewClosed { view: ViewId }
     /// The engine asks, see `extension_asked`. Answered with `Answer`, exactly once unless `Withdrawn` comes first.
     Asked { request: str, page: Option<PageId>, question: Option<ExtensionQuestion> }

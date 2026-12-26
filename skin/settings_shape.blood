@@ -109,6 +109,10 @@ pub fn settings_shape(frame: Frame, w: f32, h: f32, side: f32, v: SettingsView) 
                 groups.push(GroupShape { top: y, at: ui.Rect.new(x, from, wide, LOW_ROW) })
                 y = from + LOW_ROW
             }
+            .Locked | .NoLogins | .Logins { .. } | .Never { .. } => {
+                groups.push(GroupShape { top: y, at: ui.Rect.new(x, from, wide, g.body.logins_height()) })
+                y = from + g.body.logins_height()
+            }
         }
     }
     SettingsShape { area, nav, stacked, column: ui.Rect.new(x, top, wide, y - top), groups, listed, tall: y + if stacked { 24.0 } else { 54.0 } }

@@ -149,7 +149,7 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         .CommandDownload { profile, key, command } => command_download(handle, profile, key, command)
         .OpenFile { id, path } => if finds_file(handle, id, path) { hand_over(path, false) }
         .ShowFile { id, path } => if finds_file(handle, id, path) { hand_over(path, true) }
-        .CheckFile { id, path } => { let _ = finds_file(handle, id, path) }
+        .CheckFiles { files } => handle_events(handle, [app.Event.FilesChecked { files: [(f.0, is_there(f.1)) for f in files] }])
         .ShowDownloadsFolder { profile } => service(handle, "ac_downloads_settings", profile.engine_name(), "{}", .Folder)
         .AskDownloadsFolder { profile, change } => ask_folder(handle, profile, change)
         // This engine never asks. `app` does, before it ends the app.
@@ -161,7 +161,8 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         }
         .RefuseOffer { adopt } => request(handle, "tab.discard", "{\"adopt\":${quoted(adopt)}}", 0, .Nothing)
         // The engine tells an app on Linux of no question (see `README.md`).
-        .Answer { .. } => {}
+        // The engine on Linux says nothing after a sign-in, so there is no offer to answer.
+        .Answer { .. } | .AnswerOffer { .. } | .OfferPasswords { .. } | .CallLogins { .. } | .EndLogins { .. } => {}
         .MoveWindow { window } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.move_window(w.host) }
         .Minimize { window } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.minimize_window(w.host) }
         .Maximize { window } => if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.maximize_window(w.host) }

@@ -70,6 +70,19 @@ test "a Tab held since before the question, or pressed while it waits, does not 
     }
 }
 
+test "a Tab while the question waits goes nowhere, so an Enter after it presses nothing in the window" {
+    let d = asks_now()
+    for _ in 0..3 {
+        d.taps([TAB])
+        assert d.scene.focused().is_none()
+        d.taps([ENTER, SPACE])
+    }
+    assert d.browser.screens[0].chrome.side_shown && d.asked() && d.answer() == ""
+    d.waits(500)
+    d.taps([TAB])
+    assert d.scene.focused() == skin.strip_button(.Refuse)
+}
+
 test "Space held while the strip comes answers nothing, also after a Tab" {
     let d = asks_now()
     d.holds(SPACE)
@@ -154,7 +167,7 @@ test "Tab and the arrows go from button to button as they stand" {
 /// Where the pointer is on "Allow", from the strip's own numbers.
 priv fn Desk.on_allow(d: Desk) -> (f32, f32) { (d.browser.screens[0].width - 40.0, skin.page_area(d.browser.frame, 1000.0, 700.0, SIDEBAR).y + 32.0) }
 
-priv fn Desk.points(mut d: Desk, input: ui.Input) {
+fn Desk.points(mut d: Desk, input: ui.Input) {
     let at = d.at
     d.scene.input_with(mut d.browser, input, { b, mut v => draw(b, at, skin.Art {}, mut v) }, { mut b, move act, move cmds => on_message(mut b, at, move act, move cmds) })
     d.draw()

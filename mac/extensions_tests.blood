@@ -1,0 +1,64 @@
+/// Extensions between the bridge and `app`: what the bridge tells, and which answer belongs to which question.
+namespace mac
+
+priv const IT: str = "aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb"
+
+
+test "a question about an extension names its page, its profile and its kind" {
+    let prompt = "{\"requestId\":\"install1\",\"id\":\"$IT\",\"name\":\"It\",\"version\":\"1\",\"type\":\"re-enable\",\"permissions\":[\"Read it all\"]}"
+    let e = event_of(Notice { kind: 41, page: 7 }, "install1\nProfile p000000000000000a\n$prompt")
+    let .Some(.Extension { news: .Asked { request, page, question } }) = e else { assert false; return }
+    assert request == "install1" && page == .Some(app.PageId { n: 7 })
+    let .Some(q) = question else { assert false; return }
+    assert q.kind == .Again && q.profile.n == 10 && q.extension == IT && q.may == ["Read it all"]
+}
+
+test "a question that can not be read is told without its content, so that it gets its no" {
+    let whole = "{\"requestId\":\"install1\",\"id\":\"$IT\",\"name\":\"It\",\"type\":\"install\",\"permissions\":[]}"
+    for text in ["install1", "install1\n", "install1\nDefault\n", "install1\nDefault\nnot json", "install1\n?\n$whole", "install1\nProfile 1\n$whole", "install1\nDefault\n{\"requestId\":\"install1\",\"type\":\"other\"}"] {
+        let .Some(.Extension { news: .Asked { request, page, question } }) = event_of(Notice { kind: 41 }, text) else { assert false; return }
+        assert request == "install1" && page == .None && question == .None
+    }
+}
+
+test "every question gets a no as long as nobody can be shown one" {
+    let b = app.Browser.new(app.Model.new())
+    let whole = "{\"requestId\":\"install1\",\"id\":\"$IT\",\"name\":\"It\",\"type\":\"install\",\"permissions\":[]}"
+    for text in ["install1\nDefault\n$whole", "install1\n?\n", "install1"] {
+        let ops = b.on(event_of(Notice { kind: 41 }, text) ?? .Tick)
+        let answers = [op.clone() for op in ops if op is .Extension { .. }]
+        assert answers == [.Extension { op: .Answer { request: "install1", yes: false } }]
+    }
+}
+
+test "the keys of a button press it in the window they were pressed in" {
+    let e = event_of(Notice { kind: 42, window: 3 }, "Default\n$IT")
+    let .Some(.Message { window, msg: .UseExtension { profile, act: .Press { id } } }) = e else { assert false; return }
+    assert window.n == 3 && profile == app.DEFAULT_PROFILE && id == IT
+    assert event_of(Notice { kind: 42, window: 3 }, "Profile 1\n$IT") is .None
+}
+
+test "news of extensions is read, and a popup an extension opens itself is asked for" {
+    let changed = "{\"topic\":\"extensions.changed\",\"payload\":{\"profile\":\"/x/Default\",\"changes\":[]}}"
+    assert event_of(Notice { kind: 40 }, changed) is .Some(.Extension { news: .Changed { profile } }) && profile == app.DEFAULT_PROFILE
+    assert event_of(Notice { kind: 40 }, "{") is .None
+    assert event_of(Notice { kind: 43, page: 7 }, IT) is .Some(.Extension { news: .Pressed { page, extension, opens: .Some(.Popup) } }) && page.n == 7 && extension == IT
+}
+
+test "each answer goes to what was asked, once" {
+    let handle = std.hot.box_new<App>(App { browser: app.Browser.new(app.Model.new()) })
+    defer std.hot.box_drop<App>(handle)
+    let page = app.PageId { n: 7 }
+    let first = number_for(handle, .Extensions { what: .Press { page, extension: IT } })
+    let second = number_for(handle, .Extensions { what: .Panel { page, extension: IT } })
+    assert first != second
+    std.hot.with_box<App, ()>(handle) { a => assert a.calls.len() == 2 }
+    assert extensions_answered(.Press { page, extension: IT }, "\"popup\"") is .Some(.Extension { news: .Pressed { opens: .Some(.Popup), .. } })
+    assert extensions_answered(.Press { page, extension: IT }, "") is .Some(.Extension { news: .Pressed { opens: .None, .. } })
+    assert extensions_answered(.Panel { page, extension: IT }, "\"chrome-extension://$IT/p.html\"") is .Some(.Extension { news: .PanelFound { .. } })
+    for gone in ["null", ""] { assert extensions_answered(.Panel { page, extension: IT }, gone) is .None }
+    // The page is gone, or the engine refused: there are no buttons then, and nothing waits.
+    assert extensions_answered(.Buttons { page }, "") is .Some(.Extension { news: .Buttons { buttons, .. } }) && buttons.is_empty()
+    assert extensions_answered(.List { profile: app.DEFAULT_PROFILE }, "") is .Some(.Extension { news: .NotListed { .. } })
+    assert extensions_answered(.Change, "{\"error\":\"no\"}") is .None
+}

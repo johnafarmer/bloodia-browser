@@ -61,6 +61,7 @@ fn Browser.icon_fetched(mut b: Browser, address: str, file: Vec<u8>) {
 /// `ImageId.none()` for a file that is no picture it knows.
 pub fn Browser.missing_pictures(b: Browser, window: WindowId) -> Vec<(str, Vec<u8>)> {
     let missing: Vec<(str, Vec<u8>)> = []
+    if b.screen(window) is .Some(s) { if b.popup_icon(s) is .Some(icon) { if b.screens[s].picture(icon.0).is_none() { missing.push(icon) } } }
     let (.Some(s), .Some(list)) = (b.screen(window), b.model.shown_list(window)) else { return missing }
     for t in list.tabs {
         if t.icon.is_empty() || b.screens[s].picture(t.icon).is_some() || missing.any({ m => m.0 == t.icon }) { continue }

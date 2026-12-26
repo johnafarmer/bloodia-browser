@@ -100,7 +100,7 @@ fn Browser.strip_view(b: Browser, s: u64) -> Option<skin.StripView> {
     let (host, page) = (host_of(ask.origin), host_of(tab.url))
     let inside = if host == page { "" } else { page }
     .Some(skin.StripView {
-        n: t.n, host, inside, wish, sign, ready: t.due.is_none(), keyed: t.at.is_some()
+        n: t.n, host, inside, wish, sign, ready: t.due.is_none(), keyed: t.at.is_some(), holds_tab: b.hold(s) is .Strip { ready: false, .. }
         on_right: tab.split is .Some(half) && half.right
     })
 }

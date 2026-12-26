@@ -1,0 +1,164 @@
+/// The offer to keep a password: when it shows, and what each press gives.
+namespace app
+
+priv fn kept(page: PageId, n: u64) -> Offer { Offer { page, n, origin: "https://login.test", user: "moth" } }
+
+priv fn Browser.says(mut b: Browser, n: u64, reply: skin.OfferPress) -> str { brief(b.on(.Message { window: b.window(0), msg: .Did { act: .AnswerOffer { n, reply } } })) }
+
+priv fn Browser.pass(mut b: Browser, ms: u64) {
+    b.set_clock(b.clock + ms)
+    let _ = b.on(.Tick)
+}
+
+priv fn Browser.offer_shown(b: Browser) -> Option<skin.OfferView> { b.view(b.window(0)).offer }
+
+/// The page in sight has offer 7, and it may be answered.
+priv fn with_offer() -> Browser {
+    let b = browsing(2)
+    b.set_clock(1000)
+    let _ = b.on(.PasswordOffered { offer: kept(b.page_at(1), 7) })
+    b.pass(500)
+    b
+}
+
+test "each press gives one answer, once, and the keyboard stays in the page" {
+    for (press, says) in [(skin.OfferPress.Keep, "keep moth"), (.Never, "never"), (.Later, "later")] {
+        let b = with_offer()
+        let page = b.page_at(1)
+        assert b.offer_shown() is .Some(o) && o.host == "login.test" && o.user == "moth" && !o.changed
+        assert !b.holds_keyboard(0) && b.keyboard_page(b.window(0)) == .Some(page)
+        assert b.says(7, press).contains("offer ${page.n} 7 $says")
+        assert b.offer_shown().is_none() && !b.says(7, press).contains("offer")
+    }
+}
+
+test "no press counts in the first half second, for another offer, or right after the window comes back" {
+    let b = browsing(1)
+    b.set_clock(1000)
+    let _ = b.on(.PasswordOffered { offer: kept(b.page_at(0), 7) })
+    assert !b.says(7, .Keep).contains("offer")
+    b.pass(500)
+    assert !b.says(6, .Keep).contains("offer")
+    let _ = b.on(.PasswordOffered { offer: kept(b.page_at(0), 8) })
+    assert !b.says(7, .Keep).contains("offer") && !b.says(8, .Keep).contains("offer")
+    b.pass(500)
+    let _ = b.on(.WindowBlurred { window: b.window(0) })
+    let _ = b.on(.WindowFocused { window: b.window(0) })
+    assert !b.says(8, .Never).contains("offer")
+    b.pass(500)
+    assert b.says(8, .Never).contains("offer")
+}
+
+test "an offer goes with its page and when the engine lets it go, and waits while its tab is hidden" {
+    let b = with_offer()
+    let (one, two) = (b.page_at(0), b.page_at(1))
+    let _ = b.send(.SelectTab { tab: b.tab_at(0) })
+    assert b.offer_shown().is_none()
+    let _ = b.send(.SelectTab { tab: b.tab_at(1) })
+    assert b.offer_shown().is_some() && !b.says(7, .Keep).contains("offer")
+    let _ = b.on(.OfferGone { page: two, n: 6 })
+    assert b.offer_shown().is_some()
+    let _ = b.on(.OfferGone { page: two, n: 7 })
+    assert b.offer_shown().is_none()
+    let _ = b.on(.PasswordOffered { offer: kept(two, 9) })
+    let _ = b.on(.PageChanged { page: two, change: .Crashed })
+    assert b.offers.is_empty()
+    let _ = b.on(.PasswordOffered { offer: kept(one, 10) })
+    let _ = b.on(.PageClosed { page: one })
+    assert b.offers.is_empty()
+    let _ = b.on(.PasswordOffered { offer: kept(one, 11) })
+    assert b.offers.is_empty()
+}
+
+test "a changed password is for the user name the person picks, and never is no answer to it" {
+    let b = browsing(1)
+    let page = b.page_at(0)
+    b.set_clock(1000)
+    let _ = b.on(.PasswordOffered { offer: Offer { changed: true, users: ["moth", "lantern-keeper"], ..kept(page, 7) } })
+    b.pass(500)
+    assert !b.says(7, .Never).contains("offer")
+    let _ = b.act_on(.PickUser { n: 6, user: 1 })
+    assert b.offer_shown() is .Some(o) && o.picks() && o.picked == 0
+    let _ = b.act_on(.PickUser { n: 7, user: 1 })
+    assert b.offer_shown() is .Some(o) && o.picked == 1
+    assert b.says(7, .Keep).contains("offer ${page.n} 7 keep lantern-keeper")
+}
+
+test "in split view it is about the half the person is in, and a panel they open goes over it" {
+    let b = browsing_split()
+    b.set_clock(1000)
+    let right = b.page_at(2)
+    let _ = b.on(.PageChanged { page: right, change: .Committed { url: "https://login.test/", failed: false } })
+    let _ = b.on(.PasswordOffered { offer: kept(right, 7) })
+    assert b.offer_shown().is_some()
+    let _ = b.act_on(.OpenControls)
+    assert b.offer_shown().is_none()
+    let _ = b.act_on(.CloseControls)
+    assert b.offer_shown().is_some()
+    let _ = b.do(.NextPane)
+    assert b.offer_shown().is_none() && b.offers.len() == 1
+}
+
+/// Where the pointer is on the panel's first button from the right.
+priv fn Desk.on_yes(d: Desk) -> (f32, f32) {
+    let win = d.browser.view(d.at)
+    let at = skin.offer_box(win, win.offer ?? skin.OfferView { n: 0, host: "" }, d.browser.screens[0].width, d.browser.screens[0].height)
+    (at.right() - 35.0, at.bottom() - 36.0)
+}
+
+priv fn Desk.rests(mut d: Desk) {
+    d.browser.set_clock(d.browser.clock + 500)
+    let _ = d.event(.Tick)
+    d.draw()
+}
+
+test "a press held since another offer, or since before the wait was over, answers nothing when it is let go" {
+    for early in [false, true] {
+        let d = Desk.new(1)
+        d.browser.set_clock(1000)
+        let page = d.browser.page_at(0)
+        let _ = d.event(.WindowFocused { window: d.at })
+        let _ = d.event(.PasswordOffered { offer: kept(page, 7) })
+        d.draw()
+        let (x, y) = d.on_yes()
+        d.points(.Move { x, y })
+        if !early { d.rests() }
+        d.points(.Down { x, y })
+        if !early { let _ = d.event(.PasswordOffered { offer: kept(page, 8) }) }
+        d.draw()
+        d.rests()
+        let _ = d.browser.take_ops()
+        d.points(.Up { x, y })
+        assert d.browser.offers.len() == 1 && !brief(d.browser.take_ops()).contains("offer")
+        // A press of its own does answer.
+        d.points(.Down { x, y })
+        d.points(.Up { x, y })
+        assert brief(d.browser.take_ops()).contains("offer ${page.n} ${if early { "7" } else { "8" }} keep moth")
+    }
+}
+
+/// Opens something else that hangs from the address: site controls, the downloads list, or that list by a risky file.
+priv fn Browser.hangs(mut b: Browser, what: u64) {
+    let _ = b.on(.WindowFocused { window: b.window(0) })
+    if what == 2 { let _ = b.on(.DownloadChanged { profile: DEFAULT_PROFILE, item: DownloadItem { risky: true, ..coming("a") } }); return }
+    let _ = b.act_on(if what == 0 { .OpenControls } else { .ToggleDownloads })
+}
+
+test "the wait counts only what the person sees: behind a panel or a downloads list it does not run" {
+    for i in 0..6 {
+        let b = browsing(1)
+        b.set_clock(1000)
+        let _ = b.on(.PageChanged { page: b.page_at(0), change: .Committed { url: "https://login.test/", failed: false } })
+        // It comes behind the panel, or was ready before the panel opened.
+        if i % 2 == 0 { b.hangs(i / 2) }
+        let _ = b.on(.PasswordOffered { offer: kept(b.page_at(0), 7) })
+        if i % 2 == 1 { b.pass(500); b.hangs(i / 2) }
+        assert b.offer_shown().is_none()
+        b.pass(5000)
+        assert !b.says(7, .Keep).contains("offer")
+        let _ = b.act_on(if i < 2 { .CloseControls } else { .ToggleDownloads })
+        assert b.offer_shown() is .Some(o) && !o.ready && !b.says(7, .Keep).contains("offer")
+        b.pass(500)
+        assert b.offer_shown() is .Some(o) && o.ready && b.says(7, .Keep).contains("keep moth")
+    }
+}

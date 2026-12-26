@@ -40,7 +40,7 @@ test "dragging changes the blood at every move, is caught at the usual amount, a
 test "Left, Right, Home and End move the slider that has the keyboard, and stop at the ends" {
     let d = at_appearance()
     // Past the rest of the list the three themes and the three new tabs.
-    for _stop in 0..9 { let _ = d.press(.Tab, NONE) }
+    for _stop in 0..d.sections_after() + 7 { let _ = d.press(.Tab, NONE) }
     let steps = [(ui.KeyIn.Right, "keep blood=55"), (ui.KeyIn.Left, "keep blood=50"), (ui.KeyIn.Home, "keep blood=0"), (ui.KeyIn.Left, ""), (ui.KeyIn.Right, "keep blood=5"), (ui.KeyIn.End, "keep blood=100"), (ui.KeyIn.Right, "")]
     for (key, ops) in steps { assert d.press(key, NONE) == ops }
 }

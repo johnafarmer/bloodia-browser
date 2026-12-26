@@ -13,6 +13,16 @@ fn Browser.did(mut b: Browser, s: u64, act: skin.Act) {
         .OpenProfiles => b.toggle_menu(s, .Profiles)
         .OpenSettings => b.run(window, .OpenSettings)
         .EditAddress => b.open_bar(s)
+        .UnlockLogins => b.unlock_logins(s)
+        .ShowLogin { n } => b.show_login(s, n)
+        .CopyLogin { n } => b.copy_login(s, n)
+        .AskToDelete { n } => b.ask_to_delete(s, .Some(n))
+        .KeepLogin => b.ask_to_delete(s, .None)
+        .DeleteLogin { n } => b.delete_login(s, n)
+        .AllowSite { n } => b.allow_site(s, n)
+        .EditLogins { edit } => b.edit_logins(s, edit.change)
+        .AnswerOffer { n, reply } => b.answer_offer(s, n, reply)
+        .PickUser { n, user } => b.pick_user(s, n, user)
         .OpenControls => b.toggle_controls(s)
         .CloseControls => b.close_controls(s)
         .PickSite { sign } => if skin.choice_spot(b.view(window), sign) is .Some((x, y)) { b.screens[s].chrome.menu = .Some(OpenMenu { topic: .Site { sign }, x, y }) }
@@ -58,11 +68,11 @@ fn Browser.did(mut b: Browser, s: u64, act: skin.Act) {
         .PickMenu { id } => b.pick_menu(s, id)
         .Answer { n, reply } => b.reply(s, n, reply)
         .KeyStrip { n, to } => b.key_strip(s, n, to)
-        .PickSetting { id, value } => b.pick_value(window, id, value)
-        .SlideSetting { id, to } => b.slide_setting(window, id, to)
+        .PickSetting { id, value } => { b.is_on_setting(s, id); b.pick_value(window, id, value) }
+        .SlideSetting { id, to } => { b.is_on_setting(s, id); b.slide_setting(window, id, to) }
         .LetSettingGo => b.save_settings()
-        .StepSetting { id, key } => b.step_setting(window, id, key)
-        .PressSetting { id } => b.press_setting(window, id)
+        .StepSetting { id, key } => { b.is_on_setting(s, id); b.step_setting(window, id, key) }
+        .PressSetting { id } => { b.is_on_setting(s, id); b.press_setting(window, id) }
         .CloseMenu => b.close_menu(s)
         .PickSection { section } => {
             b.drop_setting_search(s)
@@ -98,6 +108,8 @@ fn Browser.did(mut b: Browser, s: u64, act: skin.Act) {
         .FindNext => b.step_find(s, true)
         .FindPrevious => b.step_find(s, false)
         .CloseFind => b.close_find(s)
+        .ClosePopup => b.close_popup(window)
+        .OpenPopupSettings => b.open_popup_settings(window)
         .ToggleDownloads => b.run(window, .OpenDownloads)
         .CloseDownloads => b.close_downloads(s)
         .ClearDownloads => b.clear_downloads(s)
@@ -136,6 +148,7 @@ fn returns_keyboard(act: skin.Act) -> bool {
         // The slider keeps the scene's keyboard while it is held or worked with keys.
         .SlideSetting { .. } | .StepSetting { .. } | .KeyStrip { .. } | .TakeSplit | .DragSplit { .. } => false
         // So does the settings page.
+        .UnlockLogins | .ShowLogin { .. } | .CopyLogin { .. } | .AskToDelete { .. } | .KeepLogin | .DeleteLogin { .. } | .AllowSite { .. } | .EditLogins { .. } => false
         .PickSetting { .. } | .PressSetting { .. } | .PickSection { .. } | .ScrollSettings { .. } | .ShowSetting { .. } => false
         // The keyboard stays where it is.
         .PressPool { .. } | .LetPoolGo => false

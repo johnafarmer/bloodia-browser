@@ -53,9 +53,12 @@ priv fn event_of(n: Notice, text: str) -> Option<app.Event> {
         17 => return .Some(.WindowBlurred { window: app.WindowId { n: n.window } })
         18 => {
             let from: Option<app.PageId> = if n.page == 0 { .None } else { .Some(page) }
-            let wish: app.Wish = match n.value { 0 => .Extension, _ => .Other }
-            return .Some(.Refused { page: from, wish })
+            return .Some(.Refused { page: from, wish: .Other })
         }
+        40 => return app.extension_news(text)
+        41 => return .Some(extension_question(n.page, text))
+        42 => return extension_key(n.window, text)
+        43 => return .Some(.Extension { news: .Pressed { page, extension: text.clone(), opens: .Some(.Popup) } })
         21 => .Progress { percent: std.num.min(n.flags, 100).to_u8() }
         24 => return .Some(.Found { page, count: n.value, active: n.flags.to_u64(), done: n.window != 0 })
         30 => {
@@ -71,6 +74,8 @@ priv fn event_of(n: Notice, text: str) -> Option<app.Event> {
         29 => return .Some(.PowerSaved { on })
         23 => return .Some(.WindowFilled { window: app.WindowId { n: n.window }, on })
         36 => return asked(page, text)
+        37 => return offered(page, n.value, text)
+        38 => return .Some(.OfferGone { page, n: n.value })
         32 => return .Some(.AskGone { id: text.clone() })
         _ => return .None
     }

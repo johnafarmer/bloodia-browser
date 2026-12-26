@@ -35,10 +35,10 @@ test "a picked folder is kept and told to every open profile, and shows only onc
     assert b.folder_row().0 == "/new"
     // One that opens later hears it too, and nobody hears anything while there is no choice.
     b.tell_settings(ProfileId { n: 10 })
-    assert brief(b.take_ops()) == "downloads-folder /new, downloads-folder ?"
+    assert shared(b.take_ops()) == "downloads-folder /new, downloads-folder ?"
     let plain = browsing(1)
     plain.tell_settings(work)
-    assert plain.take_ops().is_empty()
+    assert shared(plain.take_ops()) == ""
 }
 
 test "calling the picker off changes nothing, and the picker's answer goes nowhere without the button" {

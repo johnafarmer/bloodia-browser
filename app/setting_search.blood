@@ -5,8 +5,11 @@ struct SettingSearch {
     field: ui.TextField = ui.TextField {}
     /// The keyboard is in the field.
     typing: bool = false
-    /// Worked out when the text changes, and not when a setting in it does.
+    /// Worked out when the text changes, and when a setting comes into sight or goes.
     found: Vec<FoundSetting> = []
+    /// The setting the person is on among them, and how far down the page it stands.
+    on: str = ""
+    on_top: f32 = 0.0
     /// The page's tab. What was typed goes when the person leaves it.
     tab: Option<TabId> = .None
     /// How far the section had scrolled before.
@@ -60,12 +63,30 @@ fn Browser.edit_setting_search(mut b: Browser, s: u64, change: ui.FieldChange) {
     if b.screens[s].chrome.search.field.value == was { return }
     if !found { b.screens[s].chrome.search.before = b.screens[s].chrome.settings_scroll }
     b.screens[s].chrome.settings_scroll = if b.screens[s].chrome.search.finds() { 0.0 } else { b.screens[s].chrome.search.before }
-    b.find_setting(s)
+    b.screens[s].chrome.search.on = ""
+    b.keep_found(s)
 }
 
-priv fn Browser.find_setting(mut b: Browser, s: u64) {
+/// Finds again what fits. When that is something else than before, the setting the person is on keeps its place in the window.
+priv fn Browser.keep_found(mut b: Browser, s: u64) {
     let profile = b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE
-    b.screens[s].chrome.search.found = b.settings.find(b.screens[s].chrome.search.field.value, profile)
+    let fits = b.settings.find(b.screens[s].chrome.search.field.value, profile)
+    let moves = fits != b.screens[s].chrome.search.found
+    if moves { b.screens[s].chrome.search.found = move fits }
+    if b.screens[s].chrome.search.on.is_empty() { return }
+    let .Some(at) = b.settings_shape(s).spot(b.settings_view(s), b.screens[s].chrome.search.on) else {
+        b.screens[s].chrome.search.on = ""
+        return
+    }
+    if moves { b.screens[s].chrome.settings_scroll += at.y - b.screens[s].chrome.search.on_top }
+    b.screens[s].chrome.search.on_top = at.y
+}
+
+/// The person is on this setting now: the keyboard came to it, or they changed it.
+fn Browser.is_on_setting(mut b: Browser, s: u64, id: str) {
+    if !b.screens[s].chrome.search.finds() { return }
+    b.screens[s].chrome.search.on = id.clone()
+    b.keep_found(s)
 }
 
 /// Escape and the X: with a text it goes, and the section is back as it was. Without one the keyboard goes to the section.
@@ -106,7 +127,7 @@ fn Browser.enter_setting_search(mut b: Browser, s: u64, on: bool) {
     if on { b.screens[s].chrome.search.to = .Field }
 }
 
-/// The text goes with the page, and a setting that no longer applies takes the list with it.
+/// The text goes with the page.
 fn Browser.keep_setting_search(mut b: Browser, s: u64) {
     let now = b.settings_tab(s)
     if b.screens[s].chrome.search.tab != now {
@@ -114,9 +135,7 @@ fn Browser.keep_setting_search(mut b: Browser, s: u64) {
         b.screens[s].chrome.search.tab = now
         b.screens[s].chrome.search.typing = false
     }
-    let profile = b.profile_in(b.screens[s].id) ?? DEFAULT_PROFILE
-    let gone = b.screens[s].chrome.search.found.any { f => !f.id.is_empty() && !(b.settings.setting(f.id) is .Some(x) && b.settings.shows(x, profile)) }
-    if gone { b.find_setting(s) }
+    if b.screens[s].chrome.search.finds() { b.keep_found(s) }
     b.screens[s].chrome.search.list_scroll = std.num.clamp(b.screens[s].chrome.search.list_scroll, 0.0, b.settings_shape(s).list_room())
 }
 

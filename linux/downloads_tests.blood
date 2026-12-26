@@ -77,3 +77,24 @@ test "the folder for downloads is asked and changed in its own profile, and the 
         close_app(handle)
     } }
 }
+
+test "the files of the whole list are looked for at once, and one that is back is found" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = desk(engine.fake.Fake.reset(2, 104, engine.SURFACE_X11, c"{\"tab\":1}"), "https://1.test/")?
+        let dir = std.r#test.TempDir.with_prefix("bloodia-list")?
+        defer dir.close_quiet()
+        let items = [app.DownloadItem { key: name.clone(), name: name.clone(), path: "${dir.path()}/$name", state: .Done } for name in ["a", "b"]]
+        handle_events(handle, [app.Event.DownloadsListed { profile: app.DEFAULT_PROFILE, items }])
+        let files = std.hot.with_box<App, Vec<(app.DownloadId, str)>>(handle) { a => [(d.id, d.item.path.clone()) for d in a.browser.downloads] }
+        std.sys.write_text(files[0].1, "x")?
+        carry_out(handle, .CheckFiles { files: files.clone() })
+        assert gone(handle) == [false, true]
+        std.sys.write_text(files[1].1, "x")?
+        std.sys.Fs.remove(files[0].1)?
+        carry_out(handle, .CheckFiles { files })
+        assert gone(handle) == [true, false]
+        close_app(handle)
+    } }
+}
+
+priv fn gone(handle: u64) -> Vec<bool> { std.hot.with_box<App, Vec<bool>>(handle) { a => [d.gone for d in a.browser.downloads] } }

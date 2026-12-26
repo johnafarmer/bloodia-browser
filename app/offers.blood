@@ -1,0 +1,100 @@
+/// The engine offers to keep a password after a sign-in: which offer is on the panel, and what the person says to it.
+///
+/// Bloodia never has the password. The engine holds it, and an answer names only the offer and a user name. A window's panel
+/// has the offer of the page the person is in. Like the strip's, its buttons count only once it has been in sight for
+/// `skin.STRIP_WAIT_MS`, each time it comes into sight. The keyboard stays in the page: right after a sign-in many sites want a code typed.
+namespace app
+
+/// One offer. A page has one at most: a new one takes the place of the old.
+@derive(Eq, Show)
+pub struct Offer {
+    pub page: PageId
+    /// The platform's number for the offer, never 0. An answer names it, so it never reaches another one.
+    pub n: u64
+    /// A password for this site and user name is saved already, and this one is different.
+    pub changed: bool = false
+    /// The site it would be kept for, as the engine knows it.
+    pub origin: str
+    /// The user name that was typed. It may be empty.
+    pub user: str = ""
+    /// The user names that have a saved password on this site.
+    pub users: Vec<str> = []
+    /// The site the person signed in with in place of a password. Empty otherwise.
+    pub through: str = ""
+}
+
+@derive(Eq, Show)
+pub enum OfferReply {
+    /// Keeps it. `user` is the one a changed password is for.
+    Keep { user: str }
+    /// Never offers it for this site again.
+    Never
+    Later
+}
+
+@derive(Copy)
+struct OfferPanel {
+    /// The offer on it, or 0.
+    n: u64 = 0
+    /// When it may be answered.
+    due: Option<u64> = .None
+    /// The user name picked, as a place in the offer's `users`.
+    user: u64 = 0
+}
+
+fn Browser.offered(mut b: Browser, offer: Offer) {
+    b.offers.retain { o => o.page != offer.page }
+    if offer.n != 0 && b.live(offer.page).is_some() { b.offers.push(offer.clone()) }
+}
+
+/// The engine does not hold the password any more.
+fn Browser.offer_gone(mut b: Browser, page: PageId, n: u64) { b.offers.retain { o => o.page != page || o.n != n } }
+
+fn Browser.drop_offers(mut b: Browser, page: PageId) { b.offers.retain { o => o.page != page } }
+
+/// A panel the person opened and any downloads list go first: all of them hang from the address. Behind one the offer waits as
+/// if it had not come.
+priv fn Browser.offer_in_sight(b: Browser, s: u64) -> Option<u64> {
+    if b.screens[s].is_filled() || b.leaves_home(s) || b.screens[s].chrome.has_panel() || b.screens[s].chrome.downloads.is_some() { return .None }
+    let page = b.screens[s].shown?
+    b.offers.find_index { o => o.page == page }
+}
+
+/// Puts the offer of the page the person is in on the panel, or takes the panel away.
+fn Browser.put_offer(mut b: Browser, s: u64) {
+    let at = b.offer_in_sight(s)
+    let next = if at is .Some(i) { b.offers[i].n } else { 0 }
+    if b.screens[s].chrome.offer.n == next { return }
+    let user = if at is .Some(i) { b.offers[i].users.find_index({ u => u == b.offers[i].user }) ?? 0 } else { 0 }
+    b.screens[s].chrome.offer = OfferPanel { n: next, user, due: if next != 0 { .Some(b.clock + skin.STRIP_WAIT_MS) } else { .None } }
+}
+
+/// The person was somewhere else, so the press that brought them back is no answer.
+fn Browser.hold_offer(mut b: Browser, s: u64) {
+    if b.screens[s].chrome.offer.n != 0 { b.screens[s].chrome.offer.due = .Some(b.clock + skin.STRIP_WAIT_MS) }
+}
+
+fn Browser.pick_user(mut b: Browser, s: u64, n: u64, user: u64) {
+    if b.screens[s].chrome.offer.n == n { b.screens[s].chrome.offer.user = user }
+}
+
+/// An answer to an offer that is gone, or one that came too early, does nothing.
+fn Browser.answer_offer(mut b: Browser, s: u64, n: u64, reply: skin.OfferPress) {
+    let c: view OfferPanel = b.screens[s].chrome.offer
+    if n == 0 || c.n != n || c.due.is_some() { return }
+    let .Some(i) = b.offer_in_sight(s) else { return }
+    let user = if b.offers[i].changed { b.offers[i].users.get_cloned(c.user) ?? b.offers[i].user.clone() } else { b.offers[i].user.clone() }
+    let answer: OfferReply = match reply { .Keep => .Keep { user }, .Never => .Never, .Later => .Later }
+    // The engine has "never" only for a site it has nothing of.
+    if answer is .Never && b.offers[i].changed { return }
+    let page = b.offers[i].page
+    let _ = b.offers.try_remove(i)
+    b.out.push(.AnswerOffer { page, n, answer })
+}
+
+fn Browser.offer_view(b: Browser, s: u64) -> Option<skin.OfferView> {
+    let c: view Chrome = b.screens[s].chrome
+    let o: view Offer = b.offers[b.offer_in_sight(s)?]
+    if o.n != c.offer.n { return .None }
+    .Some(skin.OfferView { n: o.n, ready: c.offer.due.is_none(), changed: o.changed, host: host_of(o.origin), user: o.user.clone(), users: o.users.clone(), picked: c.offer.user, through: host_of(o.through) })
+}

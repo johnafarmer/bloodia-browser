@@ -28,7 +28,7 @@ fn ask_about_extensions(handle: u64, op: app.ExtensionOp) needs { Live } {
         .FindPanel { page, extension } => ask_page(handle, page, "sidePanelUrl", "\"extensionId\":${quoted(extension)}", .Panel { page, extension: extension.clone() })
         // There is no place to show one yet.
         .OpenView { view, .. } => handle_events(handle, [app.Event.Extension { news: .ViewClosed { view } }])
-        .CloseView { .. } => {}
+        .CloseView { .. } | .PlaceView { .. } | .FocusView { .. } => {}
         .Report { window, report } => report_window(handle, window, report)
         .RefuseWindow { request: name, why } => request(handle, "window.op", "{\"op\":\"extensionRequestFailed\",\"request\":${quoted(name)},\"error\":${quoted(why)}}", 0, .Nothing)
         .Answer { request: name, yes } => request(handle, "engine.op", "{\"op\":\"resolveExtensionInstall\",\"requestId\":${quoted(name)},\"accepted\":$yes}", 0, .Nothing)

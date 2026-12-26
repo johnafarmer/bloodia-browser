@@ -60,8 +60,13 @@
 - (void)noteInShownSlot;
 - (void)noteShownByHost:(BOOL)shown;
 - (void)exitFullscreen;
+// What the engine offers to keep now, or nil. Never the password itself.
+@property(readonly) NSDictionary *passwordPrompt;
 - (void)resolvePasswordPrompt:(NSString *)action username:(NSString *)username password:(NSString *)password;
 - (void)resolveAutofillPrompt:(NSInteger)prompt action:(NSString *)action;
+- (NSDictionary<NSString *, NSDictionary *> *)actionStatesForExtensions:(NSArray<NSString *> *)extensions;
+- (NSString *)executeExtensionAction:(NSString *)extension;
+- (NSString *)sidePanelURLForExtension:(NSString *)extension;
 @end
 
 @interface ArdiaCorePageView : NSObject

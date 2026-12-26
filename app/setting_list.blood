@@ -76,5 +76,14 @@ impl Picks for SearchSite {
     }
 }
 
+/// On Linux the engine never offers.
+pub const OFFER_PASSWORDS: Switch = Switch {
+    about: About {
+        id: "offer-passwords", section: .Passwords, title: "Saving", name: "Offer to save passwords", note: "Asks after you sign in to a site", words: "logins remember"
+        whose: .Profile, system: .Some(.Mac), by_engine: true
+    }
+    usual: true
+}
+
 /// All of them, in the order of the page.
-pub fn all_settings() -> Vec<Setting> { [START.plain(), DOWNLOADS.plain(), THEME.plain(), NEW_TAB.plain(), PICTURE.plain(), DIM.plain(), BLOOD.plain(), SEARCH_ENGINE.plain()] }
+pub fn all_settings() -> Vec<Setting> { [START.plain(), DOWNLOADS.plain(), THEME.plain(), NEW_TAB.plain(), PICTURE.plain(), DIM.plain(), BLOOD.plain(), SEARCH_ENGINE.plain(), OFFER_PASSWORDS.plain()] }

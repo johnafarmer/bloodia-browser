@@ -21,6 +21,8 @@ pub struct Scene {
     /// The command bar has no abbey, and the person no picture.
     pub bare: bool = false
     pub own: Own = .Hills
+    /// The made-up page in an extension's popup is a dark one.
+    pub dark_popup: bool = false
 }
 
 /// Which cell of `sites.png` holds each made-up site's icon.
@@ -275,6 +277,9 @@ pub fn scenes(sites: [ui.ImageId]) -> Vec<Scene> {
     more_scenes(sites, mut list)
     strip_scenes(sites, mut list)
     sited_scenes(sites, mut list)
+    offered_scenes(sites, mut list)
+    password_scenes(sites, mut list)
+    popup_scenes(sites, mut list)
     moments(sites, mut list)
     backdrops(sites, mut list)
     for light in [false, true] { list.push(Scene { name: if light { "small-blood-light" } else { "small-blood-dark" }, w: skin.SMALL_W, h: skin.SMALL_H, win: main_window(sites, .Mac, light) }) }

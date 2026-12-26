@@ -70,4 +70,4 @@ pub fn History.search(h: History, text: str, limit: u64) -> Vec<Visited> {
     found
 }
 
-priv fn holds(text: str, wanted: str) -> bool { (try std.text.find_fold_from(text, wanted, 0)).is_ok() }
+fn holds(text: str, wanted: str) -> bool { (try std.text.find_fold_from(text, wanted, 0)).is_ok() }

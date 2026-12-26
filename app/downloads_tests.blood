@@ -76,7 +76,7 @@ test "looking at the list marks what ended as seen, and a file that is gone can 
     assert b.downloads[b.download_at(DEFAULT_PROFILE, "a") ?? 9].unseen
     assert !b.downloads[b.download_at(DEFAULT_PROFILE, "old") ?? 9].unseen
     let ops = b.act_on(.ToggleDownloads)
-    assert ops.contains("check-file /d/a.zip") && ops.contains("check-file /d/old.zip")
+    assert ops.contains("check-files /d/old.zip /d/a.zip")
     let i = b.download_at(DEFAULT_PROFILE, "a") ?? 9
     assert !b.downloads[i].unseen
     let _ = b.on(.FileMissing { id: b.downloads[i].id })
@@ -333,4 +333,34 @@ test "what an older build turned away before it had a name is no row, and a name
         DownloadItem { state: .Cancelled, ..coming("d") }
     ] })
     assert [d.item.key.clone() for d in b.downloads_in(b.window(0))] == ["d", "c"]
+}
+
+test "a file that was gone and is back can be opened again once the list is, and all are asked about at once" {
+    let b = browsing(1)
+    let _ = b.on(.DownloadsListed { profile: DEFAULT_PROFILE, items: [DownloadItem { state: .Done, ..coming(key) } for key in ["a", "b"]] })
+    let looks = "check-files ${std.text.join([d.item.path.clone() for d in b.downloads], " ")}"
+    let ids = [d.id for d in b.downloads]
+    assert b.do(.OpenDownloads).contains(looks)
+    let _ = b.on(.FilesChecked { files: [(ids[0], false), (ids[1], true)] })
+    assert [d.gone for d in b.downloads] == [true, false]
+    let _ = b.act_on(.CloseDownloads)
+    // The one that was gone is asked about again, and nothing is while the list is closed.
+    assert !b.do(.ToggleSidebar).contains("check-files")
+    assert b.do(.OpenDownloads).contains(looks)
+    let _ = b.on(.FilesChecked { files: [(ids[0], true), (ids[1], false)] })
+    assert [d.gone for d in b.downloads] == [false, true]
+    let back = b.downloads[0].item.key.clone()
+    assert b.downloads_do(back, .Open).starts_with("open-file")
+}
+
+/// A copy of the list would need memory of its own.
+@budget(max_heap_allocs: 0)
+priv fn Browser.button_at_a_tick(b: Browser) -> skin.DownloadsButton { b.downloads_button(b.screens[0]) }
+
+test "the button counts the downloads without a copy of them" {
+    let b = browsing(1)
+    let _ = b.on(.DownloadsListed { profile: DEFAULT_PROFILE, items: [DownloadItem { state: .Done, ..coming("done $i") } for i in 0..50] })
+    b.hears(DownloadItem { received: 25, ..coming("runs") })
+    let v = b.button_at_a_tick()
+    assert v.coming && v.part == .Some(0.25)
 }

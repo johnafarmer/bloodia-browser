@@ -138,6 +138,7 @@ priv fn Browser.close_live(mut b: Browser, page: PageId) {
 
 priv fn Browser.end(mut b: Browser, page: PageId) {
     b.drop_asks(page)
+    b.drop_offers(page)
     b.pages.retain { p => p.page != page }
     b.out.push(.Page { op: .Close { page } })
 }
@@ -159,7 +160,10 @@ fn Browser.settle(mut b: Browser, window: WindowId) {
     b.screens[s].beside = beside
     // A page that comes up under the new tab page is covered before it shows, or it would flash.
     if b.leaves_home(s) { b.cover(s, b.view(window)) }
-    if want != had { b.screens[s].chrome.finding = false }
+    if want != had {
+        b.screens[s].chrome.finding = false
+        b.close_popup(window)
+    }
     for page in [want, beside] {
         if page is .Some(p) && page != had && page != had_beside {
             b.place_pane(s, p)
@@ -215,12 +219,13 @@ pub fn Browser.page_under(b: Browser, window: WindowId, x: f32, y: f32) -> Optio
 fn Browser.give_keyboard(mut b: Browser, window: WindowId) {
     let .Some(s) = b.screen(window) else { return }
     if b.focus != .Some(window) || !b.screens[s].ready || b.screens[s].chrome.pressed { return }
-    let op = if b.screens[s].shown is .Some(page) && !b.holds_keyboard(s) { EngineOp.FocusPage { window, page } } else { EngineOp.FocusWindow { window } }
+    let op = if b.typed_popup(window) is .Some(view) { EngineOp.Extension { op: .FocusView { view } } }
+        else if b.screens[s].shown is .Some(page) && !b.holds_keyboard(s) { EngineOp.FocusPage { window, page } } else { EngineOp.FocusWindow { window } }
     // Asking twice in one turn would only make the keyboard jump.
     let i = b.out.len()
     while i > 0 {
         i -= 1
-        let last = match b.out[i] { .FocusPage { window: w, .. } | .FocusWindow { window: w } => w == window, _ => false }
+        let last = match b.out[i] { .FocusPage { window: w, .. } | .FocusWindow { window: w } => w == window, .Extension { op: .FocusView { .. } } => true, _ => false }
         if last { if b.out[i] == op { return }; break }
     }
     b.out.push(move op)
@@ -258,6 +263,7 @@ fn Browser.forget_page(mut b: Browser, page: PageId) {
     let .Some(p) = b.live(page) else { return }
     let window = b.pages[p].window
     b.drop_asks(page)
+    b.drop_offers(page)
     let _ = b.pages.try_remove(p)
     for s in mut b.screens {
         if s.shown == .Some(page) { s.shown = .None; s.chrome.finding = false }

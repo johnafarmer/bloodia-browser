@@ -62,6 +62,20 @@ extern service Mac {
     /// `verdict` is 1 to allow and 2 to refuse. Anything else is no answer.
     fn answer_permission(ask: [u8], verdict: u32, remember: bool) = "bloodia_answer_permission"
     fn answer_link(ask: [u8], open: bool, remember: bool) = "bloodia_answer_link"
+    /// `answer` is 1 to keep the password, for `user`, and 2 never to offer it again. Anything else is not now.
+    fn answer_offer(page: u64, number: u64, answer: u32, user: [u8]) = "bloodia_answer_offer"
+    /// Puts a saved password on the clipboard for a minute. `args` name it as `ac_passwords_reveal` wants it. The reply is
+    /// `copied`, and comes like one of `service`.
+    fn copy_password(number: u64, profile: [u8], args: [u8]) = "bloodia_copy_password"
+    /// Calls that off, when it has not been copied yet.
+    fn drop_copy(number: u64) = "bloodia_drop_copy"
+    fn offer_passwords(profile: [u8], on: bool) = "bloodia_offer_passwords"
+    /// Asks about extensions on a page: 0 for how these buttons are, as a JSON list, 1 to press one, 2 for the address of a side
+    /// panel. The answer comes like one of `service`.
+    fn ask_extension(number: u64, page: u64, what: u32, args: [u8]) = "bloodia_ask_extension"
+    /// Whether extensions take this for the window the person is in.
+    fn window_active(window: u64, active: bool) = "bloodia_window_active"
+    fn answer_extension(request: [u8], yes: bool) = "bloodia_answer_extension"
     /// The answer is a notice with the same `number`.
     fn stored_icon(number: u64, profile: [u8], url: [u8]) = "bloodia_stored_icon"
     /// Has the window fill the whole screen, or puts it back.

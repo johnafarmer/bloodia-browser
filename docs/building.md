@@ -105,4 +105,6 @@ clang -fobjc-arc -std=c17 -framework AppKit -framework Security mac/storage_test
 build/storage-tests
 clang -fobjc-arc -std=c23 -framework AppKit -framework QuartzCore mac/pages_tests.m mac/arrivals.m mac/menu.m mac/pages.m mac/windows.m -o build/pages-tests
 build/pages-tests
+clang -fobjc-arc -std=c23 -framework AppKit mac/extensions_tests.m mac/extensions.m mac/downloads.m -o build/extensions-tests
+build/extensions-tests
 ```

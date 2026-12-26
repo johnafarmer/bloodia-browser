@@ -31,12 +31,16 @@ fn EngineOp.brief(op: EngineOp) -> str {
         .CommandDownload { key, command, .. } => "${command.word()} $key"
         .OpenFile { path, .. } => "open-file $path"
         .ShowFile { path, .. } => "show-file $path"
-        .CheckFile { path, .. } => "check-file $path"
+        .CheckFiles { files } => "check-files ${std.text.join([f.1.clone() for f in files], " ")}"
         .ShowDownloadsFolder { .. } => "show-downloads-folder"
         .AskDownloadsFolder { change, .. } => "downloads-folder ${change ?? "?"}"
         .AnswerClosing { request, leave } => if leave { "leave $request" } else { "stay $request" }
         .RefuseOffer { adopt } => "refuse $adopt"
         .Answer { ask, verdict, remember } => "answer ${ask.id} ${match verdict { .Allow => "allow", .Refuse => "refuse", .Dismiss => "dismiss" }}${if remember { " and remember" } else { "" }}"
+        .AnswerOffer { page, n, answer } => "offer ${page.n} $n ${match answer { .Keep { user } => "keep $user", .Never => "never", .Later => "later" }}"
+        .CallLogins { call, .. } => "logins ${call.service().0}"
+        .EndLogins { .. } => "end-logins"
+        .OfferPasswords { on, .. } => "offer-passwords $on"
         .Zoom { page, percent } => "zoom ${page.n} $percent"
         .CallSites { call, .. } => "sites ${call.service().0}"
         .MoveWindow { .. } => "move-window"
@@ -96,6 +100,9 @@ fn Browser.open_all(mut b: Browser) {
     for page in [p.page for p in b.pages if p.stage == .Asked] { let _ = b.on(.PageOpened { page }) }
 }
 
+/// `brief`, less what only the settings of one system say.
+fn shared(ops: Vec<EngineOp>) -> str { brief([op.clone() for op in ops if !(op is .OfferPasswords { .. })]) }
+
 fn Browser.send(mut b: Browser, move msg: Msg) -> str { brief(b.on(.Message { window: b.window(0), msg: move msg })) }
 
 test "a page is asked for once its window is ready, then shown and given the keyboard" {
@@ -105,7 +112,7 @@ test "a page is asked for once its window is ready, then shown and given the key
     let p = b.page_at(0)
     assert brief(b.on(.WindowReady { window: w, width: 800.0, height: 600.0 })) == "place, open ${p.n}, focus-window"
     assert brief(b.on(.WindowReady { window: w, width: 800.0, height: 600.0 })) == ""
-    assert brief(b.on(.PageOpened { page: p })) == "show ${p.n}, focus ${p.n}, list-extensions 0"
+    assert shared(b.on(.PageOpened { page: p })) == "show ${p.n}, focus ${p.n}, list-extensions 0"
     assert brief(b.on(.PageOpened { page: p })) == ""
 }
 
@@ -313,7 +320,7 @@ test "a page that no page opened keeps to its profile, and does not bring that p
     let .Page { op: .Open { page, profile, .. } } = ops[0] else { assert false; return }
     assert ops.len() == 1 && profile == other
     assert b.model.windows[0].shows == DEFAULT_PROFILE
-    assert brief(b.on(.PageOpened { page })) == "list-extensions ${other.n}"
+    assert shared(b.on(.PageOpened { page })) == "list-extensions ${other.n}"
     assert brief(b.on(.Message { window: w, msg: .ShowProfile { profile: other } })).starts_with("show ${page.n}")
 }
 
@@ -326,7 +333,7 @@ test "a page asked for in a new window gets one of its own, with its profile" {
     assert b.model.windows[1].shows == other && b.model.windows[1].lists[0].tabs.len() == 1
     let page = b.model.windows[1].lists[0].tabs[0].page ?? PageId { n: 0 }
     assert brief(b.on(.WindowReady { window: w, width: 800.0, height: 600.0 })).contains("adopt ${page.n} a")
-    assert brief(b.on(.PageOpened { page })).starts_with("show ${page.n}")
+    assert shared(b.on(.PageOpened { page })).starts_with("show ${page.n}")
     assert b.shown_page(b.window(0)) == .Some(b.page_at(0))
 }
 

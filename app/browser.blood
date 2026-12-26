@@ -16,6 +16,8 @@ pub struct Browser {
     partings: Vec<Parting>
     /// What pages ask and nobody has answered, oldest first.
     asks: Vec<Ask>
+    /// Passwords the engine offers to keep, one a page at most.
+    offers: Vec<Offer>
     /// The site whose answers are being looked at.
     site: Option<SiteBook>
     /// The sites each profile has answered, where the settings page has shown them.
@@ -80,7 +82,7 @@ pub fn Browser.new(move model: Model) -> Browser {
         }
     }
     Browser {
-        model: move model, screens: [], pages: [], icons: [], icons_seen: .None, focus: .None, leaving: .None, partings: [], asks: [], site: .None, site_lists: [], quitting: false, now: 0, clock: 0, downloads: [], last_download: 0, folders: [], moved: 0, warned: 0, leaves_surely: false, out: []
+        model: move model, screens: [], pages: [], icons: [], icons_seen: .None, focus: .None, leaving: .None, partings: [], asks: [], offers: [], site: .None, site_lists: [], quitting: false, now: 0, clock: 0, downloads: [], last_download: 0, folders: [], moved: 0, warned: 0, leaves_surely: false, out: []
         frame: if System.current() == .Mac { .Mac } else { .Linux }, tints_page: true, settings: Settings.new(), settings_unsaved: false, told: [], system_light: false, less_motion: false, saves_power: false, knows_place: true
         ext: ExtensionState {}
         random: 0, keys
@@ -163,12 +165,16 @@ fn Browser.handle(mut b: Browser, event: Event) {
         .WindowFocused { window } => {
             b.focus = .Some(window)
             if b.screen(window) is .Some(s) {
-                if !b.screens[s].chrome.active { b.hold_strip(s) }
+                if !b.screens[s].chrome.active { b.hold_strip(s); b.hold_offer(s) }
                 b.screens[s].chrome.active = true
+                b.login_again(s)
             }
             b.give_keyboard(window)
         }
-        .WindowBlurred { window } => if b.screen(window) is .Some(s) { b.screens[s].chrome.active = false }
+        .WindowBlurred { window } => if b.screen(window) is .Some(s) {
+            b.screens[s].chrome.active = false
+            b.cover_login(s)
+        }
         .WindowFilled { window, on } => if b.screen(window) is .Some(s) { b.window_fills(s, on) }
         .WindowClosed { window } => b.close_window(window)
         .KeyPressed { window, chord } => {
@@ -201,7 +207,8 @@ fn Browser.handle(mut b: Browser, event: Event) {
         .DownloadsListed { profile, items } => for item in items { b.download_changed(profile, item) }
         .DownloadRemoved { profile, key } => b.download_removed(profile, key)
         .DownloadsFolder(folder) => b.downloads_folder_told(folder.clone())
-        .FileMissing { id } => for d in mut b.downloads { if d.id == id { d.gone = true } }
+        .FileMissing { id } => b.files_checked([(id, false)])
+        .FilesChecked { files } => b.files_checked(files)
         .Extension { news } => b.extension_told(news)
         .IconFetched { address, file } => b.icon_fetched(address, file)
         .PageWanted { page } => if b.model.tab_of_page(page) is .Some(tab) { b.carry(b.model.switch_to(tab, b.tick())) }
@@ -209,6 +216,10 @@ fn Browser.handle(mut b: Browser, event: Event) {
         .PageArrived { window, profile, adopt, url, background } => b.take_arrival(window, profile, adopt, url, background)
         .Asked { ask } => b.asked(ask)
         .AskGone { id } => b.ask_gone(id)
+        .PasswordOffered { offer } => b.offered(offer)
+        .LoginsReplied { window, opening, call, reply } => b.logins_replied(window, opening, call, reply)
+        .LoginShown { window, opening, origin, user, secret } => b.login_shown(window, opening, origin, user, secret.clone())
+        .OfferGone { page, n } => b.offer_gone(page, n)
         .SitesReplied { profile, call, reply } => b.sites_replied(profile, call, reply)
         .Quitting => b.quitting = true
         .QuitCancelled => {
@@ -353,7 +364,7 @@ priv const MAX_ICON_ADDRESS: u64 = 65536
 fn Browser.page_changed(mut b: Browser, page: PageId, change: PageChange) {
     let now = b.tick()
     if change is .Loading { loading: true } { b.lose_count(page) }
-    if change is .Crashed { b.drop_asks(page) }
+    if change is .Crashed { b.drop_asks(page); b.drop_offers(page) }
     if change is .Committed { .. } { b.drop_links(page) }
     if b.live(page) is .Some(p) {
         match change {

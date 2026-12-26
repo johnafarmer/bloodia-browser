@@ -11,7 +11,10 @@ fn Browser.downloads_button(b: Browser, s: Screen) -> skin.DownloadsButton {
     let v = skin.DownloadsButton { open: s.chrome.downloads.is_some() }
     let here: u64 = 0
     let all: u64 = 0
-    for d in b.downloads_in(s.id) {
+    let .Some(w) = b.model.window(s.id) else { return v }
+    // Asked at every tick: a copy of each would be felt with thousands.
+    for d in b.downloads {
+        if d.profile != w.shows { continue }
         if d.is_held() { v.mark = .Waits }
         else if d.unseen && v.mark == .None { v.mark = .New }
         if !d.is_coming() { continue }

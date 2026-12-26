@@ -1,0 +1,52 @@
+/// The frame around an extension's popup: over small, tall and wide pages, white ones and dark ones, and before the page is there.
+namespace skin.gallery
+
+priv const TALL: (f32, f32) = (252.0, 394.0)
+priv const SMALL: (f32, f32) = (240.0, 176.0)
+
+priv fn popup_window(sites: [ui.ImageId], frame: skin.Frame, light: bool, name: str, size: (f32, f32), here: bool = true) -> skin.WindowView {
+    let win = main_window(sites, frame, light)
+    win.popup = .Some(skin.PopupView { name: name.clone(), icon: sites[CLOCK], w: size.0, h: size.1, here })
+    win
+}
+
+fn popup_scenes(sites: [ui.ImageId], mut list: Vec<Scene>) {
+    for light in [false, true] {
+        let end = if light { "-light" } else { "" }
+        for dark in [false, true] {
+            let page = if dark { "dark" } else { "white" }
+            list.push(Scene { name: "popup-$page$end", w: 1440.0, h: 960.0, win: popup_window(sites, .Mac, light, "Tide Timer", TALL), page: true, dark_popup: dark })
+            list.push(Scene { name: "popup-small-$page$end", w: 1440.0, h: 960.0, win: popup_window(sites, .Linux, light, "Tide Timer", SMALL), page: true, dark_popup: dark })
+        }
+        list.push(Scene { name: "popup-empty$end", w: 1000.0, h: 700.0, win: popup_window(sites, .Mac, light, "Tide Timer", (268.0, 160.0), false), page: true })
+        // No picture, and a name that is too long and turns the writing around.
+        let sly = main_window(sites, .Linux, light)
+        sly.popup = .Some(skin.PopupView { name: "Tide \u{202e}remiT for every harbor between Wivenhoe and the sea", w: SMALL.0, h: SMALL.1 })
+        list.push(Scene { name: "popup-name$end", w: 1000.0, h: 700.0, win: sly, page: true })
+    }
+    list.push(Scene { name: "popup-wide", w: 1440.0, h: 960.0, win: popup_window(sites, .Mac, false, "Tide Timer", (800.0, 600.0)), page: true })
+    list.push(Scene { name: "popup-room", w: 700.0, h: 500.0, win: popup_window(sites, .Mac, false, "Tide Timer", (800.0, 600.0)), page: true })
+    let hidden = popup_window(sites, .Mac, false, "Tide Timer", SMALL)
+    hidden.side_shown = false
+    hidden.peek = true
+    list.push(Scene { name: "popup-peek", w: 1000.0, h: 700.0, win: hidden, page: true })
+}
+
+/// The engine's page lies over the window. A made-up one stands in, with a line around it that shows its last pixels.
+fn popup_stand_in(mut v: ui.View<skin.Act>, s: Shot) {
+    let .Some(p) = s.scene.win.popup else { return }
+    if !p.here { return }
+    let .Some(at) = skin.popup_page(s.scene.win, p, s.scene.w, s.scene.h) else { return }
+    let dark = s.scene.dark_popup
+    let (ground, ink) = if dark { (ui.Color.srgb(24, 24, 27, 1.0), ui.Color.srgb(113, 113, 122, 1.0)) } else { (ui.Color.srgb(255, 255, 255, 1.0), ui.Color.srgb(161, 161, 170, 1.0)) }
+    // The panel is in the layer above the window, so the page has to be in one as well.
+    v.stack("popup-over", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        spot(mut v, "line", at, .Some(ink)) { mut _v => }
+        spot(mut v, "page", ui.Rect.new(at.x + 1.0, at.y + 1.0, at.w - 2.0, at.h - 2.0), .Some(ground)) { mut _v => }
+        let rows = std.num.min(((at.h - 32.0) / 28.0).floor().to_u64(), 12)
+        for i in 0..rows {
+            let wide = (at.w - 32.0) * [0.6f32, 1.0, 0.85, 0.4][i % 4]
+            spot(mut v, "row-$i", ui.Rect.new(at.x + 16.0, at.y + 20.0 + i.to_f32() * 28.0, wide, 8.0), .Some(ink)) { mut _v => }
+        }
+    }
+}

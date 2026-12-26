@@ -12,6 +12,8 @@ fn ExtensionOp.brief(op: ExtensionOp) -> str {
         .Press { page, extension } => "press ${page.n} $extension"
         .FindPanel { page, extension } => "find-panel ${page.n} $extension"
         .OpenView { view, address, kind, .. } => "open-view ${view.n} ${if kind == .Popup { "Popup" } else { "Panel" }} $address"
+        .PlaceView { view, frame: f } => "place-view ${view.n} ${f.x} ${f.y} ${f.width} ${f.height}"
+        .FocusView { view } => "focus-view ${view.n}"
         .CloseView { view } => "close-view ${view.n}"
         .Report { window, report } => "report ${window.n} [${std.text.join(["${p.n}" for p in report.pages], " ")}] pinned ${report.pinned} active ${if report.active is .Some(p) { p.n } else { 0 }}${if report.focused { " focused" } else { "" }}${if report.filled { " filled" } else { "" }}${if report.done.is_empty() { "" } else { " done ${std.text.join(report.done, " ")}" }}"
         .RefuseWindow { request, .. } => "refuse-window $request"

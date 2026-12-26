@@ -117,6 +117,7 @@ priv fn paint(s: Shot, mut v: ui.View<skin.Act>) {
         // A system dims a page by its color numbers. This picture blends light, so the rest of the dimming is here.
         if win.command is .Some(c) && !c.closing && win.tints_page { spot(mut v, "dim", at, .Some(ui.Color.srgb(0, 0, 0, 0.56))) { mut _v => } }
         v.stack("window-of", ui.Box { h: .Fill }) { mut v => skin.draw(win, s.art, mut v) }
+        popup_stand_in(mut v, s)
         // macOS draws these itself.
         if skin.mac_buttons(win) is .Some(b) {
             for i in 0..3 {

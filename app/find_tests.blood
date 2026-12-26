@@ -21,7 +21,7 @@ test "a search starts, counts, steps both ways, and closing it keeps the text fo
     let page = b.page_at(0)
     let n = page.n
     assert b.do(.FindInPage) == "cover 1, focus-window"
-    assert b.hold(0) == .Find
+    assert b.hold(0) == .Find && b.edits_text(0)
     assert b.seeks("do") == "find $n do"
     assert b.seeks("do") == ""
     let _ = b.on(.Found { page, count: 1, active: 0, done: false })

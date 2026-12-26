@@ -16,6 +16,8 @@ pub struct StripView {
     pub sign: Sign = .Other
     /// Whether the buttons work yet. They look the same before.
     pub ready: bool = true
+    /// The keys are the strip's, and it is not ready: a Tab does nothing. It would go to the sidebar, and the next Enter with it.
+    pub holds_tab: bool = false
     /// Whether the keys work yet. They do after a first Tab: a key that was meant for the page must not answer.
     pub keyed: bool = true
     /// In split view, whether it lies over the right pane.
@@ -53,6 +55,7 @@ pub fn strip_button(r: Reply) -> ui.Id {
 }
 
 fn strip(mut v: ui.View<Act>, s: StripView, at: ui.Rect, look: Look) {
+    if s.holds_tab { for shift in [false, true] { v.key(.Tab, ui.Mods { shift }, .KeyStrip { n: s.n, to: .Refuse }) } }
     if !(at.w > 0.0 && at.h > 0.0) { return }
     let p = look.p
     let ground = v.style(ui.Style { bg: .Some(p.overlay), clip_children: true })

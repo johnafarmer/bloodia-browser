@@ -182,6 +182,7 @@ static NSView *crashNotice(NSRect frame) {
 - (void)report {
     if (!_changed) return;
     _changed = false;
+    checkPasswordOffer(self);
     NSString *url = self.committed, *title = _tab.title ?: @"", *icon = _tab.faviconURL ?: @"";
     if (url.length && !_notice && (![url isEqualToString:_toldURL] || _failed != _toldFailed)) {
         _toldURL = url;
@@ -318,6 +319,7 @@ static void tellArrival(uint64_t offer, uint64_t window, bool background) {
             [page.window.held removeObject:page];
             [page leave];
         }
+        forgetPasswordOffer(page.ident);
         [pages removeObjectForKey:@(page.ident)];
         tell((Notice){.kind = NoticeClosed, .page = page.ident}, nil);
     }
@@ -350,9 +352,7 @@ static void tellArrival(uint64_t offer, uint64_t window, bool background) {
 - (void)window:(id)owner tab:(ArdiaCoreTab *)tab didChangeFullscreen:(BOOL)on {
     tell((Notice){.kind = NoticePageFilled, .page = pageOf(tab).ident, .flags = on}, nil);
 }
-- (void)window:(id)owner passwordPrompt:(NSDictionary *)prompt forTab:(ArdiaCoreTab *)tab {
-    dispatch_async(dispatch_get_main_queue(), ^{ [tab resolvePasswordPrompt:@"dismiss" username:nil password:nil]; });
-}
+- (void)window:(id)owner passwordPrompt:(NSDictionary *)prompt forTab:(ArdiaCoreTab *)tab { tellPasswordOffer(tab, prompt); }
 - (void)window:(id)owner autofillPrompt:(NSDictionary *)prompt forTab:(ArdiaCoreTab *)tab {
     dispatch_async(dispatch_get_main_queue(), ^{ [tab resolveAutofillPrompt:[prompt[@"id"] integerValue] action:@"dismiss"]; });
 }
@@ -361,8 +361,8 @@ static void tellArrival(uint64_t offer, uint64_t window, bool background) {
 
 uint64_t pageNumber(ArdiaCoreTab *tab) { return pageOf(tab).ident; }
 
-void tellRefused(ArdiaCoreTab *tab, uint64_t wish) {
-    tell((Notice){.kind = NoticeRefused, .page = pageOf(tab).ident, .value = wish}, nil);
+void tellRefused(ArdiaCoreTab *tab) {
+    tell((Notice){.kind = NoticeRefused, .page = pageOf(tab).ident}, nil);
 }
 
 bool windowHasPages(BloodiaWindow *window) {
@@ -415,6 +415,7 @@ void bloodia_open_page(uint64_t ident, uint64_t window, const uint8_t *profile, 
         }
         opening = false;
         if (tab) return [page take:tab];
+        forgetPasswordOffer(ident);
         [pages removeObjectForKey:@(ident)];
         tell((Notice){.kind = NoticeNotOpened, .page = ident}, nil);
     });
@@ -462,6 +463,7 @@ void bloodia_focus(uint64_t page) {
 void bloodia_close_page(uint64_t ident) {
     BloodiaPage *page = numbered(ident);
     [page hide];
+    forgetPasswordOffer(ident);
     [pages removeObjectForKey:@(ident)];
     ArdiaCoreTab *tab = page.tab;
     tab.delegate = nil;

@@ -3,8 +3,6 @@
 static NSMutableDictionary<NSString *, ArdiaCoreProfile *> *profiles;
 static NSMutableDictionary<NSString *, NSMutableArray *> *waiting;
 
-typedef void (*Reply)(void *context, const char *json);
-typedef void (*Service)(const char *profile, const char *args, Reply reply, void *context);
 
 static void answer(void *context, const char *json) {
     void (^done)(NSDictionary *) = CFBridgingRelease(context);
@@ -19,7 +17,7 @@ void callService(const char *name, ArdiaCoreProfile *profile, NSDictionary *args
 }
 
 static void prepare(ArdiaCoreProfile *profile) {
-    // The engine would offer to keep these, and Bloodia has no screen to answer on.
+    // `bloodia_offer_passwords` says when the engine may offer to keep passwords. Bloodia has no screen for the others.
     profile.passwordsOffered = NO;
     profile.addressesAutofilled = NO;
     profile.cardsAutofilled = NO;

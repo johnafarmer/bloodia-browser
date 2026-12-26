@@ -35,6 +35,8 @@ fn Browser.open_menu(mut b: Browser, s: u64, topic: Topic, x: f32, y: f32) {
     b.close_bar(s)
     b.screens[s].chrome.drag = .None
     b.screens[s].chrome.menu = .Some(OpenMenu { topic, x, y })
+    // After the menu is there, or a sidebar that is out for the popup would go.
+    b.close_popup(b.screens[s].id)
 }
 
 /// Opens the menu, or closes it when it is the one that is open.
@@ -52,7 +54,7 @@ fn Browser.close_menu(mut b: Browser, s: u64) {
 
 /// The sidebar that slid out goes, if the pointer left it while a panel of it was open and none is any more.
 fn Browser.end_peek(mut b: Browser, s: u64) {
-    if !b.screens[s].chrome.peek_over || b.screens[s].chrome.menu.is_some() || b.screens[s].chrome.controls.is_some() { return }
+    if !b.screens[s].chrome.peek_over || b.screens[s].chrome.menu.is_some() || b.screens[s].chrome.controls.is_some() || b.screens[s].chrome.popup.is_some() { return }
     b.screens[s].chrome.peek_over = false
     b.screens[s].chrome.peek = false
 }

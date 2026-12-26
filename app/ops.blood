@@ -58,8 +58,8 @@ pub enum EngineOp {
     OpenFile { id: DownloadId, path: str }
     /// Shows the file in its folder. The same answer.
     ShowFile { id: DownloadId, path: str }
-    /// Looks whether the file is there. The same answer.
-    CheckFile { id: DownloadId, path: str }
+    /// Looks whether each file is there. Answer once for all of them, with `FilesChecked`.
+    CheckFiles { files: Vec<(DownloadId, str)> }
     /// Opens the folder the engine puts the profile's downloads in.
     ShowDownloadsFolder { profile: ProfileId }
     /// Asks the engine where the profile's downloads go, with `ac_downloads_settings`, or has them go to `change` from now
@@ -69,6 +69,15 @@ pub enum EngineOp {
     AnswerClosing { request: u64, leave: bool }
     /// The answer to `Asked`. It comes once for each question the engine has not taken back, also when the page is gone.
     Answer { ask: Ask, verdict: Verdict, remember: bool }
+    /// The answer to `PasswordOffered`. The engine keeps the password it holds itself, or lets it go.
+    AnswerOffer { page: PageId, n: u64, answer: OfferReply }
+    /// Asks the engine about the saved passwords of `profile`, for the list in `window`. Answer once with `LoginsReplied`, or
+    /// with `LoginShown` for a password that was asked for, under the same `opening`.
+    CallLogins { window: WindowId, opening: u64, profile: ProfileId, call: LoginCall }
+    /// The section is gone from `window`. No reply to its calls counts any more, and a password that is still to be copied is not.
+    EndLogins { window: WindowId }
+    /// Whether the engine offers to keep passwords in `profile`. It does not until told.
+    OfferPasswords { profile: ProfileId, on: bool }
     /// Shows the page's whole site at this size. The page then says `Zoomed`.
     Zoom { page: PageId, percent: u16 }
     /// Asks the engine about sites in `profile`, as `SiteCall.service` says. Answer once with `SitesReplied`.
@@ -151,6 +160,8 @@ pub enum Event {
     DownloadChanged { profile: ProfileId, item: DownloadItem }
     DownloadRemoved { profile: ProfileId, key: str }
     FileMissing { id: DownloadId }
+    /// Whether each file is where its download was put.
+    FilesChecked { files: Vec<(DownloadId, bool)> }
     /// About extensions; see `ExtensionNews`.
     Extension { news: ExtensionNews }
     DownloadsFolder(DownloadsFolder)
@@ -168,6 +179,13 @@ pub enum Event {
     Asked { ask: Ask }
     /// The engine took the question back, because its page went elsewhere or needs no answer any more.
     AskGone { id: str }
+    /// The engine holds a password that was just used to sign in, and can keep it. Bloodia answers with `AnswerOffer`.
+    PasswordOffered { offer: Offer }
+    /// The engine's reply to `CallLogins`, or nothing when it could not be asked. It never holds a password.
+    LoginsReplied { window: WindowId, opening: u64, call: LoginCall, reply: str }
+    LoginShown { window: WindowId, opening: u64, origin: str, user: str, secret: Secret }
+    /// The page went on, and the engine let the password go.
+    OfferGone { page: PageId, n: u64 }
     /// The engine's reply to `CallSites`, or nothing when it could not be asked.
     SitesReplied { profile: ProfileId, call: SiteCall, reply: str }
     /// The platform refused what a page asked for. The person is told. `page` is `None` when the platform does not know it.

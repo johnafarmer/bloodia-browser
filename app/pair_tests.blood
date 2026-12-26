@@ -1,0 +1,70 @@
+/// Pairs whose group closes, and pairs under the pointer.
+namespace app
+
+/// The sidebar's rows by the digit in their address, a pair as "1|2" and a group's header as "#".
+priv fn shown_rows(b: Browser) -> str {
+    let out: Vec<str> = []
+    for r in b.view(b.window(0)).sidebar.rows {
+        out.push(match r { .Tab(t) => digit(t.title), .Pair(p) => "${digit(p.left.title)}|${digit(p.right.title)}", .Group(_) => "#" })
+    }
+    std.text.join(out, " ")
+}
+
+priv fn digit(title: str) -> str { title[8..9].clone() }
+
+/// Three tabs. `left` and the one after it are a pair.
+priv fn paired(left: u64) -> Browser {
+    let b = browsing(3)
+    b.carry(b.model.put_beside(b.tab_at(left + 1), b.tab_at(left), true, b.tick()))
+    b.arrange()
+    let _ = b.take_ops()
+    b
+}
+
+test "a pair comes back as one when its group closed page by page, whichever page went first" {
+    for first in [1u64, 2] {
+        let b = paired(1)
+        let (_, ops) = b.model.make_group([b.tab_at(1)], "Work")
+        b.carry(ops)
+        assert shown_rows(b) == "1 # 2|3"
+        let pages = [b.page_at(1), b.page_at(2)]
+        let _ = b.do(.CloseGroup)
+        for at in [first, 3 - first] { let _ = b.on(.PageClosed { page: pages[at - 1] }) }
+        assert shown_rows(b) == "1"
+        let _ = b.do(.ReopenClosedTab)
+        assert shown_rows(b) == "1 # 2|3"
+    }
+}
+
+test "a reopened half of a group finds the half that stayed, unless that one has another" {
+    for taken in [false, true] {
+        let b = paired(1)
+        let (_, ops) = b.model.make_group([b.tab_at(1)], "Work")
+        b.carry(ops)
+        let gone = b.page_at(1)
+        let _ = b.do(.CloseGroup)
+        let _ = b.on(.PageClosed { page: gone })
+        assert shown_rows(b) == "1 # 3"
+        if taken { b.carry(b.model.put_beside(b.tab_at(0), b.tab_at(1), false, b.tick())) }
+        let _ = b.do(.ReopenClosedTab)
+        assert shown_rows(b) == if taken { "# 1|3 2" } else { "1 # 2|3" }
+    }
+}
+
+test "a pair dragged a little by either half stays where it is" {
+    for half in 0u64..2 {
+        let b = paired(0)
+        let id = b.tab_at(half).n
+        let top = skin.parts(b.frame, SIDEBAR, 0).list + 9.0
+        let _ = b.act_on(.TakeTab { id })
+        let _ = b.act_on(.DragTab { id, x: 100.0, y: top - 4.0 })
+        assert shown_rows(b) == "1|2 3"
+        let _ = b.act_on(.DropTab { id, kept: true })
+        assert shown_rows(b) == "1|2 3"
+        // Below the tab under it.
+        let _ = b.act_on(.TakeTab { id })
+        let _ = b.act_on(.DragTab { id, x: 100.0, y: top + 37.0 })
+        let _ = b.act_on(.DropTab { id, kept: true })
+        assert shown_rows(b) == "3 1|2"
+    }
+}

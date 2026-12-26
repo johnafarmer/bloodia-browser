@@ -40,6 +40,8 @@ pub fn draw(win: WindowView, art: Art, mut v: ui.View<Act>) {
         if win.command is .Some(c) { command(mut v, win, c, look) }
         if !win.notice.is_empty() { notice(mut v, win.notice, notice_box(page_box(win, look.w, look.h)), look) }
         if win.downloads is .Some(d) { downloads(mut v, win, d, look) }
+        if win.offer is .Some(o) { offer(mut v, win, o, look) }
+        if win.popup is .Some(p) { popup(mut v, win, p, look) }
         if win.controls is .Some(c) { controls(mut v, win, c, look) }
         if win.menu is .Some(m) { menu(mut v, m, win.keys, look) }
     }

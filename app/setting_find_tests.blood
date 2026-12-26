@@ -26,7 +26,8 @@ test "a section's name helps to find its settings, and never brings in all of th
 
 test "a section comes before its settings, in the order of the page" {
     assert found("search") == "Search engine" && found("appear") == "Appearance"
-    assert found("s") == "start downloads Appearance theme new-tab blood Search engine Privacy and sites"
+    let more = if System.current() == .Mac { " Passwords offer-passwords" } else { "" }
+    assert found("s") == "start downloads Appearance theme new-tab blood Search engine$more Privacy and sites"
 }
 
 test "what the page does not show is not found" {

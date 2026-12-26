@@ -60,7 +60,7 @@ test "a press opens the popup, a second one closes it, and another button's take
     let b = pressing()
     let page = b.page_at(1).n
     assert b.presses(RED).contains("press $page $RED")
-    assert b.opens(RED, .Popup) == "open-view 1 Popup chrome-extension://$RED/p.html"
+    assert b.opens(RED, .Popup) == "open-view 1 Popup chrome-extension://$RED/p.html, focus-window"
     let _ = b.on(.Extension { news: .ViewSized { view: ViewId { n: 1 }, width: 4000, height: 3 } })
     assert b.extension_view(b.window(0), .Popup) is .Some(v) && v.size == .Some((800, 25)) && v.extension == RED
     let again = b.presses(RED)

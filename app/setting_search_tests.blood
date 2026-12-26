@@ -33,9 +33,10 @@ test "the key puts the keyboard in the field over settings, and searches the pag
     d.look_for("dark")
     assert d.scene.focused() == skin.setting_field() && d.wanted() == "dark" && d.heading() == "Found 1 setting"
     assert d.page() is .Some(v) && v.search.typing && v.search.keys == keys_of(System.current(), .FindInPage)
+    assert d.browser.edits_text(0)
     // Again from a control, with the text ready to be typed over.
     let _ = d.press(.Tab, NONE)
-    assert d.scene.focused() != skin.setting_field()
+    assert d.scene.focused() != skin.setting_field() && !d.browser.edits_text(0)
     d.look_for("kagi")
     assert d.wanted() == "kagi" && d.heading() == "Found 1 setting"
     let _ = d.press(.Char { ch: '1' }, COMMAND)
@@ -296,4 +297,42 @@ test "in a small window Tab and Shift with Tab go over the cards that were found
     // Over the cards comes the heading, and over that the field.
     let _ = d.press(.Tab, BACK)
     assert d.scene.focused() == skin.setting_field() && d.scrolled() == 0.0
+}
+
+/// How far down the window the setting stands.
+priv fn Desk.height_of(d: Desk, id: str) -> f32 {
+    let (Option.Some(v), at) = (d.page(), d.browser.settings_shape(0)) else { return -1.0 }
+    if at.spot(v, id) is .Some(r) { r.y - d.scrolled() } else { -1.0 }
+}
+
+test "a setting that comes into sight joins what was found, and the row the person is on keeps its place and the keyboard" {
+    // Right under the choice that brings them.
+    let d = with_all(1000.0, 700.0)
+    d.browser.picture = 1
+    d.look_for("picture")
+    let _ = d.press(.Down, NONE)
+    for _card in 0..2 { let _ = d.press(.Tab, NONE) }
+    let was = d.height_of("new-tab")
+    assert d.press(.Enter, NONE) == "keep new-tab=picture"
+    assert d.found_ids() == "new-tab picture dim" && d.heading() == "Found 3 settings" && d.wanted() == "picture"
+    assert d.scene.focused() == skin.setting_card("new-tab", "picture") && d.height_of("new-tab") == was
+    // Over the row the person has gone to since, when the picture took its time.
+    let e = with_all(700.0, 460.0)
+    e.browser.picture = 1
+    e.look_for("b")
+    assert e.found_ids().contains("new-tab blood")
+    for _stop in 0..60 {
+        if e.page() is .Some(v) && v.control("blood") == .Some(e.scene.focused()) { break }
+        let _ = e.press(.Tab, NONE)
+    }
+    let on = e.height_of("blood")
+    let _ = e.press(.Right, NONE)
+    e.browser.change(NEW_TAB.plain(), "picture")
+    let _ = e.event(.Tick)
+    assert e.found_ids().contains("new-tab picture") && e.height_of("blood") == on
+    assert e.press(.Right, NONE) == "keep blood=60 new-tab=picture"
+    // And back, when they go.
+    e.browser.change(NEW_TAB.plain(), "blood")
+    let _ = e.event(.Tick)
+    assert e.height_of("blood") == on && e.press(.Right, NONE) == "keep blood=65 new-tab=blood"
 }

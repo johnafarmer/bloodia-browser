@@ -178,6 +178,16 @@ fn TabList.rejoin(mut l: TabList, tab: Tab) -> bool {
     true
 }
 
+/// Of two halves that were closed one after the other, or of which one stayed, only the first to go still names the other.
+fn TabList.relink(mut l: TabList, group: GroupId) {
+    for i in 0..l.tabs.len() {
+        let .Some(h) = l.tabs[i].split else { continue }
+        let .Some(o) = l.index_of(.Some(h.other)) else { continue }
+        if l.tabs[i].group != .Some(group) || l.tabs[o].group != .Some(group) || l.tabs[o].split.is_some() { continue }
+        l.tabs[o].split = .Some(Half { other: l.tabs[i].id, right: !h.right, share: h.share })
+    }
+}
+
 /// A tab that comes back has a new id. Its half, open or closed, has to know it.
 fn Model.renumber(mut m: Model, was: TabId, now: TabId) {
     let old = std.mem.take(mut m.closed)

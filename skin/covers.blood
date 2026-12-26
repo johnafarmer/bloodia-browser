@@ -45,6 +45,8 @@ pub fn covers(win: WindowView, w: f32, h: f32) -> Vec<ui.Rect> {
     if win.command is .Some(c) && !c.closing { list.push(if win.tints_page { page } else { matted(command_box(win, w, h)) }) }
     if win.find.is_some() { list.push(find_box(win.used_box(w, h))) }
     if !win.notice.is_empty() { list.push(notice_box(page)) }
+    if win.offer is .Some(o) { list.push(offer_box(win, o, w, h)) }
+    if win.popup is .Some(p) { list.push(popup_box(win, p, w, h)) }
     if win.controls is .Some(c) { list.push(controls_box(win, c, w, h)) }
     if win.menu is .Some(m) { over_page(mut list, menu_box(m, w, h), page) }
     if win.downloads is .Some(d) { over_page(mut list, downloads_box(win.frame, w, h, win.side, d), page) }

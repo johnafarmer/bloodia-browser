@@ -9,6 +9,7 @@ void bloodia_hide(uint64_t);
 void bloodia_close_page(uint64_t);
 bool bloodia_open_window(uint64_t, uint64_t);
 void bloodia_place(uint64_t, float, float, float, float);
+void bloodia_window_active(uint64_t, bool);
 
 @interface NSObject (BloodiaPage)
 - (void)tabDidChangeURL:(id)tab;
@@ -32,6 +33,15 @@ void bloodia_place(uint64_t, float, float, float, float);
 @interface TestView : NSView
 @end
 @implementation TestView
+@end
+
+// What the engine hears of its unseen window.
+@interface TestEngineDelegate : NSObject <NSWindowDelegate>
+@property NSString *heard;
+@end
+@implementation TestEngineDelegate
+- (void)windowDidBecomeKey:(NSNotification *)note { self.heard = [self.heard ?: @"" stringByAppendingString:@"+"]; }
+- (void)windowDidResignKey:(NSNotification *)note { self.heard = [self.heard ?: @"" stringByAppendingString:@"-"]; }
 @end
 
 // The engine's name for the view around a page.
@@ -128,6 +138,9 @@ bool routeEvent(NSEvent *event, uint32_t stage) { return false; }
 void closePicker(NSWindow *owner) {}
 void askClosing(void (^answer)(BOOL leave)) { answer(true); }
 void tellLink(ArdiaCoreTab *tab, NSDictionary *request) {}
+void tellPasswordOffer(ArdiaCoreTab *tab, NSDictionary *prompt) {}
+void checkPasswordOffer(BloodiaPage *page) {}
+void forgetPasswordOffer(uint64_t page) {}
 void *blood_mac_nswindow(uint64_t host) { return (__bridge void *)window; }
 void *blood_mac_view(uint64_t host) { return (__bridge void *)canvas; }
 
@@ -252,6 +265,19 @@ int main(void) {
         run(0.05);
         ArdiaCoreWindow *taken = takeAsked(lone);
         assert(taken && taken == only && taken.window);
+
+        // The engine hears once when the person comes and once when they go, and a window that takes over hears it too.
+        TestEngineDelegate *before = [TestEngineDelegate new], *after = [TestEngineDelegate new];
+        ArdiaCoreWindow *fresh = unseenOwner(NSMakeRect(0, 0, 100, 100));
+        w.owner.window.delegate = before;
+        fresh.window.delegate = after;
+        for (int i = 0; i < 2; i++) bloodia_window_active(1, true);
+        assert([before.heard isEqual:@"+"]);
+        [w changeOwner:fresh];
+        assert([after.heard isEqual:@"+"]);
+        for (int i = 0; i < 2; i++) bloodia_window_active(1, false);
+        assert([after.heard isEqual:@"+-"] && [before.heard isEqual:@"+"]);
+        bloodia_window_active(99, true);
 
         // For a right-click menu the page's view names the engine's window, once and in the same turn.
         assert(two.view.window == window);

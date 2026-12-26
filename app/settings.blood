@@ -49,6 +49,7 @@ fn Browser.settings_view(b: Browser, s: u64) -> skin.SettingsView {
     if c.search.finds() { search.results = .Some(b.found_view(s, profile, mut groups)) }
     else { for what in b.settings.list { if what.about.section == c.section && b.settings.shows(what, profile) { b.add_setting(mut groups, what, profile, what.about.title.is_empty()) } } }
     if c.section == .Privacy && !c.search.finds() { groups.push(b.site_list_view(s, profile)) }
+    if c.section == .Passwords && !c.search.finds() { groups.append_move(b.login_groups(s)) }
     skin.SettingsView { section: c.section, sections, scroll: c.settings_scroll, list_scroll: c.search.list_scroll, groups, search }
 }
 
@@ -105,6 +106,7 @@ fn Browser.show_setting(mut b: Browser, s: u64, top: f32, foot: f32) {
     let h = b.settings_shape(s).area.h
     b.screens[s].chrome.settings_scroll = skin.scroll_to_setting(h, b.screens[s].chrome.settings_scroll, top, foot)
     b.keep_settings_scroll(s)
+    b.is_on_setting(s, b.settings_shape(s).setting_at(b.settings_view(s), foot - 1.0))
 }
 
 /// Scrolls the list of sections just far enough to show the row from `top` to `foot`.

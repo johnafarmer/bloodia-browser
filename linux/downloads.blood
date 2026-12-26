@@ -24,9 +24,11 @@ fn command_download(handle: u64, profile: app.ProfileId, key: str, command: app.
     service(handle, "ac_downloads_command", profile.engine_name(), "{\"id\":${quoted(key)},\"command\":\"${command.word()}\"}", .Nothing)
 }
 
+fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } }
+
 /// Whether the file is where the download was put. Says so when it is not.
 fn finds_file(handle: u64, id: app.DownloadId, path: str) -> bool needs { Live } {
-    let found = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    let found = is_there(path)
     if !found { handle_events(handle, [app.Event.FileMissing { id }]) }
     found
 }
