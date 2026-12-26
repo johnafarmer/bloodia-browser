@@ -74,7 +74,7 @@ void bloodia_quit(void) {
 }
 
 // Without a folder the engine uses the ones of an installed Ardia.
-// `tools/run` names a throwaway one.
+// `tools/run --fresh` names a throwaway one.
 static const char **withSettings(NSString *root, int *argc, const char **argv) {
     const char *own[5];
     int count = 0;
@@ -96,13 +96,13 @@ static const char **withSettings(NSString *root, int *argc, const char **argv) {
     return all;
 }
 
-// Only for first starts. Another launch must not touch the new profile while this one is still looking at it.
-// An interrupted launch releases the lock even if the engine never finished opening the profile.
-static int starting = -1;
+// The engine's folder, held as long as this process lives, so that no other Bloodia touches the profiles in it. The engine's
+// own lock comes too late: they change before it starts.
+static int held = -1;
 
-bool bloodia_hold_first(const uint8_t *folder, size_t length) {
-    starting = open(text(folder, length).fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_EXLOCK | O_NONBLOCK);
-    return starting >= 0;
+bool bloodia_hold(const uint8_t *folder, size_t length) {
+    held = open(text(folder, length).fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_EXLOCK | O_NONBLOCK);
+    return held >= 0;
 }
 
 // A killed first start leaves the engine's lock links dangling. Its new-profile check runs before it
@@ -110,7 +110,7 @@ bool bloodia_hold_first(const uint8_t *folder, size_t length) {
 // local process, with the folder held and the profile known to be empty. Never follow their targets.
 static bool clearFirstLock(void) {
     char lock[PATH_MAX], host[MAXHOSTNAMELEN];
-    ssize_t length = readlinkat(starting, "SingletonLock", lock, sizeof lock);
+    ssize_t length = readlinkat(held, "SingletonLock", lock, sizeof lock);
     if (length < 0) return errno == ENOENT;
     if (length == sizeof lock || gethostname(host, sizeof host)) return false;
     lock[length] = 0;
@@ -124,11 +124,11 @@ static bool clearFirstLock(void) {
 
     const char *names[] = {"SingletonSocket", "SingletonCookie", "SingletonLock"};
     for (size_t i = 0; i < 3; i++) {
-        if (readlinkat(starting, names[i], lock, sizeof lock) < 0) {
+        if (readlinkat(held, names[i], lock, sizeof lock) < 0) {
             if (errno == ENOENT) continue;
             return false;
         }
-        if (unlinkat(starting, names[i], 0)) return false;
+        if (unlinkat(held, names[i], 0)) return false;
     }
     return true;
 }
@@ -140,7 +140,6 @@ static bool clearFirstLock(void) {
 }
 
 - (void)engineDidStart {
-    if (starting >= 0) close(starting);
     dispatch_async(dispatch_get_main_queue(), ^{
         blood_mac_attach(drain);
         state = step(0, false);

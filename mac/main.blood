@@ -5,7 +5,7 @@
 namespace mac
 
 extern service Mac {
-    fn hold_first(folder: [u8]) -> bool = "bloodia_hold_first"
+    fn hold(folder: [u8]) -> bool = "bloodia_hold"
     @c_symbol("bloodia_prepare") fn prepare() -> std.ffi.CFn<fn() -> ()>
     @c_symbol("bloodia_step") fn step() -> std.ffi.CFn<fn(u64, bool) -> u64>
     @c_symbol("bloodia_key") fn key() -> std.ffi.CFn<fn(u64, u64, u32, u32, u32) -> bool>
@@ -113,8 +113,8 @@ pub fn main() -> u8 {
             store.make_private_folder(root)?
             let folder = store.engine_folder(root)
             store.make_private_folder(folder)?
-            if !std.sys.Fs.exists("$folder/Local State")? && !Mac.hold_first(std.bytes.of_str(folder).view_of()) {
-                std.sys.Stdio.eprintln("bloodia: cannot take the new profile in $folder")
+            if !Mac.hold(std.bytes.of_str(folder).view_of()) {
+                std.sys.Stdio.eprintln("bloodia: another Bloodia has the profile in $root open")
                 return 1
             }
             store.clear_unopened(root)?

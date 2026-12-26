@@ -1,4 +1,4 @@
-/// `store.prepare`: a program that `tools/run` runs before the engine on Linux. There the engine opens the default profile
+/// `store.prepare`: a program that `linux/start.sh` runs before the engine on Linux. There the engine opens the default profile
 /// before it loads Bloodia. macOS calls `store` itself.
 Package {
     name: "store.prepare"

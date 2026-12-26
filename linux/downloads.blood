@@ -1,7 +1,7 @@
 /// Downloads in the engine, and downloaded files on the desktop.
 namespace linux
 
-/// Called before the profile is used: it may ask, before the engine opens it. `tools/run` has seen to the profiles that
+/// Called before the profile is used: it may ask, before the engine opens it. `linux/start.sh` has seen to the profiles that
 /// were there. The engine reports a profile's downloads only after it was asked for them once.
 fn open_profile(handle: u64, profile: app.ProfileId) needs { Live } {
     let known = std.hot.with_box_mut<App, bool>(handle) { mut a =>

@@ -273,6 +273,7 @@ fn turn(handle: u64) needs { Live } {
             finish_wait(handle, window, false)
             follow_move(handle, window)
             if resume_x11(handle, window) { more = true }
+            clear_ground_x11(handle, window)
             check_frame(handle, window)
         }
     }

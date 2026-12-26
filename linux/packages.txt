@@ -1,4 +1,5 @@
 clang-19
+curl
 libfontconfig-dev
 libfreetype-dev
 libharfbuzz-dev
@@ -6,3 +7,5 @@ libwayland-dev
 libxcb-randr0-dev
 libxcb1-dev
 libxkbcommon-dev
+mesa-vulkan-drivers
+unzip

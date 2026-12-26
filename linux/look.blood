@@ -24,7 +24,7 @@ pub extern service Desktop {
     fn show_file(path: std.ffi.CStr) = "bloodia_show_file"
 }
 
-/// `look/` and `icon.png` lie beside the library; see `tools/run`.
+/// `look/` and `icon.png` lie beside the library; see `tools/linux-app`.
 priv fn beside(name: str) -> str needs { Desktop } { std.path.join(Desktop.folder().to_str() ?? "", name) }
 
 /// Gives a new window its font, pictures and icon. Without them Bloodia still works, and says what is missing.

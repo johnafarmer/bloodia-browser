@@ -1,0 +1,22 @@
+#!/bin/sh
+# Builds Bloodia and installs it for this person: tools/install [--sign IDENTITY]
+# Running it again updates it. tools/install --remove takes it out. Neither touches the profile.
+set -eu
+cd "$(dirname "$0")/.."
+
+remove='' identity=-
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --remove) remove=1 ;;
+    --sign) identity="${2:?--sign needs an identity}"; shift ;;
+    *) echo "usage: tools/install [--sign IDENTITY] | tools/install --remove" >&2; exit 2 ;;
+  esac
+  shift
+done
+[ "$(id -u)" != 0 ] || { echo "Run tools/install as yourself, without sudo" >&2; exit 1; }
+case "$(uname -s)" in
+  Darwin) . tools/install-mac.sh ;;
+  Linux) . tools/install-linux.sh ;;
+  *) echo "Bloodia does not run on $(uname -s) yet" >&2; exit 1 ;;
+esac
+if [ -n "$remove" ]; then uninstall; else install_it; fi

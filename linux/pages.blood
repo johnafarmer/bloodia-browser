@@ -110,7 +110,7 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
         .Page { op: page } => carry_out_page(handle, page)
         .PlacePage { window, frame } => {
             with_window(handle, window, { mut w => w.frame = .Some(frame) })
-            place_pages(handle, window)
+            if is_x11(handle) { grow_x11(handle, window, shown_pages(handle, window)) } else { place_pages(handle, window) }
         }
         .PlacePane { page, frame } => {
             let window = std.hot.with_box_mut<App, Option<app.WindowId>>(handle) { mut a =>
@@ -119,7 +119,7 @@ fn carry_out(handle: u64, op: app.EngineOp) needs { Live } {
                 let .Some(w) = a.window_index(a.pages[p].window) else { return .None }
                 if a.windows[w].shown.contains(page) { .Some(a.windows[w].id) } else { .None }
             }
-            if window is .Some(id) { if is_x11(handle) { place_x11(handle, id, page) } else { place_wayland(handle, id, page) } }
+            if window is .Some(id) { if is_x11(handle) { grow_x11(handle, id, [page]) } else { place_wayland(handle, id, page) } }
         }
         .CoverPage { window, areas } => {
             let covers = areas.clone()

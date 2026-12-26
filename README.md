@@ -29,10 +29,12 @@ Use it if you like. There are no packaged releases yet, so it builds from source
 git clone https://github.com/johnafarmer/bloodia-browser
 cd bloodia-browser
 sudo apt-get install $(cat linux/packages.txt)  # Ubuntu 24.04 only
-tools/run https://example.com/
+tools/install
 ```
 
-See [docs/building.md](docs/building.md) for the one Ubuntu setting and the Mac tools.
+Then open Bloodia from the menu, or from Applications on a Mac. After a `git pull`, `tools/install` updates it. `tools/install --remove` takes it out and leaves your profile.
+
+A Mac needs macOS 15 and Apple's Command Line Tools (`xcode-select --install`). Your system may ask for your password once: [docs/building.md](docs/building.md#install) says what for.
 
 ## Credits
 

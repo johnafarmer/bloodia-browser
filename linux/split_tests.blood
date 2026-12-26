@@ -97,3 +97,25 @@ test "on Wayland the keys typed with a click in the other pane go there" {
         close_app(handle)
     } }
 }
+
+priv fn is_grounded(handle: u64) -> bool { std.hot.with_box<App, bool>(handle) { a => a.windows[0].x11.ground_until.is_some() } }
+
+test "on X11 pages have a plain ground while they get larger, and only then" {
+    provide { std.Unsafe } { provide { engine.Calls, engine.fake.Fake, ui.WindowHost, ui.NativeWindowHost, Callbacks, Writer, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemFs, Desktop } {
+        let handle = split_desk(engine.SURFACE_X11)?
+        let window = first_window(handle)
+        with_window(handle, window, { mut w => w.x11.ground_until = .None })
+        // A panel over the page and a change of tabs keep what the screen shows.
+        tell(handle, .Do { command: .OpenCommandBar })
+        tell(handle, .Did { act: .CloseCommand })
+        assert !is_grounded(handle)
+        tell(handle, .Did { act: .DragSplit { x: 600.0 } })
+        assert is_grounded(handle)
+        clear_ground_x11(handle, window)
+        assert is_grounded(handle)
+        with_window(handle, window, { mut w => w.x11.ground_until = .Some(0) })
+        clear_ground_x11(handle, window)
+        assert !is_grounded(handle)
+        close_app(handle)
+    } }
+}

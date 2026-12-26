@@ -1,0 +1,37 @@
+#!/bin/sh
+# Builds the finished build/app on Linux and prints its path: tools/linux-app [--release]. `bloodia` in it starts Bloodia.
+set -eu
+cd "$(dirname "$0")/.."
+
+kind=''
+case "${1:-}" in
+  '') ;;
+  --release) kind=--release ;;
+  *) echo "usage: tools/linux-app [--release]" >&2; exit 2 ;;
+esac
+
+app="$PWD/build/app"
+if [ -e "$app/start.lock" ] && ! flock -n "$app/start.lock" true; then
+  echo "Bloodia is open from $app. Quit it first" >&2
+  exit 1
+fi
+blood="$(tools/get-blood)"
+engine="$(tools/get-engine)"
+export BLOOD_CC="$PWD/tools/clang"
+
+# The engine loads libardia_app.so from its own folder, which it finds through its real path. So Bloodia gets a folder of
+# hard links to the engine's files with its own library in place, and the download itself stays as it came.
+rm -rf "$app"
+mkdir -p "$app/look"
+"$blood/blood" build linux --emit cdylib $kind -o "$app/libardia_app.so" >&2
+"$blood/blood" build store.prepare.main $kind -o "$app/prepare" >&2
+for file in "$engine"/*; do
+  name="$(basename "$file")"
+  [ -e "$app/$name" ] || cp -al "$file" "$app/$name"
+done
+# The library reads its font, pictures and icon from beside itself.
+cp -R look/fonts look/assets "$app/look/"
+cp icons/linux/hicolor/128x128/apps/bloodia.png "$app/icon.png"
+: > "$app/start.lock"
+cp linux/start.sh "$app/bloodia"
+echo "$app"

@@ -14,9 +14,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+app="$PWD/build/Bloodia.app"
+if ps -axo comm= | grep -qxF "$app/Contents/MacOS/Bloodia"; then
+  echo "Bloodia is open from $app. Quit it first" >&2
+  exit 1
+fi
 blood="$(tools/get-blood)"
 engine="$(tools/get-engine)"
-app="$PWD/build/Bloodia.app"
 contents="$app/Contents"
 rm -rf "$app"
 mkdir -p "$contents/MacOS" "$contents/Resources/look"

@@ -1,0 +1,41 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index 6fae4a5..d4366c6 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -569,6 +569,9 @@ pub extern service NativeWindowHost {
+     /// Before the owner maps another native child: put it above those here, and have the screen keep what it shows until
+     /// the child draws. `parked` is the x and y at which the owner keeps children that were never here on the root window.
+     fn replace_child(host: u64, parked: i32) = "blood_ui_replace_child"
++    /// With `on`, call it before the owner makes a native child larger: the new part is `rgb` until the child draws, not what
++    /// the screen had there. Without `on` the screen keeps what it shows, as after `replace_child`.
++    fn ground_children(host: u64, rgb: u32, on: u32) = "blood_ui_ground_children"
+     /// Sequence native child key presses through the owner's event loop. Call it after each new child is mapped.
+     fn order_child_keys(host: u64) = "blood_ui_order_child_keys"
+     /// Whether X11 holds the keyboard at a press until the program says where it goes, with one of the next two. Keep a
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index d3dc046..56beece 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2419,6 +2419,22 @@ uint64_t blood_ui_held_key(uint64_t host, uint8_t *name, uint64_t cap) {
+ static void x11_keep_pixels(LinuxShell *s, xcb_window_t window) {
+     xcb_change_window_attributes(s->xcb, window, XCB_CW_BACK_PIXMAP, &(uint32_t){ XCB_BACK_PIXMAP_NONE });
+ }
++// With a background, the part a child gains is one color until the child draws. Without one again, nothing is painted when
++// it is next mapped or uncovered.
++void blood_ui_ground_children(uint64_t host, uint32_t rgb, uint32_t on) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->kind != UI_SURFACE_XCB) return;
++    xcb_query_tree_reply_t *tree = xcb_query_tree_reply(s->xcb, xcb_query_tree(s->xcb, s->xwin), NULL);
++    for (int i = 0; tree && i < xcb_query_tree_children_length(tree); i++) {
++        xcb_window_t child = xcb_query_tree_children(tree)[i];
++        if (child == s->x11_keyboard || x11_is_strip(s, child)) continue;
++        if (on) xcb_change_window_attributes(s->xcb, child, XCB_CW_BACK_PIXEL, &(uint32_t){ 0xff000000u | rgb });
++        else x11_keep_pixels(s, child);
++    }
++    free(tree);
++    // The children's owner uses another connection. A round trip puts this before what it does next.
++    free(xcb_get_input_focus_reply(s->xcb, xcb_get_input_focus(s->xcb), NULL));
++}
+ void blood_ui_replace_child(uint64_t host, int32_t parked) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || s->kind != UI_SURFACE_XCB) return;

@@ -86,7 +86,12 @@ struct X11 {
     page: Option<app.PageId> = .None
     /// How long the held key waits for the page to have the keyboard.
     until: Option<u64> = .None
+    /// When the pages lose the ground they have while they get larger.
+    ground_until: Option<u64> = .None
 }
+
+/// Longer than the engine takes to cut a page's shape.
+priv const GROUND_MS: u64 = 500
 
 /// Every key on the desktop waits meanwhile, so a page that never takes the keyboard cannot hold them for long. It is less
 /// than the 660 ms after which X itself starts to repeat the key.
@@ -214,6 +219,27 @@ fn place_x11(handle: u64, window: app.WindowId, page: app.PageId) needs { Live }
         .Some((a.windows[i].parent, show_args(page, frame, a.windows[i].covers)))
     }
     if args is .Some(found) { request(handle, "tab.show", found.1, found.0, .Nothing) }
+}
+
+/// `place_x11` for pages that may get larger. The screen keeps its pixels under a page until the page draws, which hides a
+/// change of tabs. In the part a page gains they would be torn bits of the divider and of what lay there.
+fn grow_x11(handle: u64, window: app.WindowId, pages: Vec<app.PageId>) needs { Live } {
+    let .Some(w) = window_of(handle, window) else { return }
+    if pages.is_empty() { return }
+    let ground = skin.page_rgb(std.hot.with_box<App, bool>(handle) { a => a.browser.is_light() })
+    ui.NativeWindowHost.ground_children(w.host, ground, 1)
+    for page in pages { place_x11(handle, window, page) }
+    // The engine cuts the page's new shape after this, and only that uncovers the new part.
+    with_window(handle, window, { mut w => w.x11.ground_until = .Some(steady_ms() + GROUND_MS) })
+    let _ = table_of(handle).post_task(GROUND_MS * 1000 + 500, Callbacks.turn(), handle)
+}
+
+/// Takes the ground away again once no page got larger for a while.
+fn clear_ground_x11(handle: u64, window: app.WindowId) needs { Live } {
+    let now = steady_ms()
+    if !(x11_of(handle, window).ground_until is .Some(at) && now >= at) { return }
+    with_window(handle, window, { mut w => w.x11.ground_until = .None })
+    if window_of(handle, window) is .Some(w) { ui.NativeWindowHost.ground_children(w.host, 0, 0) }
 }
 
 fn focus_page_x11(handle: u64, window: app.WindowId, page: app.PageId) needs { Live } {

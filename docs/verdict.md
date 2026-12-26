@@ -114,4 +114,4 @@ readers in use.
   classes have none. Blood is before 1.0. So both stay pinned, and each update means checking all of this again.
 - **Second worry:** the patches. Most of them replace something Blood's `ui` does not offer an app with a page inside it, and
   each new version of Blood means fitting them again.
-- **Before anyone else can run it:** Ubuntu 24.04 blocks the engine's sandbox until the app ships its own AppArmor profile.
+- **Installing:** `tools/install` is new and builds from source. On Ubuntu 24.04 it adds the permission the engine's sandbox needs.

@@ -45,5 +45,5 @@ void forgetLook(void) {
     watcher = nil;
 }
 
-// `tools/run` puts a copy of `look/` there.
+// `tools/mac-app` puts a copy of `look/` there.
 const char *bloodia_resources(void) { return NSBundle.mainBundle.resourcePath.fileSystemRepresentation; }
