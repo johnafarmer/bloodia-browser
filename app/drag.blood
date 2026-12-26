@@ -61,8 +61,9 @@ fn landing(frame: skin.Frame, width: f32, side: skin.SidebarView, drag: Drag) ->
     // Up from here to the header of the group this place is in, if it is in one.
     if at > 0 {
         let below = at < side.rows.len() && side.rows[at].in_group()
-        let last = side.rows[at - 1].in_group() && !below
-        let inside = below || side.rows[at - 1] is .Group(_) || (last && !skin.is_past_group(frame, width, side, at - 1, drag.y))
+        // The last in it, or the header alone when the group's only row is held.
+        let last = (side.rows[at - 1].in_group() || side.rows[at - 1] is .Group(_)) && !below
+        let inside = below || (last && !skin.is_past_group(frame, width, side, at - 1, drag.y))
         if inside {
             let k = at
             while k > 0 {
@@ -77,11 +78,11 @@ fn landing(frame: skin.Frame, width: f32, side: skin.SidebarView, drag: Drag) ->
     .List { before, group }
 }
 
-/// The tab at row `i`, or the first one of the group whose header is there.
+/// The tab at row `i`, or the first one from the group whose header is there. That group may have none left.
 priv fn skin.Row.first_tab(r: skin.Row, rows: Vec<skin.Row>, i: u64) -> Option<TabId> {
     match r {
         .Tab(t) => .Some(TabId { n: t.id })
         .Pair(p) => .Some(TabId { n: p.left.id })
-        .Group(_) => if i + 1 < rows.len() && !(rows[i + 1] is .Group(_)) { rows[i + 1].first_tab(rows, i + 1) } else { .None }
+        .Group(_) => if i + 1 < rows.len() { rows[i + 1].first_tab(rows, i + 1) } else { .None }
     }
 }

@@ -27,6 +27,9 @@ namespaces, and Ubuntu gives those only to programs that a file in `/etc/apparmo
 program lies in your own folder, so anything that already runs as you could put another in its place and get the same
 permission. Updates don't ask again, and `--remove` takes the file out.
 
+Bloodia keeps the key to your cookies in the desktop's keyring. If you log in without a password there may be none yet, and
+the desktop then asks you to choose a password for a new one at the first start. Pages wait until you have answered.
+
 **On a Mac** the app goes to `/Applications`, or to `Applications` in your home folder if you can't write there. It is signed for this computer
 only, so don't pass it on. Every build is a new program to macOS, which may therefore ask once after an update for your login
 password: Bloodia wants to read the key to your profile's cookies. Choose Always Allow. `--sign IDENTITY` signs with an
@@ -46,7 +49,7 @@ have it open. A second one says so and ends.
 On Ubuntu 24.04:
 
 ```sh
-sudo apt-get install $(cat linux/packages.txt)
+sudo apt-get update && sudo apt-get install $(cat linux/packages.txt)
 tools/run https://example.com/
 ```
 

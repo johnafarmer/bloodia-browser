@@ -68,3 +68,59 @@ test "a pair dragged a little by either half stays where it is" {
         assert shown_rows(b) == "3 1|2"
     }
 }
+
+/// Three tabs, or a pair and two, with only the one at `at` in a group.
+priv fn alone_in_a_group(at: u64, pair: bool) -> Browser {
+    let b = browsing(if pair { 4 } else { 3 })
+    if pair { b.carry(b.model.put_beside(b.tab_at(at + 1), b.tab_at(at), true, b.tick())) }
+    let (_, ops) = b.model.make_group([b.tab_at(at)], "Work")
+    b.carry(ops)
+    b.arrange()
+    let _ = b.take_ops()
+    b
+}
+
+/// Drags the group's only row by `by` pixels. Answers what shows while it is held, and after the drop.
+priv fn Browser.drag_alone(mut b: Browser, at: u64, by: f32) -> (str, str) {
+    let id = b.tab_at(at).n
+    // The header is above it, and the tabs before the group above that.
+    let top = skin.parts(b.frame, SIDEBAR, 0).list + 9.0 + 37.0 * (at + 1).to_f32()
+    let _ = b.act_on(.TakeTab { id })
+    let _ = b.act_on(.DragTab { id, x: 100.0, y: top + by })
+    let held = shown_rows(b)
+    let _ = b.act_on(.DropTab { id, kept: true })
+    (held, shown_rows(b))
+}
+
+test "a group's only row, a tab or a pair, stays in it through a small drag" {
+    for pair in [false, true] { for at in 0u64..3 { for by in [-16.0f32, -7.0, -1.0, 0.0, 1.0, 7.0, 16.0] {
+        let b = alone_in_a_group(at, pair)
+        let before = shown_rows(b)
+        assert b.drag_alone(at, by) == (before.clone(), before)
+        assert b.model.windows[0].lists[0].groups.len() == 1
+    } } }
+}
+
+test "a group's only row leaves it where it is dropped, and the header stays until then" {
+    let cases = [
+        // Above the header, below the group, and past one and all of the tabs under it.
+        (1u64, -30.0f32, "1 2 # 3", "1 2 3"), (1, -70.0, "2 1 # 3", "2 1 3"), (1, 20.0, "1 # 2 3", "1 2 3"), (1, 40.0, "1 # 3 2", "1 3 2")
+        // At the top and at the end of the list.
+        (0, -30.0, "1 # 2 3", "1 2 3"), (0, 200.0, "# 2 3 1", "2 3 1"), (2, 20.0, "1 2 # 3", "1 2 3"), (2, 200.0, "1 2 # 3", "1 2 3")
+    ]
+    for (at, by, held, after) in cases {
+        let b = alone_in_a_group(at, false)
+        assert b.drag_alone(at, by) == (held.clone(), after.clone())
+        assert b.model.windows[0].lists[0].groups.is_empty() && b.model.windows[0].lists[0].tabs.len() == 3
+    }
+}
+
+test "the only row of a group just above another stays between them, and can go into the other" {
+    for (by, after) in [(-7.0f32, "# 1 # 2 3"), (7.0, "# 1 # 2 3"), (-30.0, "1 # 2 3"), (20.0, "1 # 2 3"), (60.0, "# 1 2 3")] {
+        let b = alone_in_a_group(0, false)
+        let (_, ops) = b.model.make_group([b.tab_at(1), b.tab_at(2)], "Other")
+        b.carry(ops)
+        b.arrange()
+        assert b.drag_alone(0, by).1 == after
+    }
+}

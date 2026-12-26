@@ -15,6 +15,12 @@ if [ -e "$app/start.lock" ] && ! flock -n "$app/start.lock" true; then
   echo "Bloodia is open from $app. Quit it first" >&2
   exit 1
 fi
+# An older one gets far, and then ends with an error that does not name it.
+clang="$(command -v clang-19 || command -v clang || true)"
+if [ -z "$clang" ] || [ "$("$clang" -dumpversion | cut -d. -f1)" -lt 19 ]; then
+  echo "Bloodia needs Clang 19 or newer. On Ubuntu: sudo apt-get update, then sudo apt-get install \$(cat linux/packages.txt)" >&2
+  exit 1
+fi
 blood="$(tools/get-blood)"
 engine="$(tools/get-engine)"
 export BLOOD_CC="$PWD/tools/clang"

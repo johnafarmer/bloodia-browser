@@ -80,7 +80,12 @@ fn Browser.sidebar(b: Browser, window: WindowId) -> skin.SidebarView {
     let to_pins = to is .Pins { .. }
     // The dragged control has to stay in its own place among pins or rows, or the drag would end under the pointer.
     if to_pins || !was_pin { side.pins = ahead.pins(b.screens[s]) }
-    if !to_pins || was_pin { side.rows = ahead.tab_rows(b.screens[s]) }
+    let left = list.tabs[from].group
+    if !to_pins && left.is_some() && !ahead.groups.any({ g => left == .Some(g.id) }) {
+        // The last of its group is on its way out. The header stays until the drop, or all below it would jump.
+        let own = side.rows.find_index { r => r.holds(d.tab.n) }
+        if own is .Some(i) { if side.rows.try_remove(i) is .Some(row) { side.rows.insert(skin.row_at(b.frame_of(s), SIDEBAR, side, d.y), row.outside()) ?? () } }
+    } else if !to_pins || was_pin { side.rows = ahead.tab_rows(b.screens[s]) }
     if !was_pin { side.held = .Some(skin.Held { id: d.tab.n, y: d.y }) }
     side
 }
@@ -90,9 +95,10 @@ fn Browser.landing_in(b: Browser, window: WindowId) -> Option<Landing> {
     let (.Some(list), .Some(s)) = (b.model.shown_list(window), b.screen(window)) else { return .None }
     let c: view Chrome = b.screens[s].chrome
     let .Some(d) = c.drag else { return .None }
-    let without = list.to_owned()
-    if without.index_of(.Some(d.tab)) is .Some(t) { let _ = without.lift(t) }
-    let side = skin.SidebarView { profile: "", host: "", pins: without.pins(b.screens[s]), rows: without.tab_rows(b.screens[s]), scroll: c.scroll }
+    let side = skin.SidebarView { profile: "", host: "", pins: list.pins(b.screens[s]), rows: list.tab_rows(b.screens[s]), scroll: c.scroll }
+    side.pins.retain { p => p.id != d.tab.n }
+    // A group whose only row is held keeps its header, to land in.
+    side.rows.retain { r => !r.holds(d.tab.n) }
     .Some(landing(b.frame_of(s), SIDEBAR, side, d))
 }
 
@@ -121,6 +127,15 @@ priv fn TabList.tab_rows(l: TabList, s: Screen) -> Vec<skin.Row> {
         rows.push(.Pair(skin.PairRow { left: row, right: l.tabs[i + 1].row(l.selected == .Some(l.tabs[i + 1].id), s) }))
     }
     rows
+}
+
+/// The row as it is in no group.
+priv fn skin.Row.outside(r: skin.Row) -> skin.Row {
+    match r {
+        .Tab(t) => .Tab(skin.TabRow { in_group: false, ..t.clone() })
+        .Pair(p) => .Pair(skin.PairRow { left: skin.TabRow { in_group: false, ..p.left.clone() }, right: skin.TabRow { in_group: false, ..p.right.clone() } })
+        .Group(_) => r.clone()
+    }
 }
 
 priv fn Tab.row(t: Tab, selected: bool, s: Screen) -> skin.TabRow {

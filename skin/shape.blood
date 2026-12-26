@@ -217,11 +217,11 @@ fn hidden_above(rows: [Row], shape: ListShape, i: u64) -> f32 {
 pub fn is_over_pins(frame: Frame, side: f32, pins: u64, y: f32) -> bool { y + ROW_H / 2.0 < parts(frame, side, pins).list }
 
 /// Whether a row with its top at window height `y` is far enough down to be below the group whose last tab is row `i`,
-/// rather than the last in it.
+/// rather than the last in it. Row `i` is the header when the group's only row is held: that one has half a row to move in.
 pub fn is_past_group(frame: Frame, side: f32, v: SidebarView, i: u64, y: f32) -> bool {
     let shape = list_shape(v.rows)
     let at = y - parts(frame, side, v.pins.len()).list - LIST_TOP + v.scroll
-    at > shape.tops[i] - hidden_above(v.rows, shape, i) + ROW_H + ROW_GAP + GROUP_FOOT / 2.0
+    at > shape.tops[i] - hidden_above(v.rows, shape, i) + ROW_H + ROW_GAP + if v.rows[i] is .Group(_) { ROW_H / 2.0 } else { GROUP_FOOT / 2.0 }
 }
 
 /// The row a dragged one would land before, with its top at window height `y`. `rows.len()` is the end.

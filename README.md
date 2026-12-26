@@ -28,7 +28,7 @@ Use it if you like. There are no packaged releases yet, so it builds from source
 ```sh
 git clone https://github.com/johnafarmer/bloodia-browser
 cd bloodia-browser
-sudo apt-get install $(cat linux/packages.txt)  # Ubuntu 24.04 only
+sudo apt-get update && sudo apt-get install $(cat linux/packages.txt)  # Ubuntu 24.04 only
 tools/install
 ```
 

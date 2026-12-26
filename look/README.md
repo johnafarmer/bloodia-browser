@@ -336,9 +336,9 @@ It is about the page the person is in and stays until it is answered or that pag
 
 ### Saved passwords
 
-A section of the settings page on macOS. Under "Saving" is the switch. Leaving the section, its tab or its window locks it, and so does
-"Find a setting", whose results take its place and never name a saved login or site. What was asked of the system by then does
-nothing.
+A section of the settings page on macOS. Under "Saving" is the switch. Leaving the section or its tab locks it, and so does
+closing its window. So does "Find a setting", whose results take its place and never name a saved login or site. What was
+asked of the system by then does nothing. Going to another app only hides a password in sight.
 
 - **Locked:** one row with a lock, "Your passwords are locked", and "Unlock", which has the system ask for Touch ID or the login
   password. No site is named and no number told.
